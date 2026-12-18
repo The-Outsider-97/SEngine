@@ -3,8 +3,26 @@
 #include "slai_engine/serialization.hpp"
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <pybind11/numpy.h>
+#include <cmath>
 namespace py = pybind11;
 using namespace se;
+template <class T, size_t N>
+void copy_buffer(std::vector<std::array<T, N>> &out,
+                 py::array_t<T, py::array::c_style> a) {
+  if (a.ndim() != 2 || a.shape(1) != N || a.shape(0) > 500000)
+    throw Error("invalid mesh buffer");
+  out.resize(a.shape(0));
+  auto view = a.template unchecked<2>();
+  for (py::ssize_t i = 0; i < a.shape(0); ++i)
+    for (size_t j = 0; j < N; ++j) {
+      auto x = view(i,j);
+      if (!std::isfinite(x)) throw Error("non-finite mesh");
+      out[i][j] = x;
+    }
+}
+using Reals = py::array_t<double, py::array::c_style>;
+using Indices = py::array_t<std::uint32_t, py::array::c_style>;
 PYBIND11_MODULE(_native, m) {
   m.def("encode_frame", [](const Snapshot &s) {
     auto v = encode_frame(s);
@@ -18,8 +36,32 @@ PYBIND11_MODULE(_native, m) {
       .def_readwrite("dt", &Config::dt)
       .def_readwrite("substeps", &Config::substeps)
       .def_readwrite("seed", &Config::seed);
+  py::class_<StaticMesh, std::shared_ptr<StaticMesh>>(m, "StaticMesh")
+      .def(py::init([](Reals positions, Indices faces, Reals normals, Reals uv,
+                       std::string material) {
+        auto mesh = std::make_shared<StaticMesh>();
+        copy_buffer(mesh->positions, positions);
+        copy_buffer(mesh->triangles, faces);
+        copy_buffer(mesh->face_normals, normals);
+        copy_buffer(mesh->uv, uv);
+        if (mesh->triangles.empty() || mesh->triangles.size() != mesh->face_normals.size()
+            || (!mesh->uv.empty() && mesh->uv.size() != mesh->positions.size())
+            || material.size() > 65536)
+          throw Error("inconsistent mesh");
+        for (const auto &face : mesh->triangles)
+          for (auto index : face)
+            if (index >= mesh->positions.size()) throw Error("invalid mesh index");
+        mesh->material_json = std::move(material);
+        return mesh;
+      }))
+      .def_readonly("positions", &StaticMesh::positions)
+      .def_readonly("triangles", &StaticMesh::triangles)
+      .def_readonly("normals", &StaticMesh::face_normals)
+      .def_readonly("uv", &StaticMesh::uv)
+      .def_readonly("material_json", &StaticMesh::material_json);
   py::class_<Entity>(m, "Entity")
       .def(py::init<>())
+      .def_readwrite("mesh", &Entity::mesh)
       .def_readwrite("source", &Entity::source)
       .def_readwrite("asset", &Entity::asset)
       .def_readwrite("instance", &Entity::instance)

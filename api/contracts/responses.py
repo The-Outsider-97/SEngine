@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter
 
+from ...domain.contracts.asset import DocumentInfo, Hash
 from ...settings import Contract
 from ...utils.engine_helpers import digest
 from ..events.event_types import Event
@@ -41,6 +42,17 @@ class Prediction(Contract):
     vz: float
 
 
+class DocumentResult(Contract):
+    op: Literal["sgeo.inspect", "sgeo.compile", "sgeo.edit"]
+    info: DocumentInfo
+    source_size: int = Field(gt=0, le=16 * 1024**2)
+    compiled_size: int = Field(ge=0, le=64 * 1024**2)
+    compiled_hash: Hash
+    hit: bool
+    validation_ns: int
+    compilation_ns: int
+
+
 class Stopped(Contract):
     op: Literal["stop"]
 
@@ -57,13 +69,16 @@ class Failure(Contract):
         "authority",
         "transport",
         "internal",
+        "asset",
+        "conflict",
     ]
 
 
 class Response(Header):
     kind: Literal["response"]
     body: Annotated[
-        Health | Measurement | Prediction | Stopped | Failure, Field(discriminator="op")
+        Health | Measurement | Prediction | DocumentResult | Stopped | Failure,
+        Field(discriminator="op"),
     ]
 
 

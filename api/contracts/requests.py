@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import Field
 
+from ...domain.contracts.asset import Rename, Transform
 from ...domain.contracts.project import Handle
 from ...settings import Contract
 
@@ -53,10 +54,19 @@ class Rollout(Contract):
     )
 
 
+class Document(Contract):
+    op: Literal["sgeo.inspect", "sgeo.compile", "sgeo.edit"]
+    artifact: Handle
+    changes: tuple[Rename | Transform, ...] = Field(default=(), max_length=32)
+    segments: int = Field(default=32, ge=8, le=128)
+
+
 class Control(Contract):
     op: Literal["stop", "health", "learning.train", "document.write"]
 
 
 class Request(Header):
     kind: Literal["request"]
-    body: Annotated[Hello | Distance | Rollout | Control, Field(discriminator="op")]
+    body: Annotated[
+        Hello | Distance | Rollout | Document | Control, Field(discriminator="op")
+    ]

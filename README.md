@@ -4,7 +4,7 @@
 
 Common simulation and execution platform for the broader SLAI ecosystem
 
-**Phase 02 includes installed project services and a Linux worker for governed SLAI Spatial distance queries.** See [setup and qualification](docs/SLAI_INTEGRATION.md), [API](docs/API.md) and [security boundaries](docs/SECURITY.md). Phase 03 adds the [C++20 headless runtime, Python player and governed simulation](docs/NATIVE_RUNTIME.md). The editor and training remain unavailable.
+**Phase 02 includes installed project services and a Linux worker for governed SLAI Spatial distance queries.** See [setup and qualification](docs/SLAI_INTEGRATION.md), [API](docs/API.md) and [security boundaries](docs/SECURITY.md). Phase 03 adds the [C++20 headless runtime, Python player and governed simulation](docs/NATIVE_RUNTIME.md). Phase 04 adds [static SGEO compilation and revisioned editing](docs/SGEO_INTEGRATION.md) through the [installed Python API](docs/API.md#static-sgeo-documents). The graphical editor and training remain unavailable.
 
 ## Install and validate
 
