@@ -17,7 +17,7 @@ from slai_engine.domain.contracts.asset import ArtifactRef
 from slai_engine.settings import Lock, load_settings
 from slai_engine.utils import config_loader as loader
 from slai_engine.utils import model_loader, temp_loader
-from slai_engine.utils.engine_errors import EngineError, classify
+from slai_engine.utils.engine_errors import EngineError, classify, diagnostic_source, POLICY, REASONS
 from slai_engine.utils.engine_helpers import (
     MAX_BYTES, atomic_write, canonical_bytes, digest, parse, project_path, regular_input, read_bytes,
 )
@@ -145,7 +145,10 @@ class Foundation(unittest.TestCase):
             self.assertEqual(err.code, code)
             envelope = json.dumps(err.envelope())
             self.assertNotIn("secret", envelope)
-            self.assertEqual(json.loads(envelope)["error"]["details"],
+            details = json.loads(envelope)["error"]["details"]
+            if isinstance(source, OSError) and source.errno in (errno.EBUSY, errno.EACCES):
+                self.assertEqual(details.pop("reason"), "locked" if source.errno == errno.EBUSY else "permission_denied")
+            self.assertEqual(details,
                              dict(operation="write", retryable=retry, correlation_id=str(cid),
                                   severity=err.details["severity"]))
 
@@ -421,3 +424,206 @@ assert not {'src','PySide6','PyQt5','slai_engine.editor','slai_engine_worker','s
         out = self.run_cli("--project", self.root, "--report", self.project)
         self.assertEqual(out.returncode, 4)
         self.assertIn("units: mm", self.project.read_text())
+
+    def test_complete_wire_contract(self):
+        for code, policy in POLICY.items():
+            for reason in [None] + [r for r, spec in REASONS.items() if spec.code == code]:
+                with self.subTest(code=code, reason=reason):
+                    exc = EngineError(code, "parse", reason=reason, fields=("units",),
+                                      source="project", location=(3, 5))
+                    body = json.loads(canonical_bytes(exc.envelope()))
+                    decoded = EngineError.from_envelope(body)
+                    self.assertEqual(decoded.envelope(), body)
+                    self.assertEqual(decoded.status, exc.status)
+                    self.assertEqual(decoded.exit_code, policy.exit_code)
+                    self.assertEqual(decoded.retryable, exc.retryable)
+
+    def test_reject_invalid_wire_data(self):
+        for key, value in (("retryable", 0), ("severity", "fatal"), ("reason", "changed"),
+                           ("operation", "secret"), ("fields", ["secret"]), ("source", "secret"),
+                           ("correlation_id", "not-an-id"), ("line", True)):
+            raw = EngineError("validation").envelope()
+            raw["error"]["details"][key] = value
+            with self.assertRaises(EngineError) as caught:
+                EngineError.from_envelope(raw)
+            self.assertEqual(caught.exception.reason, "invalid_envelope")
+            self.assertNotIn("secret", json.dumps(caught.exception.envelope()))
+        for value in (None, {}, [], {"schema_version": True}, {"schema_version": 1, "ok": 0}):
+            with self.assertRaises(EngineError):
+                EngineError.from_envelope(value)
+
+    def test_safe_boundary_ignores_mutable_upstream_context(self):
+        err = EngineError("configuration", fields=["units", "secret"], reason="schema")
+        err.details.update(password="secret", trace=object(), fields=["secret"])
+        err.hint = err.message = "secret"
+        self.assertNotIn("secret", json.dumps(err.envelope()))
+        self.assertEqual(err.to_dict()["details"]["fields"], ["units"])
+        self.assertEqual(err.to_dict(), err.envelope()["error"])
+
+    def test_storage_actionability(self):
+        for number, reason, status, retry in (
+                (errno.ENOENT, "missing", 404, False), (errno.ENOSPC, "disk_full", 507, False),
+                (errno.EBUSY, "locked", 423, True), (errno.EROFS, "read_only", 403, False),
+                (errno.ENOTDIR, "not_directory", 400, False), (errno.EMFILE, "resource_busy", 503, True)):
+            source = OSError(number, "secret", "/secret/location")
+            err = classify(source, "write")
+            self.assertEqual((err.reason, err.status, err.retryable), (reason, status, retry))
+            self.assertIs(err.__cause__, source)
+            self.assertNotIn("secret", json.dumps(err.envelope()))
+
+    def test_upstream_and_database_mapping(self):
+        import sqlite3
+        from applications.tools.errors import StorageError
+        for exc, reason in [(sqlite3.OperationalError("database is locked"), "locked"),
+                            (StorageError("private detail", reason="disk_full"), "disk_full")]:
+            error = classify(exc, "write")
+            self.assertEqual(error.reason, reason)
+            self.assertNotIn("private detail", json.dumps(error.envelope()))
+
+    def test_diagnostic_source_isolation(self):
+        def observe(source):
+            with diagnostic_source(source):
+                with diagnostic_source("report"):
+                    self.assertEqual(EngineError("asset").details["source"], "report")
+                return EngineError("asset").details["source"]
+        sources = ["template", "project", "user", "model"] * 10
+        with ThreadPoolExecutor(4) as pool:
+            self.assertEqual(list(pool.map(observe, sources)), sources)
+        self.assertNotIn("source", EngineError("asset").details)
+
+    def test_settings_diagnostic_layers(self):
+        self.write("training: {workers: 7}")
+        for kwargs, source, reason in (
+                ({"user": self.user}, "user", "worker_limit"),
+                ({"environ": {"SENGINE_LOG_LEVEL": "secret"}}, "environment", "schema"),
+                ({"step_seconds": -1}, "cli", "schema")):
+            with self.assertRaises(EngineError) as caught:
+                load_settings(**{"environ": {}, **kwargs})
+            details = caught.exception.to_dict()["details"]
+            self.assertEqual((details["source"], details["reason"]), (source, reason))
+            self.assertIn("fields", details)
+            self.assertNotIn("secret", json.dumps(details))
+
+    def test_yaml_and_json_locations(self):
+        for raw, kind, line in ((b"x: 1\nx: secret", "duplicate", 2),
+                                (b"x: &ref secret", "unsafe_yaml", 1),
+                                (b'{"x": 1,\n}', "syntax", 2)):
+            with self.assertRaises(EngineError) as caught:
+                parse(raw, json_only=raw.startswith(b"{"))
+            details = caught.exception.to_dict()["details"]
+            self.assertEqual((details["reason"], details["line"]), (kind, line))
+            self.assertGreaterEqual(details["column"], 1)
+            self.assertNotIn("secret", json.dumps(caught.exception.envelope()))
+
+    def test_parser_budgets(self):
+        for raw, reason in ((b"x: " + b"9" * 300, "value"), (b"x: \xff", "encoding"),
+                            (b" " * (MAX_BYTES + 1), "oversize"),
+                            (json.dumps({str(i): i for i in range(4100)}).encode(), "complexity")):
+            with self.assertRaises(EngineError) as caught:
+                parse(raw, json_only=raw.startswith(b"{"))
+            self.assertEqual(caught.exception.reason, reason)
+
+    def test_canonical_json_domain(self):
+        for value in ({1: "a"}, {True: 1}, {"a": (1, 2)}, {"a": {"b": float("inf")}},
+                      {"a": "\ud800"}, {"a": 10**260}):
+            with self.assertRaises(ValueError):
+                canonical_bytes(value)
+        cycle = []
+        cycle.append(cycle)
+        with self.assertRaises(EngineError):
+            canonical_bytes(cycle)
+        doc = {"z": [True, None, "€"], "a": 1}
+        self.assertEqual(json.loads(canonical_bytes(doc)), doc)
+        self.assertEqual(canonical_bytes(doc), canonical_bytes(dict(reversed(list(doc.items())))))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directory descriptors")
+    def test_input_removed_while_open(self):
+        self.user.write_bytes(b"old")
+        with self.assertRaises(EngineError) as caught:
+            with regular_input(self.user):
+                self.user.unlink()
+        self.assertEqual(caught.exception.reason, "changed")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directory descriptors")
+    def test_parent_replaced_during_publish(self):
+        folder = self.root / "output"
+        folder.mkdir()
+        target = folder / "result"
+        target.write_bytes(b"old")
+        real_sync = os.fsync
+
+        def move_parent(fd):
+            real_sync(fd)
+            folder.rename(self.root / "moved")
+            folder.mkdir()
+            target.write_bytes(b"unrelated")
+
+        with patch("os.fsync", side_effect=move_parent), self.assertRaises(EngineError) as caught:
+            atomic_write(target, b"wrong")
+        self.assertEqual(caught.exception.reason, "changed")
+        self.assertEqual(target.read_bytes(), b"unrelated")
+        self.assertEqual((self.root / "moved" / "result").read_bytes(), b"old")
+        self.assertEqual(len(list((self.root / "moved").iterdir())), 1)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directory sync")
+    def test_directory_sync_failure_is_post_commit(self):
+        import stat
+        sync = os.fsync
+
+        def sync_file_only(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.EIO, "sync failure")
+            sync(fd)
+
+        self.user.write_bytes(b"old")
+        with patch("os.fsync", side_effect=sync_file_only), self.assertRaises(EngineError) as caught:
+            atomic_write(self.user, b"new")
+        self.assertEqual(caught.exception.reason, "durability")
+        self.assertFalse(caught.exception.retryable)
+        self.assertEqual(self.user.read_bytes(), b"new")
+        self.assertEqual(list(self.root.iterdir()), [self.user])
+
+    def test_preserve_first_failure_on_cleanup_error(self):
+        self.user.write_bytes(b"old")
+        first = OSError(errno.ENOSPC, "primary")
+        second = PermissionError("cleanup")
+        with patch("os.replace", side_effect=first), patch("os.unlink", side_effect=second):
+            with self.assertRaises(EngineError) as caught:
+                atomic_write(self.user, b"new")
+        self.assertIs(caught.exception.__cause__, first)
+        self.assertIs(first.cleanup_error, second)
+        self.assertEqual(self.user.read_bytes(), b"old")
+
+    def test_report_protects_hard_link(self):
+        self.user.write_bytes(b"old")
+        self.project.hardlink_to(self.user)
+        with self.assertRaises(EngineError) as caught:
+            atomic_write(self.user, b"new", protected=[self.project])
+        self.assertEqual(caught.exception.reason, "protected")
+        self.assertFalse(caught.exception.retryable)
+        self.assertEqual(self.user.read_bytes(), b"old")
+
+    def test_model_integrity_reason(self):
+        manifest, _ = self.manifest()
+        for data, reason in ((b"other", "digest_mismatch"), (b"bad", "size_mismatch")):
+            (self.root / "weights.bin").write_bytes(data)
+            with self.assertRaises(EngineError) as caught:
+                model_loader.verify_models(manifest)
+            self.assertEqual(caught.exception.reason, reason)
+            self.assertEqual(caught.exception.details["source"], "model")
+
+    def test_cli_classified_error(self):
+        self.write("engine: {units: cm, units: secret}")
+        output = self.run_cli("--user", self.user)
+        self.assertEqual(output.returncode, 2)
+        self.assertEqual(output.stdout, "")
+        self.assertNotIn("secret", output.stderr)
+        decoded = EngineError.from_envelope(json.loads(output.stderr))
+        self.assertEqual(decoded.reason, "duplicate")
+        self.assertEqual(decoded.details["source"], "user")
+        self.assertEqual(decoded.details["line"], 2)
+
+    def test_incoming_diagnostic_keeps_original_scope(self):
+        raw = EngineError("storage").envelope()
+        with diagnostic_source("report"):
+            self.assertEqual(EngineError.from_envelope(raw).envelope(), raw)

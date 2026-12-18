@@ -1,15 +1,13 @@
 """Verify engine model files as opaque bytes. Never import or execute a model."""
 from dataclasses import dataclass
-import hashlib
 from pathlib import Path
 import re
 
-from .engine_errors import EngineError
-from .engine_helpers import parse, project_path, read_bytes, regular_input
+from .engine_errors import EngineError, diagnostic_source
+from .engine_helpers import parse, project_path, read_bytes, verify_file
 
 MAX_MODELS = 128
 MAX_TOTAL_BYTES = 8 * 1024**3
-_CHUNK = 1024**2
 
 
 @dataclass(frozen=True)
@@ -53,19 +51,9 @@ def load_manifest(path: Path) -> tuple[ModelFile, ...]:
 
 def verify_models(manifest: Path) -> tuple[ModelFile, ...]:
     """Stream each declared file once. A failed set never yields partial results."""
-    models = load_manifest(manifest)
-    for model in models:
-        with regular_input(model.path, limit=MAX_TOTAL_BYTES) as (stream, info):
-            if info.st_size != model.size:
-                raise EngineError("asset", "read")
-            remaining = model.size
-            hasher = hashlib.sha256()
-            while remaining:
-                chunk = stream.read(min(_CHUNK, remaining))
-                if not chunk:
-                    raise EngineError("conflict", "read")
-                hasher.update(chunk)
-                remaining -= len(chunk)
-            if hasher.hexdigest() != model.sha256:
-                raise EngineError("asset", "validate")
+    with diagnostic_source("manifest"):
+        models = load_manifest(manifest)
+    with diagnostic_source("model"):
+        for model in models:
+            verify_file(model.path, size=model.size, sha256=model.sha256, limit=MAX_TOTAL_BYTES)
     return models

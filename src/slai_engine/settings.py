@@ -1,4 +1,5 @@
 """Phase-02 entry point. Validate each layer before accepting the next."""
+from contextlib import contextmanager
 from datetime import date
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .domain.contracts.asset import ArtifactRef
 from .utils.config_loader import load_global_config
-from .utils.engine_errors import EngineError
+from .utils.engine_errors import EngineError, diagnostic_source
 from .utils.engine_helpers import canonical_bytes, digest, project_path
 
 
@@ -102,7 +103,7 @@ def _layer(current, data, *, project=False):
             raise EngineError("configuration")
         if project and (key not in {"engine", "simulation"} or
                         (key == "engine" and values.keys() - {"units", "asset_root"})):
-            raise EngineError("permission")
+            raise EngineError("permission", reason="project_policy")
         current[key] = SECTIONS[key].model_validate({**current[key].model_dump(), **values})
 
 
@@ -112,10 +113,23 @@ def _validate(current, root, home, lock):
              project_path(home, engine.recovery_root)]
     for i, path in enumerate(paths):
         if any(path.is_relative_to(other) or other.is_relative_to(path) for other in paths[:i]):
-            raise EngineError("configuration", "resolve")
+            raise EngineError("configuration", "resolve", reason="overlap")
     if current["training"].workers > current["security"].max_workers:
-        raise EngineError("configuration")
+        raise EngineError("configuration", reason="worker_limit", fields=("workers", "max_workers"))
     return Settings(**current, lock=lock, assets=paths[0], cache=paths[1], recovery=paths[2])
+
+
+@contextmanager
+def _settings_layer(source):
+    with diagnostic_source(source):
+        try:
+            yield
+        except ValidationError as exc:
+            fields = (key for issue in exc.errors(include_input=False, include_context=False)
+                      for key in issue["loc"])
+            raise EngineError("configuration", reason="schema", fields=fields) from exc
+        except (ValueError, OverflowError) as exc:
+            raise EngineError("configuration", reason="value") from exc
 
 
 def load_settings(*, user=None, project=None, environ=None, log_level=None, step_seconds=None):
@@ -131,54 +145,49 @@ def load_settings(*, user=None, project=None, environ=None, log_level=None, step
         root = Path(project)
         if not root.is_absolute() or not root.is_dir():
             raise EngineError("project")
-    try:
-        lock = Lock.model_validate(_document("slai.lock.json"))
-        date.fromisoformat(lock.verified_on)
-    except ValueError as exc:
-        raise EngineError("version") from exc
-    try:
+    with diagnostic_source("lock"):
+        try:
+            lock = Lock.model_validate(_document("slai.lock.json"))
+            date.fromisoformat(lock.verified_on)
+        except ValueError as exc:
+            raise EngineError("version") from exc
+    with _settings_layer("defaults"):
         current = {}
         for key, model in SECTIONS.items():
             doc = _document(key + ".yaml")
             if (doc.keys() != {"schema_version", key} or type(doc["schema_version"]) is not int
                     or doc["schema_version"] != 1):
-                raise EngineError("configuration")
+                raise EngineError("configuration", reason="schema", fields=(key,))
             current[key] = model.model_validate(doc[key])
         result = _validate(current, root, home, lock)
-        if user is not None:
+    if user is not None:
+        with _settings_layer("user"):
             _layer(current, _document(user))
             result = _validate(current, root, home, lock)
-        if project is not None:
+    if project is not None:
+        with _settings_layer("project"):
             config = root / "sengine.yaml"
             if config.is_symlink() or not config.resolve().is_relative_to(root.resolve()):
-                raise EngineError("permission")
+                raise EngineError("permission", "resolve", reason="link")
             _layer(current, _document(config), project=True)
             result = _validate(current, root, home, lock)
-        if any(k.startswith("SENGINE_") and k not in {"SENGINE_LOG_LEVEL", "SENGINE_STEP_SECONDS"}
-               for k in env):
-            raise EngineError("configuration")
-        for level, step in [(env.get("SENGINE_LOG_LEVEL"), env.get("SENGINE_STEP_SECONDS")),
-                            (log_level, step_seconds)]:
-            if level is None and step is None:
-                continue
+    if any(k.startswith("SENGINE_") and k not in {"SENGINE_LOG_LEVEL", "SENGINE_STEP_SECONDS"}
+           for k in env):
+        raise EngineError("configuration", source="environment", reason="schema")
+    for source, level, step in [
+        ("environment", env.get("SENGINE_LOG_LEVEL"), env.get("SENGINE_STEP_SECONDS")),
+        ("cli", log_level, step_seconds),
+    ]:
+        if level is None and step is None:
+            continue
+        with _settings_layer(source):
             if level is not None:
                 current["engine"] = Engine.model_validate({**current["engine"].model_dump(), "log_level": level})
             if step is not None:
-                if isinstance(step, bool):
-                    raise EngineError("configuration")
+                if type(step) not in (int, float, str):
+                    raise EngineError("configuration", reason="value", fields=("step_seconds",))
                 current["simulation"] = Simulation(step_seconds=float(step))
             result = _validate(current, root, home, lock)
-    except ValidationError as exc:
-        error = EngineError("configuration")
-        # Never echo arbitrary key names, rejected values, or Pydantic context.
-        known = {name for model in SECTIONS.values() for name in model.model_fields}
-        locations = {key for issue in exc.errors(include_input=False, include_context=False)
-                     for key in issue["loc"] if key in known}
-        if locations:
-            error.details["fields"] = sorted(locations)
-        raise error from exc
-    except (ValueError, OverflowError, TypeError, RuntimeError) as exc:
-        raise EngineError("configuration") from exc
     if (result.training.enabled or result.physics.backend != "disabled"
             or result.rendering.backend != "disabled"):
         raise EngineError("capability")
