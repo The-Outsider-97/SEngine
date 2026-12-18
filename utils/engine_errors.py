@@ -1,83 +1,249 @@
 """Public messages are selected by code. Raw exceptions remain local causes."""
 from asyncio import CancelledError as AsyncCancelledError
 from concurrent.futures import CancelledError
-from copy import deepcopy
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+import errno
+import sqlite3
 from types import MappingProxyType
+from typing import NamedTuple
 from uuid import UUID, uuid4
 
 from applications.tools import errors
 
-# HTTP, process exit, disposition, retryable, safe message
+
+class ErrorPolicy(NamedTuple):
+    status: int
+    exit_code: int
+    severity: str
+    retryable: bool
+    message: str
+
+
 POLICY = MappingProxyType({
-    "configuration": (400, 2, "recoverable", False, "Check configuration schema, values and paths."),
-    "validation": (400, 2, "recoverable", False, "Check command arguments."),
-    "project": (404, 4, "recoverable", False, "Check the project directory."),
-    "storage": (500, 4, "recoverable", False, "Check storage location and free space."),
-    "conflict": (409, 4, "recoverable", True, "Resolve the conflict before retrying."),
-    "dependency": (503, 3, "fatal", False, "A required dependency is unavailable."),
-    "version": (400, 3, "fatal", False, "Check platform, Python and integration versions."),
-    "capability": (501, 3, "fatal", False, "Requested runtime capability is unavailable."),
-    "transport": (503, 5, "recoverable", True, "Check the connection."),
-    "timeout": (504, 5, "recoverable", True, "Operation timed out."),
-    "cancel": (499, 130, "cancelled", False, "Operation cancelled."),
-    "authority": (401, 6, "recoverable", False, "Authorization is required."),
-    "permission": (403, 6, "recoverable", False, "Access denied."),
-    "asset": (422, 2, "recoverable", False, "Invalid asset."),
-    "reference": (422, 2, "recoverable", False, "Invalid artifact reference."),
-    "native": (500, 70, "fatal", False, "Native runtime failed."),
-    "internal": (500, 70, "fatal", False, "Unexpected engine failure."),
+    "configuration": ErrorPolicy(400, 2, "recoverable", False, "Check configuration schema, values and paths."),
+    "validation": ErrorPolicy(400, 2, "recoverable", False, "Check command arguments."),
+    "project": ErrorPolicy(404, 4, "recoverable", False, "Check the project directory."),
+    "storage": ErrorPolicy(500, 4, "recoverable", False, "Check storage location and free space."),
+    "conflict": ErrorPolicy(409, 4, "recoverable", True, "Resolve the conflict before retrying."),
+    "dependency": ErrorPolicy(503, 3, "fatal", False, "A required dependency is unavailable."),
+    "version": ErrorPolicy(400, 3, "fatal", False, "Check platform, Python and integration versions."),
+    "capability": ErrorPolicy(501, 3, "fatal", False, "Requested runtime capability is unavailable."),
+    "transport": ErrorPolicy(503, 5, "recoverable", True, "Check the connection."),
+    "timeout": ErrorPolicy(504, 5, "recoverable", True, "Operation timed out."),
+    "cancel": ErrorPolicy(499, 130, "cancelled", False, "Operation cancelled."),
+    "authority": ErrorPolicy(401, 6, "recoverable", False, "Authorization is required."),
+    "permission": ErrorPolicy(403, 6, "recoverable", False, "Access denied."),
+    "asset": ErrorPolicy(422, 2, "recoverable", False, "Invalid asset."),
+    "reference": ErrorPolicy(422, 2, "recoverable", False, "Invalid artifact reference."),
+    "native": ErrorPolicy(500, 70, "fatal", False, "Native runtime failed."),
+    "internal": ErrorPolicy(500, 70, "fatal", False, "Unexpected engine failure."),
 })
 
 
+# Keep the stable engine code and exit status, while retaining the precise cause.
+class Reason(NamedTuple):
+    code: str
+    message: str
+    status: int | None = None
+    retryable: bool | None = None
+
+
+REASONS = MappingProxyType({
+    "missing": Reason("storage", "The requested file or parent directory does not exist.", 404),
+    "not_directory": Reason("storage", "A path component is not a directory.", 400),
+    "invalid_path": Reason("storage", "Check the path syntax and length.", 400),
+    "disk_full": Reason("storage", "Free disk space or check your storage quota.", 507),
+    "read_only": Reason("permission", "Choose a writable filesystem."),
+    "permission_denied": Reason("permission", "Check access to the file and its parent directory."),
+    "locked": Reason("conflict", "Another process holds the file. Retry after it releases the lock.", 423),
+    "cross_volume": Reason("storage", "Atomic replacement requires a single filesystem."),
+    "corrupt": Reason("storage", "Storage is damaged. Check a verified backup before continuing."),
+    "resource_busy": Reason("storage", "File resources are exhausted. Close unused handles and retry.", 503, True),
+    "changed": Reason("conflict", "The file or directory changed during the operation. Check it before retrying."),
+    "protected": Reason("conflict", "Select an output different from all inputs.", 409, False),
+    "link": Reason("permission", "This operation requires a direct path without symbolic links."),
+    "non_regular": Reason("configuration", "Select a regular file."),
+    "oversize": Reason("configuration", "The input exceeds its byte limit.", 413),
+    "complexity": Reason("configuration", "Reduce document nesting or the number of entries.", 413),
+    "duplicate": Reason("configuration", "Remove the repeated mapping key."),
+    "encoding": Reason("configuration", "Use valid UTF-8 text without unpaired surrogates."),
+    "syntax": Reason("configuration", "Check the document syntax and indentation."),
+    "unsafe_yaml": Reason("configuration", "Remove explicit tags, anchors, aliases and merge keys."),
+    "value": Reason("configuration", "Use a mapping with text keys and supported finite scalar values."),
+    "schema": Reason("configuration", "Check the setting names, types and allowed ranges."),
+    "worker_limit": Reason("configuration", "Reduce training workers to the host worker limit."),
+    "overlap": Reason("configuration", "Use separate, non-nested asset, cache and recovery directories."),
+    "project_policy": Reason("permission", "Projects may set only units, asset root and simulation step."),
+    "size_mismatch": Reason("asset", "The file size differs from the manifest. Check the asset revision."),
+    "digest_mismatch": Reason("asset", "File content differs from the trusted manifest."),
+    "durability": Reason("storage", "Replacement completed but directory sync failed. Check the destination before retrying."),
+    "short_write": Reason("storage", "The complete output could not be staged. Check storage capacity."),
+    "invalid_envelope": Reason("validation", "Invalid engine error envelope."),
+})
+
+_OPERATIONS = frozenset({"validate", "read", "write", "parse", "resolve", "runtime"})
+_SOURCES = frozenset({"defaults", "lock", "user", "project", "environment", "cli",
+                      "template", "manifest", "model", "report"})
+_FIELDS = frozenset({"engine", "security", "simulation", "physics", "training", "rendering",
+                     "asset_root", "cache_root", "recovery_root", "log_level", "units", "backend",
+                     "enabled", "workers", "max_workers", "timeout_seconds", "step_seconds", "schema_version"})
+_source = ContextVar("engine_error_source", default=None)
+
+
+@contextmanager
+def diagnostic_source(source: str):
+    """Attach an allowlisted input layer without sharing state across tasks."""
+    if source not in _SOURCES:
+        raise ValueError("Unknown diagnostic source")
+    token = _source.set(source)
+    try:
+        yield
+    except EngineError:
+        raise
+    except (OSError, errors.AppError) as exc:
+        raise classify(exc) from exc
+    finally:
+        _source.reset(token)
+
+
+@dataclass(frozen=True)
+class _Diagnostic:
+    code: str
+    operation: str
+    correlation_id: str
+    reason: str | None
+    source: str | None
+    fields: tuple[str, ...]
+    line: int | None
+    column: int | None
+
+    def public(self):
+        policy = POLICY[self.code]
+        cause = REASONS.get(self.reason)
+        details = dict(operation=self.operation, correlation_id=self.correlation_id,
+                       severity=policy.severity, retryable=policy.retryable)
+        if cause:
+            details["reason"] = self.reason
+            if cause.retryable is not None:
+                details["retryable"] = cause.retryable
+        if self.source:
+            details["source"] = self.source
+        if self.fields:
+            details["fields"] = list(self.fields)
+        if self.line is not None:
+            details.update(line=self.line, column=self.column)
+        return dict(code=self.code, message=cause.message if cause else policy.message, details=details)
+
+
 class EngineError(errors.AppError):
-    def __init__(self, code, operation="validate", correlation_id=None):
-        if not isinstance(code, str) or code not in POLICY:
+    """Only immutable, validated diagnostic data crosses the application boundary."""
+
+    def __init__(self, code, operation="validate", correlation_id=None, *, reason=None,
+                 fields=(), location=None, source=None):
+        if type(code) is not str or code not in POLICY:
             code = "internal"
-        self.code = code
-        self.status, self.exit_code, severity, retry, message = POLICY[code]
-        if not isinstance(operation, str) or operation not in {"validate", "read", "write", "parse", "resolve", "runtime"}:
+        if type(operation) is not str or operation not in _OPERATIONS:
             operation = "runtime"
+        if type(reason) is not str or reason not in REASONS or REASONS[reason].code != code:
+            reason = None
+        if source is None:
+            source = _source.get()
+        if type(source) is not str or source not in _SOURCES:
+            source = None
         try:
-            identifier = UUID(str(correlation_id)) if correlation_id is not None else uuid4()
+            identifier = UUID(str(correlation_id)) if isinstance(correlation_id, (str, UUID)) else uuid4()
         except ValueError:
-            # A malformed external identifier must not mask the original failure.
             identifier = uuid4()
-        self.retryable = retry
-        self.severity = severity
+        safe_fields = tuple(sorted({f for f in fields if type(f) is str and f in _FIELDS}))
+        line = column = None
+        if (isinstance(location, tuple) and len(location) == 2
+                and all(type(n) is int and 1 <= n <= 65537 for n in location)):
+            line, column = location
+        self._diagnostic = _Diagnostic(code, operation, str(identifier), reason, source,
+                                       safe_fields, line, column)
+        safe = self._diagnostic.public()
+        policy = POLICY[code]
+        self.code = code
+        self.status = (REASONS[reason].status if reason else None) or policy.status
+        self.exit_code = policy.exit_code
+        self.severity = policy.severity
+        self.retryable = safe["details"]["retryable"]
         self.operation = operation
+        self.reason = reason
         self.correlation_id = str(identifier)
-        super().__init__(message, details={
-            "operation": operation, "correlation_id": self.correlation_id,
-            "severity": severity, "retryable": retry,
-        })
+        super().__init__(safe["message"], details=safe["details"])
+
+    def to_dict(self):
+        # AppError's attributes remain mutable for upstream compatibility.
+        return self._diagnostic.public()
 
     def envelope(self):
-        return {"schema_version": 1, "ok": False, "error": deepcopy(self.to_dict())}
+        return {"schema_version": 1, "ok": False, "error": self.to_dict()}
+
+    @classmethod
+    def from_envelope(cls, value):
+        """Decode a parsed IPC object. Never trust remote text or retry instructions."""
+        try:
+            if (type(value) is not dict or type(value["schema_version"]) is not int
+                    or value["schema_version"] != 1 or value["ok"] is not False):
+                raise ValueError
+            body = value["error"]
+            details = body["details"]
+            fields = details.get("fields", [])
+            if (type(body) is not dict or type(details) is not dict or type(fields) is not list
+                    or len(fields) > len(_FIELDS) or type(details["retryable"]) is not bool
+                    or not isinstance(details["correlation_id"], str)):
+                raise ValueError
+            decoded = cls(body["code"], details["operation"], details["correlation_id"],
+                          reason=details.get("reason"), fields=fields,
+                          location=(details.get("line"), details.get("column")),
+                          source=details.get("source", ""))
+            if decoded.envelope() != value:
+                raise ValueError
+            return decoded
+        except (KeyError, AttributeError, TypeError, ValueError) as exc:
+            raise cls("validation", "parse", reason="invalid_envelope") from exc
+
+
+_OS_REASONS = {
+    errno.ENOENT: "missing", errno.ENOTDIR: "not_directory", errno.EROFS: "read_only",
+    errno.ELOOP: "link", errno.EMFILE: "resource_busy", errno.ENFILE: "resource_busy",
+}
+_STATUS_CODES = {400: "validation", 401: "authority", 403: "permission", 404: "project",
+                 405: "validation", 409: "conflict", 413: "validation", 503: "dependency"}
 
 
 def classify(exc, operation="validate", correlation_id=None):
+    """Translate a boundary failure once. Preserve the full local cause chain."""
     if isinstance(exc, EngineError):
         return exc
+    reason = None
     if isinstance(exc, (CancelledError, AsyncCancelledError, KeyboardInterrupt)):
         code = "cancel"
     elif isinstance(exc, TimeoutError):
         code = "timeout"
     elif isinstance(exc, ConnectionError):
         code = "transport"
-    elif isinstance(exc, PermissionError):
-        code = "permission"
     elif isinstance(exc, ImportError):
         code = "dependency"
     elif isinstance(exc, FileExistsError):
         code = "conflict"
-    elif isinstance(exc, OSError):
-        failure = exc if isinstance(exc, errors.StorageError) else errors.classify_oserror(exc)
-        code = {"locked": "conflict", "permission_denied": "permission"}.get(failure.reason, "storage")
+    elif isinstance(exc, (OSError, sqlite3.Error)):
+        if isinstance(exc, errors.StorageError):
+            reason = exc.reason
+        elif isinstance(exc, sqlite3.Error):
+            reason = errors.classify_sqlite(exc).reason
+        else:
+            reason = _OS_REASONS.get(exc.errno) or errors.classify_oserror(exc).reason
+            if reason == "unexpected" and isinstance(exc, PermissionError):
+                reason = "permission_denied"
+        code = REASONS[reason].code if reason in REASONS else "storage"
     elif isinstance(exc, errors.AppError):
-        code = {400: "validation", 401: "authority", 403: "permission", 404: "project",
-                405: "validation", 409: "conflict", 413: "validation", 503: "dependency"}.get(exc.status, "internal")
+        code = _STATUS_CODES.get(exc.status, "internal")
     else:
         code = "internal"
-    failure = EngineError(code, operation, correlation_id)
+    failure = EngineError(code, operation, correlation_id, reason=reason)
     failure.__cause__ = exc
     return failure

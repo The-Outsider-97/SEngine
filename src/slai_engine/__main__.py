@@ -8,7 +8,7 @@ from .settings import load_settings
 from .utils.config_loader import DEFAULT_CONFIG_PATH, resolve_config_path
 from .utils.model_loader import verify_models
 from .utils.temp_loader import load_template
-from .utils.engine_errors import EngineError, classify
+from .utils.engine_errors import EngineError, classify, diagnostic_source
 from .utils.engine_helpers import atomic_write, canonical_bytes
 
 
@@ -38,7 +38,8 @@ def main(argv=None):
         receipt = load_settings(**args).receipt()
         protected = []
         if template is not None:
-            load_template(template.name, root=template.parent)
+            with diagnostic_source("template"):
+                load_template(template.name, root=template.parent)
             protected.append(template)
             receipt["template_validated"] = True
         if manifest is not None:
@@ -56,7 +57,8 @@ def main(argv=None):
                 raise EngineError("configuration", "write")
             if report.is_symlink() or report.resolve().is_relative_to(DEFAULT_CONFIG_PATH.parent):
                 raise EngineError("permission", "write")
-            atomic_write(report, payload + b"\n", protected=protected)
+            with diagnostic_source("report"):
+                atomic_write(report, payload + b"\n", protected=protected)
         print(payload.decode())
         return 0
     except (Exception, KeyboardInterrupt) as exc:

@@ -1,4 +1,4 @@
-"""Bounded input and portable, project-relative paths for configuration."""
+"""Bounded parsing, canonical JSON, verified file reads and strict atomic publication."""
 from contextlib import contextmanager
 import hashlib
 import json
@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path, PureWindowsPath
 import stat
+import secrets
 
 import yaml
 
@@ -14,6 +15,8 @@ from .engine_errors import EngineError, classify
 
 MAX_BYTES = 65536
 MAX_DEPTH = 12
+MAX_NODES = 4096
+MAX_NUMBER = 256
 
 
 def project_path(root: Path, value: str, *, file=False) -> Path:
@@ -31,42 +34,90 @@ def project_path(root: Path, value: str, *, file=False) -> Path:
         for position, part in enumerate(win.parts):
             path = path / part
             if file and (path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())):
-                raise EngineError("permission", "resolve")
+                raise EngineError("permission", "resolve", reason="link")
             if path.exists() and (not file or position < len(win.parts) - 1) and not path.is_dir():
                 raise EngineError("configuration", "resolve")
         path = path.resolve()
         if path == base or not path.is_relative_to(base):
             raise EngineError("configuration", "resolve")
         return path
-    except (ValueError, RuntimeError, OSError) as exc:
+    except OSError as exc:
+        raise classify(exc, "resolve") from exc
+    except (ValueError, RuntimeError) as exc:
         raise EngineError("configuration", "resolve") from exc
 
 
-def canonical_bytes(data):
+def _check(value, *, settings=True):
+    """Bound traversal even for cycles or repeated subtrees supplied by callers."""
+    remaining = MAX_NODES
+
+    def visit(item, depth):
+        nonlocal remaining
+        remaining -= 1
+        if depth > MAX_DEPTH or remaining < 0:
+            raise EngineError("configuration", "parse", reason="complexity")
+        kind = type(item)
+        if kind is dict:
+            for key, child in item.items():
+                if type(key) is not str:
+                    raise ValueError("Non-string key")
+                key.encode("utf-8")
+                visit(child, depth + 1)
+        elif kind is list and not settings:
+            for child in item:
+                visit(child, depth + 1)
+        elif kind is str:
+            item.encode("utf-8")
+        elif kind is float:
+            if not math.isfinite(item):
+                raise ValueError("Non-finite number")
+        elif kind is int:
+            if abs(item) >= 10 ** MAX_NUMBER:
+                raise ValueError("Integer too large")
+        elif kind is not bool and (settings or item is not None):
+            raise ValueError("Unsupported value")
+
+    visit(value, 1)
+
+
+def canonical_bytes(data) -> bytes:
+    """Encode the engine JSON subset without implicit key or tuple coercion."""
+    _check(data, settings=False)
     return json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def digest(data):
+def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
 def _mapping(pairs):
     result = {}
     for key, value in pairs:
-        if type(key) is not str or key in result:
-            raise ValueError("Invalid or repeated key")
+        if type(key) is not str:
+            raise ValueError("Non-string key")
+        if key in result:
+            raise EngineError("configuration", "parse", reason="duplicate")
         result[key] = value
     return result
 
 
+def _at(reason, mark):
+    return EngineError("configuration", "parse", reason=reason,
+                       location=(mark.line + 1, mark.column + 1) if mark else None)
+
+
 class _Loader(yaml.SafeLoader):
     depth = 0
+    nodes = 0
 
     def compose_node(self, parent, index):
         event = self.peek_event()
-        if (self.depth >= MAX_DEPTH or getattr(event, "anchor", None)
-                or getattr(event, "tag", None) or isinstance(event, yaml.AliasEvent)):
-            raise ValueError("Invalid YAML structure")
+        self.nodes += 1
+        if self.depth >= MAX_DEPTH or self.nodes > 2 * MAX_NODES:
+            raise _at("complexity", event.start_mark)
+        if (getattr(event, "anchor", None) or getattr(event, "tag", None)
+                or isinstance(event, yaml.AliasEvent)):
+            raise _at("unsafe_yaml", event.start_mark)
         self.depth += 1
         try:
             return super().compose_node(parent, index)
@@ -74,62 +125,123 @@ class _Loader(yaml.SafeLoader):
             self.depth -= 1
 
     def construct_mapping(self, node, deep=False):
-        return _mapping((self.construct_object(k, deep=True), self.construct_object(v, deep=True))
-                        for k, v in node.value)
+        result = {}
+        for key_node, value_node in node.value:
+            if key_node.tag.endswith(":merge"):
+                raise _at("unsafe_yaml", key_node.start_mark)
+            key = self.construct_object(key_node, deep=True)
+            if type(key) is not str:
+                raise _at("value", key_node.start_mark)
+            if key in result:
+                raise _at("duplicate", key_node.start_mark)
+            result[key] = self.construct_object(value_node, deep=True)
+        return result
 
     def construct_scalar(self, node):
         if node.tag.endswith(":bool") and node.value not in ("true", "false"):
-            raise ValueError("Use literal true or false")
-        if node.tag.endswith((":int", ":float")) and not re.fullmatch(
-                r"-?(?:0|[1-9][0-9]*)(?:[.][0-9]+)?(?:[eE][+-]?[0-9]+)?", node.value):
-            raise ValueError("Use decimal numbers")
+            raise _at("value", node.start_mark)
+        if node.tag.endswith((":int", ":float")) and (
+                len(node.value) > MAX_NUMBER or not re.fullmatch(
+                    r"-?(?:0|[1-9][0-9]*)(?:[.][0-9]+)?(?:[eE][+-]?[0-9]+)?", node.value)):
+            raise _at("value", node.start_mark)
         return super().construct_scalar(node)
 
 
-def _reject(value):
-    raise ValueError("Non-finite number")
+def _json_number(token):
+    if len(token) > MAX_NUMBER:
+        raise ValueError("Numeric token too long")
+    return float(token) if any(c in token for c in ".eE") else int(token)
 
 
-def _check(value, depth=1):
-    if depth > MAX_DEPTH:
-        raise ValueError("Too deep")
-    if isinstance(value, dict):
-        for key, item in value.items():
-            key.encode("utf-8")
-            _check(item, depth + 1)
-    elif type(value) not in (str, int, float, bool):
-        raise ValueError("Unsupported setting")
-    elif isinstance(value, str):
-        value.encode("utf-8")
-    elif isinstance(value, float) and not math.isfinite(value):
-        _reject(value)
+def parse(raw: bytes, *, json_only=False) -> dict:
+    if type(raw) is not bytes or type(json_only) is not bool:
+        raise EngineError("configuration", "parse", reason="value")
+    if len(raw) > MAX_BYTES:
+        raise EngineError("configuration", "parse", reason="oversize")
+    try:
+        text = raw.decode("utf-8")
+        if json_only:
+            data = json.loads(text, object_pairs_hook=_mapping, parse_constant=_json_number,
+                              parse_int=_json_number, parse_float=_json_number)
+        else:
+            data = yaml.load(text, Loader=_Loader)
+        if type(data) is not dict:
+            raise ValueError("Expected mapping")
+        _check(data)
+        return data
+    except json.JSONDecodeError as exc:
+        raise EngineError("configuration", "parse", reason="syntax",
+                          location=(exc.lineno, exc.colno)) from exc
+    except yaml.YAMLError as exc:
+        raise _at("syntax", getattr(exc, "problem_mark", None)) from exc
+    except UnicodeError as exc:
+        raise EngineError("configuration", "parse", reason="encoding") from exc
+    except RecursionError as exc:
+        raise EngineError("configuration", "parse", reason="complexity") from exc
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise EngineError("configuration", "parse", reason="value") from exc
+
+
+@contextmanager
+def _parent(path, operation):
+    """Pin each POSIX directory component and keep only the final descriptor."""
+    if (not isinstance(path, Path) or not path.is_absolute() or not path.name
+            or ".." in path.parts or "\x00" in str(path)):
+        raise EngineError("configuration", operation)
+    if os.name != "posix":
+        if path.parent.resolve() != path.parent:
+            raise EngineError("permission", operation, reason="link")
+        yield None
+        return
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", os.O_RDONLY)
+    fd = os.open(path.anchor, flags)
+    try:
+        for component in path.parent.parts[1:]:
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _entry(path, parent):
+    return path.name if parent is not None else path
+
+
+def _version(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 @contextmanager
 def regular_input(path: Path, *, limit=MAX_BYTES):
-    """Check the file actually opened, including replacement during a read."""
-    if (not isinstance(path, Path) or not path.is_absolute()
-            or type(limit) is not int or limit < 1):
-        raise EngineError("configuration", "resolve")
+    """Check the entry, open handle and final entry, including unlink and rename."""
+    if type(limit) is not int or limit < 1:
+        raise EngineError("configuration", "read")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0)
     try:
-        before = path.lstat()
-        if stat.S_ISLNK(before.st_mode):
-            raise EngineError("permission", "read")
-        if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
-            raise EngineError("configuration", "read")
-        with open(path, "rb", opener=lambda name, _: os.open(name, flags)) as stream:
-            opened = os.fstat(stream.fileno())
-            if not os.path.samestat(before, opened) or not stat.S_ISREG(opened.st_mode):
-                raise EngineError("conflict", "read")
-            if opened.st_size > limit:
-                raise EngineError("configuration", "read")
-            yield stream, opened
-            after = os.fstat(stream.fileno())
-            if (not os.path.samestat(after, path.lstat()) or after.st_size != opened.st_size
-                    or after.st_mtime_ns != opened.st_mtime_ns or after.st_ctime_ns != opened.st_ctime_ns):
-                raise EngineError("conflict", "read")
+        with _parent(path, "read") as parent:
+            name = _entry(path, parent)
+            before = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if stat.S_ISLNK(before.st_mode):
+                raise EngineError("permission", "read", reason="link")
+            if not stat.S_ISREG(before.st_mode):
+                raise EngineError("configuration", "read", reason="non_regular")
+            if before.st_size > limit:
+                raise EngineError("configuration", "read", reason="oversize")
+            with open(name, "rb", opener=lambda n, _: os.open(n, flags, dir_fd=parent)) as stream:
+                opened = os.fstat(stream.fileno())
+                if _version(before) != _version(opened) or not stat.S_ISREG(opened.st_mode):
+                    raise EngineError("conflict", "read", reason="changed")
+                yield stream, opened
+                try:
+                    final = path.lstat()
+                except FileNotFoundError as exc:
+                    raise EngineError("conflict", "read", reason="changed") from exc
+                if (_version(os.fstat(stream.fileno())) != _version(opened)
+                        or _version(final) != _version(opened)):
+                    raise EngineError("conflict", "read", reason="changed")
     except OSError as exc:
         raise classify(exc, "read") from exc
 
@@ -138,7 +250,7 @@ def read_snapshot(path: Path) -> tuple[bytes, int]:
     with regular_input(path) as (stream, info):
         raw = stream.read(MAX_BYTES + 1)
         if len(raw) != info.st_size:
-            raise EngineError("conflict", "read")
+            raise EngineError("conflict", "read", reason="changed")
         return raw, info.st_mtime_ns
 
 
@@ -146,44 +258,86 @@ def read_bytes(path: Path) -> bytes:
     return read_snapshot(path)[0]
 
 
-def parse(raw, *, json_only=False):
-    if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
-        raise EngineError("configuration", "parse")
+def verify_file(path: Path, *, size: int, sha256: str, limit: int) -> None:
+    """Verify a declared file without materializing its contents in memory."""
+    if (type(size) is not int or type(limit) is not int or not 0 < size <= limit
+            or type(sha256) is not str or not re.fullmatch(r"[a-f0-9]{64}", sha256)):
+        raise EngineError("reference", "validate")
+    with regular_input(path, limit=limit) as (stream, info):
+        if info.st_size != size:
+            raise EngineError("asset", "read", reason="size_mismatch")
+        remaining = size
+        hasher = hashlib.sha256()
+        while remaining:
+            chunk = stream.read(min(1024**2, remaining))
+            if not chunk:
+                raise EngineError("conflict", "read", reason="changed")
+            hasher.update(chunk)
+            remaining -= len(chunk)
+    if hasher.hexdigest() != sha256:
+        raise EngineError("asset", "validate", reason="digest_mismatch")
+
+
+def _check_destination(path, parent, protected):
     try:
-        text = raw.decode("utf-8")
-        data = (json.loads(text, object_pairs_hook=_mapping, parse_constant=_reject)
-                if json_only else yaml.load(text, Loader=_Loader))
-        if not isinstance(data, dict):
-            raise ValueError("Expected mapping")
-        _check(data)
-        return data
-    except (ValueError, TypeError, RecursionError, OverflowError, yaml.YAMLError) as exc:
-        raise EngineError("configuration", "parse") from exc
+        target = os.stat(_entry(path, parent), dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        target = None
+    if target is not None and not stat.S_ISREG(target.st_mode):
+        raise EngineError("permission", "write")
+    for source in protected:
+        if (path == source or path.resolve() == source.resolve()
+                or (target is not None and os.path.samestat(target, source.stat()))):
+            raise EngineError("conflict", "write", reason="protected")
+
+
+def _publish(path, parent, data, protected):
+    _check_destination(path, parent, protected)
+    temp = _entry(path.with_name(".sengine-" + secrets.token_hex(16)), parent)
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    fd = os.open(temp, flags, 0o600, dir_fd=parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            if stream.write(data) != len(data):
+                raise EngineError("storage", "write", reason="short_write")
+            stream.flush()
+            os.fsync(stream.fileno())
+            staged = os.fstat(stream.fileno())
+        _check_destination(path, parent, protected)
+        current = os.stat(temp, dir_fd=parent, follow_symlinks=False)
+        if (not os.path.samestat(staged, current) or current.st_size != len(data)
+                or (parent is not None and not os.path.samestat(os.fstat(parent), path.parent.stat()))):
+            raise EngineError("conflict", "write", reason="changed")
+        os.replace(temp, _entry(path, parent), src_dir_fd=parent, dst_dir_fd=parent)
+    except BaseException as failure:
+        # Cleanup must not hide an interruption, a full disk or a failed rename.
+        try:
+            os.unlink(temp, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+        except OSError as cleanup:
+            failure.cleanup_error = cleanup
+        raise
 
 
 def atomic_write(path: Path, data: bytes, *, protected=()):
-    """Same-directory replacement only. Never truncate the destination on failure."""
-    from tempfile import NamedTemporaryFile
-
-    if not isinstance(path, Path) or not path.is_absolute() or not isinstance(data, bytes):
+    """Strict replacement with POSIX directory sync and explicit post-commit failure."""
+    if not isinstance(data, bytes):
         raise EngineError("configuration", "write")
-    temp = None
+    protected = tuple(protected)
+    if any(not isinstance(p, Path) or not p.is_absolute() for p in protected):
+        raise EngineError("configuration", "write")
     try:
-        try:
-            if path.is_symlink() or (path.exists() and not path.is_file()):
-                raise EngineError("permission", "write")
-            for source in protected:
-                if path.resolve() == source.resolve() or (path.exists() and path.samefile(source)):
-                    raise EngineError("conflict", "write")
-            with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-                temp = Path(stream.name)
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temp, path)
-            temp = None
-        finally:
-            if temp is not None:
-                temp.unlink(missing_ok=True)
+        with _parent(path, "write") as parent:
+            _publish(path, parent, data, protected)
+            if parent is not None:
+                try:
+                    directory = os.open(".", os.O_DIRECTORY | os.O_RDONLY, dir_fd=parent)
+                    try:
+                        os.fsync(directory)
+                    finally:
+                        os.close(directory)
+                except OSError as exc:
+                    raise EngineError("storage", "write", reason="durability") from exc
     except OSError as exc:
         raise classify(exc, "write") from exc

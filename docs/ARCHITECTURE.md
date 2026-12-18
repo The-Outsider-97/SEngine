@@ -36,7 +36,7 @@ Only these three fields are project-writable. Each file requires integer schema_
 | security | max_workers 4, integer 1–64. timeout_seconds 30, finite and greater than zero up to 3600 |
 | [Integration lock](../configs/slai.lock.json) | Bundled strict JSON only. Repository, branch, revision, Python range and SGEO version must match the qualified contract. verified_on must be a calendar date |
 
-[Input limits](../utils/engine_helpers.py) are 64 KiB per document and depth 12. YAML uses safe construction with unique string keys, decimal numbers, lowercase boolean literals, no tags, anchors, aliases or sequences. Files ending in .json use strict JSON. Roots use portable relative components. Assets resolve beneath the project or ~/.sengine without a project. Cache and recovery always resolve beneath ~/.sengine. Roots cannot overlap. Resolution checks current symlinks. Future file operations must recheck containment when opening files to guard against concurrent directory changes.
+[Input limits](../utils/engine_helpers.py) are 64 KiB per document, depth 12, 4,096 value nodes including the root and 256 characters per numeric token. YAML uses safe construction with unique string keys, decimal numbers, lowercase boolean literals, no tags, anchors, aliases or sequences. Files ending in .json use strict JSON. Roots use portable relative components. Assets resolve beneath the project or ~/.sengine without a project. Cache and recovery always resolve beneath ~/.sengine. Roots cannot overlap. Resolution checks current symlinks. Future file operations must recheck containment when opening files to guard against concurrent directory changes.
 
 ## Diagnostics and artifacts
 
@@ -114,4 +114,18 @@ entry = {"path": model.name, "size": len(data), "sha256": hashlib.sha256(data).h
 print(json.dumps({"schema_version": 1, "models": {"sample": entry}}))
 ```
 
-The same installed-wheel qualification command now runs 40 tests. Linux x86_64 on CPython 3.12.16 passed all 40 with zero failures and zero skips. Other platform and interpreter combinations remain unverified locally.
+At the initial utility expansion the installed-wheel qualification command ran 40 tests. Linux x86_64 on CPython 3.12.16 passed all 40 with zero failures and zero skips. Other platform and interpreter combinations remain unverified locally.
+
+## Error and file boundary qualification
+
+[EngineError](../utils/engine_errors.py) retains SLAI AppError inheritance and the version 1 envelope. The main code still controls the process exit. Optional details.reason refines the action, status and retry flag. Handle unknown reasons using the main code. Check details.retryable before retrying. No operation retries automatically.
+
+- A missing file reports storage/missing (404). A full volume reports storage/disk_full (507). A locked file reports conflict/locked (423, retryable). Overwriting an input reports conflict/protected (409, non-retryable).
+- Parsing may supply one-based line and column. The source identifies the layer, for example user, project, environment, manifest or report. Only known setting names can appear in fields. Arbitrary exceptions, mutable AppError context and file contents stay local.
+- Use EngineError.from_envelope on a decoded version 1 object from a matching engine. It reconstructs the local policy and rejects inconsistent messages, flags, extra data or malformed IDs. It does not authenticate the sender. The configuration parser accepts only settings mappings and is unsuitable for decoding general IPC messages.
+- [Canonical serialization](../utils/engine_helpers.py) accepts ordinary JSON types, requires string object keys and rejects nonfinite numbers, unpaired surrogates, implicit tuple conversion, excessive depth and cycles. This is the engine's serialization convention. Existing default receipt bytes are unchanged.
+- Manifest verification uses one bounded streaming helper. A wrong length and wrong SHA-256 give separate reasons. The helper also checks for changes to the opened file and its directory entry before accepting it.
+- On POSIX, absolute paths are opened through directory descriptors without following symlinks. The publisher stages a private sibling, checks protected input identities again before replacement, flushes the file and syncs the directory after replacement. A durability error means the new output may already be visible. Inspect it before retrying. On Windows the implementation uses path-based checks, file flush and replacement without directory sync. Keep parents trusted. Concurrent modification of the same output remains last-writer-wins.
+- Failure to clean a staging file preserves the primary exception and attaches cleanup_error locally. Inspect the output directory after a cleanup failure.
+
+Using the installed wheel and the qualification command above, Linux x86_64 with CPython 3.12.16 passed 58 tests with zero failures and zero skips. Windows, macOS and other Python versions remain unverified in this run.
