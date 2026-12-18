@@ -1,0 +1,185 @@
+"""Phase-02 entry point. Validate each layer before accepting the next."""
+from datetime import date
+import os
+from pathlib import Path
+import platform
+import sys
+from typing import Literal
+from uuid import UUID, uuid5
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from .domain.contracts.asset import ArtifactRef
+from .utils.config_loader import load_global_config
+from .utils.engine_errors import EngineError
+from .utils.engine_helpers import canonical_bytes, digest, project_path
+
+
+class Contract(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid", allow_inf_nan=False)
+
+
+class Engine(Contract):
+    units: Literal["m", "cm", "mm"]
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"]
+    asset_root: str
+    cache_root: str
+    recovery_root: str
+
+
+class Rendering(Contract):
+    backend: Literal["disabled", "bgfx"]
+
+
+class Physics(Contract):
+    backend: Literal["disabled", "jolt"]
+
+
+class Simulation(Contract):
+    step_seconds: float = Field(gt=0, le=1)
+
+
+class Training(Contract):
+    enabled: bool
+    workers: int = Field(ge=1, le=64)
+
+
+class Security(Contract):
+    max_workers: int = Field(ge=1, le=64)
+    timeout_seconds: float = Field(gt=0, le=3600)
+
+
+class Lock(Contract):
+    schema_version: int = Field(ge=1, le=1)
+    repository: Literal["https://github.com/The-Outsider-97/SLAI"]
+    branch: Literal["SLAI-v.2.5"]
+    commit: Literal["ffc6e109d6c00e6747fe8d3c179e266a44be3d82"]
+    verified_on: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    native_sgeo_format: Literal["0.3.0"]
+    python_requires: Literal[">=3.10,<3.13"]
+
+
+class Settings(Contract):
+    engine: Engine
+    rendering: Rendering
+    physics: Physics
+    simulation: Simulation
+    training: Training
+    security: Security
+    lock: Lock
+    assets: Path
+    cache: Path
+    recovery: Path
+
+    def receipt(self):
+        # A named snapshot of the effective configuration, excluding machine paths.
+        payload = self.model_dump(exclude={"assets", "cache", "recovery"})
+        ref = ArtifactRef(artifact_id=uuid5(UUID("13089a87-adbd-4950-8786-936d69db46c4"),
+                                           "sengine/effective-settings"),
+                          revision=1, sha256=digest(canonical_bytes(payload)))
+        return {"ok": True, "schema_version": 1, "artifact": ref.model_dump(mode="json"),
+                "warnings": ["Runtime capabilities have not been qualified."]}
+
+
+SECTIONS = {
+    key: field.annotation for key, field in Settings.model_fields.items()
+    if field.annotation in (Engine, Rendering, Physics, Simulation, Training, Security)
+}
+
+
+def _document(path):
+    data = load_global_config(path)
+    del data["__config_path__"]
+    return data
+
+
+def _layer(current, data, *, project=False):
+    version = data.pop("schema_version", None)
+    if type(version) is not int or version != 1:
+        raise EngineError("configuration")
+    for key, values in data.items():
+        if key not in SECTIONS or not isinstance(values, dict):
+            raise EngineError("configuration")
+        if project and (key not in {"engine", "simulation"} or
+                        (key == "engine" and values.keys() - {"units", "asset_root"})):
+            raise EngineError("permission")
+        current[key] = SECTIONS[key].model_validate({**current[key].model_dump(), **values})
+
+
+def _validate(current, root, home, lock):
+    engine = current["engine"]
+    paths = [project_path(root, engine.asset_root), project_path(home, engine.cache_root),
+             project_path(home, engine.recovery_root)]
+    for i, path in enumerate(paths):
+        if any(path.is_relative_to(other) or other.is_relative_to(path) for other in paths[:i]):
+            raise EngineError("configuration", "resolve")
+    if current["training"].workers > current["security"].max_workers:
+        raise EngineError("configuration")
+    return Settings(**current, lock=lock, assets=paths[0], cache=paths[1], recovery=paths[2])
+
+
+def load_settings(*, user=None, project=None, environ=None, log_level=None, step_seconds=None):
+    if (platform.system() not in {"Linux", "Windows", "Darwin"} or
+            not (3, 10) <= sys.version_info[:2] < (3, 13)):
+        raise EngineError("version")
+    env = os.environ if environ is None else environ
+    home = Path.home() / ".sengine"
+    if not home.is_absolute() or (home.exists() and not home.is_dir()):
+        raise EngineError("configuration", "resolve")
+    root = home
+    if project is not None:
+        root = Path(project)
+        if not root.is_absolute() or not root.is_dir():
+            raise EngineError("project")
+    try:
+        lock = Lock.model_validate(_document("slai.lock.json"))
+        date.fromisoformat(lock.verified_on)
+    except ValueError as exc:
+        raise EngineError("version") from exc
+    try:
+        current = {}
+        for key, model in SECTIONS.items():
+            doc = _document(key + ".yaml")
+            if (doc.keys() != {"schema_version", key} or type(doc["schema_version"]) is not int
+                    or doc["schema_version"] != 1):
+                raise EngineError("configuration")
+            current[key] = model.model_validate(doc[key])
+        result = _validate(current, root, home, lock)
+        if user is not None:
+            _layer(current, _document(user))
+            result = _validate(current, root, home, lock)
+        if project is not None:
+            config = root / "sengine.yaml"
+            if config.is_symlink() or not config.resolve().is_relative_to(root.resolve()):
+                raise EngineError("permission")
+            _layer(current, _document(config), project=True)
+            result = _validate(current, root, home, lock)
+        if any(k.startswith("SENGINE_") and k not in {"SENGINE_LOG_LEVEL", "SENGINE_STEP_SECONDS"}
+               for k in env):
+            raise EngineError("configuration")
+        for level, step in [(env.get("SENGINE_LOG_LEVEL"), env.get("SENGINE_STEP_SECONDS")),
+                            (log_level, step_seconds)]:
+            if level is None and step is None:
+                continue
+            if level is not None:
+                current["engine"] = Engine.model_validate({**current["engine"].model_dump(), "log_level": level})
+            if step is not None:
+                if isinstance(step, bool):
+                    raise EngineError("configuration")
+                current["simulation"] = Simulation(step_seconds=float(step))
+            result = _validate(current, root, home, lock)
+    except ValidationError as exc:
+        error = EngineError("configuration")
+        # Never echo arbitrary key names, rejected values, or Pydantic context.
+        known = {name for model in SECTIONS.values() for name in model.model_fields}
+        locations = {key for issue in exc.errors(include_input=False, include_context=False)
+                     for key in issue["loc"] if key in known}
+        if locations:
+            error.details["fields"] = sorted(locations)
+        raise error from exc
+    except (ValueError, OverflowError, TypeError, RuntimeError) as exc:
+        raise EngineError("configuration") from exc
+    if (result.training.enabled or result.physics.backend != "disabled"
+            or result.rendering.backend != "disabled"):
+        raise EngineError("capability")
+    return result

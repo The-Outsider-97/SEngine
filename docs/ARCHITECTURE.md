@@ -4,4 +4,83 @@ The design separates editable SGEO documents, C++ native execution, Python appli
 
 The editor and application API call application services, which validate domain contracts and then use either native core bindings or the isolated SLAI worker. Domain contracts must not import UI, native or SLAI implementation modules. The worker must resolve the upstream checkout separately to avoid importing another project's generic `src` package.
 
-Initial choices: Python 3.11, C++20 and CMake; PySide6, pybind11, bgfx and Jolt are proposed candidates, not installed or qualified by this scaffold. Keep one rendering/physics implementation and no engine-specific agents. Modules are intentionally unimplemented.
+Initial choices: Python 3.11, C++20 and CMake; PySide6, pybind11, bgfx and Jolt are proposed candidates, not installed or qualified by this scaffold. Keep one rendering/physics implementation and no engine-specific agents. Only the phase-01 Python foundation is operational.
+
+## Phase 01 contract and bootstrap handoff
+
+The [validation command](../src/slai_engine/__main__.py) calls [load_settings](../src/slai_engine/settings.py). Phase 02 should call the same function once and pass the frozen result to services. The [agent-style facade](../utils/config_loader.py) reads one document with defensive copies, source metadata, a 60-second default TTL and content-based invalidation even at TTL zero. Only load_settings applies the full policy. The installed package has no dependency on a live checkout.
+
+```sh
+sengine validate --user /home/me/host.yaml --project /home/me/demo --step-seconds 0.02 --log-level INFO --report /home/me/receipt.json
+```
+
+All switches are optional. A user file is a trusted host input. Relative user filenames resolve beside [engine.yaml](../configs/engine.yaml). Use absolute paths for external files. A project argument selects an absolute existing directory containing a regular, non-symlink sengine.yaml. For example, a project may specify
+
+```yaml
+schema_version: 1
+engine:
+  units: cm
+  asset_root: scenes/assets
+simulation:
+  step_seconds: 0.02
+```
+
+Only these three fields are project-writable. Each file requires integer schema_version 1. Bundled documents require every field in their respective section. Overlays can omit individual fields or sections. Validation proceeds through bundled settings, host, project, explicitly exported SENGINE_LOG_LEVEL and SENGINE_STEP_SECONDS, then CLI. Invalid layers fail before subsequent overrides. Other SENGINE_ names fail. No dotenv discovery or credential fields. Keep secrets in the host credential system.
+
+| Required bundled section | Defaults and limits |
+| --- | --- |
+| engine | units m, cm or mm, default m. log_level DEBUG, INFO, WARNING or ERROR, default INFO. asset_root assets, cache_root cache, recovery_root recovery |
+| rendering / physics | backend disabled. Recognized bgfx / jolt requests fail with capability |
+| simulation | step_seconds 1/60, finite and greater than zero up to 1 |
+| training | enabled false. True requests an unavailable capability. workers 1, integer 1–64 bounded by security.max_workers |
+| security | max_workers 4, integer 1–64. timeout_seconds 30, finite and greater than zero up to 3600 |
+| [Integration lock](../configs/slai.lock.json) | Bundled strict JSON only. Repository, branch, revision, Python range and SGEO version must match the qualified contract. verified_on must be a calendar date |
+
+[Input limits](../utils/engine_helpers.py) are 64 KiB per document and depth 12. YAML uses safe construction with unique string keys, decimal numbers, lowercase boolean literals, no tags, anchors, aliases or sequences. Files ending in .json use strict JSON. Roots use portable relative components. Assets resolve beneath the project or ~/.sengine without a project. Cache and recovery always resolve beneath ~/.sengine. Roots cannot overlap. Resolution checks current symlinks. Future file operations must recheck containment when opening files to guard against concurrent directory changes.
+
+## Diagnostics and artifacts
+
+[EngineError and POLICY](../utils/engine_errors.py) provide the authoritative HTTP statuses, fixed messages, severity and retry flags. Map external exceptions once with classify(exc, operation, correlation_id). Preserve the exception locally through __cause__. Pass only envelope() over IPC. Operation is an allowlisted action and correlation_id is a UUID. Diagnostics omit input values, file names and traces. Successful stdout contains ok, schema_version, artifact and warnings. Errors go to stderr as one JSON object with schema_version 1, ok false and error containing code, message and details. A warning does not indicate that a backend was tested.
+
+| Exit | Codes | Handling |
+| --- | --- | --- |
+| 0 | success | Consume the receipt |
+| 2 | configuration, validation, asset, reference | Correct the input |
+| 3 | version, capability, dependency | Resolve installation or runtime availability |
+| 4 | project, storage, conflict | Check storage. Retry a conflict after resolving it |
+| 5 | transport, timeout | Retry within the host budget |
+| 6 | authority, permission | Obtain access |
+| 70 | native, internal | Stop the operation |
+| 130 | cancel | Respect cancellation |
+
+[ArtifactRef](../domain/contracts/asset.py) identifies the effective settings contract with a deterministic UUIDv5, positive contract revision and SHA-256 of sorted compact ASCII-escaped JSON of the six sections and lock. Resolved workstation paths are excluded. The digest changes with content and grants no access. The optional report must be an absolute trusted output file with an existing parent. It replaces that file using a flushed and fsynced sibling temporary file and os.replace. Concurrent writers publish complete receipts with last-writer-wins semantics. No transaction, directory durability guarantee or project lock is implied.
+
+## Reuse review
+
+Checked [SLAI main at 8b14b87](https://github.com/The-Outsider-97/SLAI/commit/8b14b8719c6ae71e6bac93e15837e603ded1e0c8) against [the pinned Python metadata](https://github.com/The-Outsider-97/SLAI/blob/ffc6e109d6c00e6747fe8d3c179e266a44be3d82/pyproject.toml). The three build inputs and storage module matched the pin. [setup.py](../setup.py) verifies normalized source digests and stages the application tools initializer, errors and isolated configuration module directly into the wheel. No fork of those implementations is maintained. For a revision change review the diff, update the lock, Lock model, workflow and build hashes together and repeat qualification.
+
+| SLAI source at reviewed revision | Contract and cost | Decision |
+| --- | --- | --- |
+| [Application tools 1.0.0](https://github.com/The-Outsider-97/SLAI/blob/ffc6e109d6c00e6747fe8d3c179e266a44be3d82/applications/tools/errors.py) | AppError, classify_oserror, standard library | Direct inheritance and storage classification |
+| [Simulation facade](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/src/agents/simulation/utils/config_loader.py) and [repository](https://github.com/The-Outsider-97/SLAI/blob/ffc6e109d6c00e6747fe8d3c179e266a44be3d82/src/utils/configuration.py) | ConfigBinding, ConfigRepository, ConfigCacheInfo, PyYAML | Same six public functions and defaults. Inject a bounded reader because the base loader opens unbounded YAML. Import as slai_engine._configuration to isolate src |
+| [Storage](https://github.com/The-Outsider-97/SLAI/blob/ffc6e109d6c00e6747fe8d3c179e266a44be3d82/applications/tools/storage.py) | atomic_write, standard library | Its in-place fallback can truncate an existing file. Require strict replacement locally |
+| [Validation](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/applications/tools/validation.py) and [SGEO schema](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/src/utils/spatial_formats/schemas/sgeo.json) | Request scalars and geometry documents | Use SLAI's Pydantic dependency for frozen settings. No geometry loading |
+| [Logging](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/logs/logger.py) | get_logger and PrettyPrinter, process logging setup | Reserve for worker. Local command uses standard logging |
+| [Tuning](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/src/tuning/__init__.py) | Re-exports tuner and artifacts | No training imports during validation |
+| [HTTP security](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/applications/tools/server/http.py) and [communication artifacts](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/src/communication/communication_artifacts.py) | Token checks and authorized SLDC references require service context | Defer to integration. No server, worker or parallel audit trail |
+
+## Qualification on 18 December 2026
+
+Linux x86_64, CPython 3.12.16, PyYAML 6.0.3, Pydantic 2.13.4. GitHub API source snapshot of the scaffold and relevant main files, with the three pinned build inputs. Baseline unittest discovery passed 3/3. Installed wheel passed 24/24 including the baseline, zero failures or skips. A separate build with a changed errors.py correctly failed with Unqualified SLAI module. Initial build failed on CRLF normalization of configuration.py. Reading universal-newline UTF-8 before hashing fixed the mismatch. Windows, macOS, Python 3.10 and 3.11 remain unverified locally.
+
+Reproduce in a clean environment with dependencies and setuptools installed, SLAI_ROOT exported and the current directory set to the engine checkout.
+
+```sh
+python -m pip wheel --no-build-isolation --no-deps . -w ../dist
+python -m pip install --no-deps --target ../installed ../dist/sengine-*.whl
+tests="$PWD/tests_py"
+cd ..
+export PYTHONPATH="$PWD/installed"
+python -m slai_engine validate
+python -m unittest discover -s "$tests" -v
+```

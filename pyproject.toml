@@ -5,10 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sengine"
 version = "0.1.0.dev0"
-description = "SLAI Engine architecture scaffold"
+description = "SLAI Engine configuration and validation"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
-dependencies = []
+dependencies = ["PyYAML>=6,<7", "pydantic>=2.10,<3"]
 
 [project.scripts]
 sengine = "slai_engine.__main__:main"
@@ -16,6 +16,7 @@ sengine = "slai_engine.__main__:main"
 [tool.setuptools]
 packages = [
     "slai_engine",
+    "slai_engine.configs",
     "slai_engine.api",
     "slai_engine.api.contracts",
     "slai_engine.api.endpoints",
@@ -87,3 +88,8 @@ include-package-data = false
 "slai_engine.training" = "src/slai_engine/training"
 "slai_engine.utils" = "utils"
 "slai_engine_worker" = "src/slai_engine_worker"
+
+"slai_engine.configs" = "configs"
+
+[tool.setuptools.package-data]
+"slai_engine.configs" = ["*.yaml", "slai.lock.json"]

@@ -19,7 +19,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python -m pip install .
+      - uses: actions/checkout@v4
+        with:
+          repository: The-Outsider-97/SLAI
+          ref: ffc6e109d6c00e6747fe8d3c179e266a44be3d82
+          path: .upstream
+          sparse-checkout: |
+            applications/tools
+            src/utils
+      - name: Install qualified wheel
+        env:
+          SLAI_ROOT: ${{ github.workspace }}/.upstream
+        run: python -m pip install .
       - run: python -m unittest discover -s tests_py -v
   native:
     strategy:

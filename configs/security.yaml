@@ -1,2 +1,4 @@
-# Reserved for validated security configuration.
-{}
+schema_version: 1
+security:
+  max_workers: 4
+  timeout_seconds: 30

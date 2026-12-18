@@ -1,2 +1,3 @@
-# Reserved for validated rendering configuration.
-{}
+schema_version: 1
+rendering:
+  backend: disabled
