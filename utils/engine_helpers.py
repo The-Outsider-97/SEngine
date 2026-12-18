@@ -1,7 +1,9 @@
 """Bounded input and portable, project-relative paths for configuration."""
+from contextlib import contextmanager
 import hashlib
 import json
 import math
+import os
 import re
 from pathlib import Path, PureWindowsPath
 import stat
@@ -14,7 +16,10 @@ MAX_BYTES = 65536
 MAX_DEPTH = 12
 
 
-def project_path(root: Path, value: str) -> Path:
+def project_path(root: Path, value: str, *, file=False) -> Path:
+    """Resolve portable paths below a trusted root, rejecting links for file inputs."""
+    if not isinstance(value, str) or not isinstance(root, Path):
+        raise EngineError("configuration", "resolve")
     win = PureWindowsPath(value)
     if (not root.is_absolute() or win.anchor or not win.parts or ".." in win.parts
             or any(part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved()
@@ -22,8 +27,15 @@ def project_path(root: Path, value: str) -> Path:
         raise EngineError("configuration", "resolve")
     try:
         base = root.resolve()
-        path = base.joinpath(*win.parts).resolve()
-        if path == base or not path.is_relative_to(base) or (path.exists() and not path.is_dir()):
+        path = base
+        for position, part in enumerate(win.parts):
+            path = path / part
+            if file and (path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())):
+                raise EngineError("permission", "resolve")
+            if path.exists() and (not file or position < len(win.parts) - 1) and not path.is_dir():
+                raise EngineError("configuration", "resolve")
+        path = path.resolve()
+        if path == base or not path.is_relative_to(base):
             raise EngineError("configuration", "resolve")
         return path
     except (ValueError, RuntimeError, OSError) as exc:
@@ -82,7 +94,8 @@ def _check(value, depth=1):
     if depth > MAX_DEPTH:
         raise ValueError("Too deep")
     if isinstance(value, dict):
-        for item in value.values():
+        for key, item in value.items():
+            key.encode("utf-8")
             _check(item, depth + 1)
     elif type(value) not in (str, int, float, bool):
         raise ValueError("Unsupported setting")
@@ -92,20 +105,50 @@ def _check(value, depth=1):
         _reject(value)
 
 
-def read_bytes(path):
+@contextmanager
+def regular_input(path: Path, *, limit=MAX_BYTES):
+    """Check the file actually opened, including replacement during a read."""
+    if (not isinstance(path, Path) or not path.is_absolute()
+            or type(limit) is not int or limit < 1):
+        raise EngineError("configuration", "resolve")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
     try:
-        if not stat.S_ISREG(path.stat().st_mode):
+        before = path.lstat()
+        if stat.S_ISLNK(before.st_mode):
+            raise EngineError("permission", "read")
+        if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
             raise EngineError("configuration", "read")
-        with path.open("rb") as stream:
-            raw = stream.read(MAX_BYTES + 1)
+        with open(path, "rb", opener=lambda name, _: os.open(name, flags)) as stream:
+            opened = os.fstat(stream.fileno())
+            if not os.path.samestat(before, opened) or not stat.S_ISREG(opened.st_mode):
+                raise EngineError("conflict", "read")
+            if opened.st_size > limit:
+                raise EngineError("configuration", "read")
+            yield stream, opened
+            after = os.fstat(stream.fileno())
+            if (not os.path.samestat(after, path.lstat()) or after.st_size != opened.st_size
+                    or after.st_mtime_ns != opened.st_mtime_ns or after.st_ctime_ns != opened.st_ctime_ns):
+                raise EngineError("conflict", "read")
     except OSError as exc:
         raise classify(exc, "read") from exc
-    if len(raw) > MAX_BYTES:
-        raise EngineError("configuration", "read")
-    return raw
+
+
+def read_snapshot(path: Path) -> tuple[bytes, int]:
+    with regular_input(path) as (stream, info):
+        raw = stream.read(MAX_BYTES + 1)
+        if len(raw) != info.st_size:
+            raise EngineError("conflict", "read")
+        return raw, info.st_mtime_ns
+
+
+def read_bytes(path: Path) -> bytes:
+    return read_snapshot(path)[0]
 
 
 def parse(raw, *, json_only=False):
+    if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
+        raise EngineError("configuration", "parse")
     try:
         text = raw.decode("utf-8")
         data = (json.loads(text, object_pairs_hook=_mapping, parse_constant=_reject)
@@ -118,16 +161,20 @@ def parse(raw, *, json_only=False):
         raise EngineError("configuration", "parse") from exc
 
 
-def atomic_write(path: Path, data: bytes):
+def atomic_write(path: Path, data: bytes, *, protected=()):
     """Same-directory replacement only. Never truncate the destination on failure."""
-    import os
     from tempfile import NamedTemporaryFile
 
-    if not path.is_absolute():
+    if not isinstance(path, Path) or not path.is_absolute() or not isinstance(data, bytes):
         raise EngineError("configuration", "write")
     temp = None
     try:
         try:
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise EngineError("permission", "write")
+            for source in protected:
+                if path.resolve() == source.resolve() or (path.exists() and path.samefile(source)):
+                    raise EngineError("conflict", "write")
             with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
                 temp = Path(stream.name)
                 stream.write(data)
