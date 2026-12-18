@@ -1,1 +1,52 @@
-"""Versioned request envelope and API DTO boundary."""
+"""Strict, closed local API. The generated JSON Schema is the wire contract."""
+
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import Field
+
+from ...domain.contracts.project import Handle
+from ...settings import Contract
+
+Coordinate = Annotated[float, Field(ge=-1e9, le=1e9)]
+Point = tuple[Coordinate, Coordinate, Coordinate]
+
+
+class Scope(Contract):
+    project: UUID
+    revision: int = Field(ge=1)
+    run: UUID
+    workspace: Literal["diagnostic"]
+
+
+class Header(Contract):
+    protocol: Literal[1]
+    session: UUID
+    seq: int = Field(ge=1, le=2**53 - 1)
+    request: UUID
+    scope: Scope
+    deadline_ns: int = Field(gt=0)
+
+
+class Hello(Contract):
+    op: Literal["hello"]
+    schema_hash: str = Field(pattern="^[0-9a-f]{64}$")
+    commit: str = Field(pattern="^[0-9a-f]{40}$")
+    version: str
+    sgeo: str
+
+
+class Distance(Contract):
+    op: Literal["spatial.distance"]
+    source: Point
+    target: Point
+    artifact: Handle | None = None
+
+
+class Control(Contract):
+    op: Literal["stop", "health", "learning.train", "document.write"]
+
+
+class Request(Header):
+    kind: Literal["request"]
+    body: Annotated[Hello | Distance | Control, Field(discriminator="op")]

@@ -153,7 +153,7 @@ def _json_number(token):
     return float(token) if any(c in token for c in ".eE") else int(token)
 
 
-def parse(raw: bytes, *, json_only=False) -> dict:
+def parse(raw: bytes, *, json_only=False, records=False) -> dict:
     if type(raw) is not bytes or type(json_only) is not bool:
         raise EngineError("configuration", "parse", reason="value")
     if len(raw) > MAX_BYTES:
@@ -167,7 +167,7 @@ def parse(raw: bytes, *, json_only=False) -> dict:
             data = yaml.load(text, Loader=_Loader)
         if type(data) is not dict:
             raise ValueError("Expected mapping")
-        _check(data)
+        _check(data, settings=not (json_only and records))
         return data
     except json.JSONDecodeError as exc:
         raise EngineError("configuration", "parse", reason="syntax",

@@ -1,0 +1,262 @@
+{
+  "capabilities": {
+    "adaptive": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "alignment": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "animation": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "browser": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "collaborative": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "communication": {
+      "reason": "no protected communication host installed",
+      "status": "unavailable"
+    },
+    "consent_provider": {
+      "reason": "installed",
+      "status": "ready"
+    },
+    "control": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "document.write": {
+      "reason": "no approved document effect or protected journal",
+      "status": "unavailable"
+    },
+    "evaluation": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "execution": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "experimentation": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "financial": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "governance": {
+      "reason": "explicit gate for non-personal diagnostics only",
+      "status": "ready"
+    },
+    "handler": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "knowledge": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "language": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "learning": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "learning.train": {
+      "reason": "disabled by policy, no external service bound",
+      "status": "unavailable"
+    },
+    "negotiation": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "network": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "observability": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "optimization": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "orchestrator": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "perception": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "planning": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "prediction": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "privacy": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "provenance": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "qnn": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "quality": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "reader": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "reasoning": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "restriction_provider": {
+      "reason": "installed",
+      "status": "ready"
+    },
+    "safety": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "simulation": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "software": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "spatial": {
+      "reason": "managed SpatialAgent",
+      "status": "ready"
+    },
+    "spatial.distance": {
+      "reason": "governed numeric probe succeeded",
+      "status": "ready"
+    },
+    "stem": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    },
+    "torch": {
+      "reason": "ModuleNotFoundError",
+      "status": "unavailable"
+    },
+    "verification": {
+      "reason": "registered, outside diagnostic allowlist",
+      "status": "unavailable"
+    }
+  },
+  "denied": {
+    "error": {
+      "code": "permission",
+      "details": {
+        "correlation_id": "d780510d-3bd6-4f0e-ab9d-35e6aebd65fd",
+        "operation": "runtime",
+        "retryable": false,
+        "severity": "recoverable"
+      },
+      "message": "Access denied."
+    },
+    "ok": false,
+    "schema_version": 1
+  },
+  "identity": {
+    "commit": "ffc6e109d6c00e6747fe8d3c179e266a44be3d82",
+    "op": "hello",
+    "schema_hash": "9ff8623fcc6a2207602f17adcadd458b9e88cd69b532e5b8eb5d1a17990968d2",
+    "sgeo": "0.3.0",
+    "version": "0.1.0.dev1"
+  },
+  "input": {
+    "artifact": null,
+    "op": "spatial.distance",
+    "source": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "target": [
+      3.0,
+      4.0,
+      0.0
+    ]
+  },
+  "ok": true,
+  "op": "hello",
+  "pid": 68,
+  "policy": "slai-gov-2a82109feb6ada6d",
+  "python": "3.12.16",
+  "registered": [
+    "adaptive",
+    "alignment",
+    "animation",
+    "browser",
+    "collaborative",
+    "control",
+    "evaluation",
+    "execution",
+    "experimentation",
+    "financial",
+    "governance",
+    "handler",
+    "knowledge",
+    "language",
+    "learning",
+    "negotiation",
+    "network",
+    "observability",
+    "optimization",
+    "orchestrator",
+    "perception",
+    "planning",
+    "prediction",
+    "privacy",
+    "provenance",
+    "qnn",
+    "quality",
+    "reader",
+    "reasoning",
+    "safety",
+    "simulation",
+    "software",
+    "spatial",
+    "stem",
+    "verification"
+  ],
+  "request": "877e9b47-1619-4f68-8892-5e4ada34ac59",
+  "result": {
+    "agent": "SpatialAgent",
+    "distance": 5.0,
+    "metric": "euclidean",
+    "op": "spatial.distance"
+  },
+  "scope": {
+    "project": "5a7b2e25-5627-43ea-9d71-3107191c2347",
+    "revision": 1,
+    "run": "f06cc244-fd67-4430-a80e-219cd0e85c1b",
+    "workspace": "diagnostic"
+  }
+}

@@ -4,11 +4,11 @@ The design separates editable SGEO documents, C++ native execution, Python appli
 
 The editor and application API call application services, which validate domain contracts and then use either native core bindings or the isolated SLAI worker. Domain contracts must not import UI, native or SLAI implementation modules. The worker must resolve the upstream checkout separately to avoid importing another project's generic `src` package.
 
-Initial choices: Python 3.11, C++20 and CMake; PySide6, pybind11, bgfx and Jolt are proposed candidates, not installed or qualified by this scaffold. Keep one rendering/physics implementation and no engine-specific agents. Only the phase-01 Python foundation is operational.
+Initial choices: Python 3.11, C++20 and CMake; PySide6, pybind11, bgfx and Jolt are proposed candidates, not installed or qualified by this scaffold. Keep one rendering/physics implementation and no engine-specific agents. The Python foundation and [Linux diagnostic worker](SLAI_INTEGRATION.md) are operational.
 
 ## Phase 01 contract and bootstrap handoff
 
-The [validation command](../src/slai_engine/__main__.py) calls [load_settings](../src/slai_engine/settings.py). Phase 02 should call the same function once and pass the frozen result to services. The [agent-style facade](../utils/config_loader.py) reads one document with defensive copies, source metadata, a 60-second default TTL and content-based invalidation even at TTL zero. Only load_settings applies the full policy. The installed package has no dependency on a live checkout.
+The [validation command](../src/slai_engine/__main__.py) calls [load_settings](../src/slai_engine/settings.py). The [composition root](../src/slai_engine/bootstrap.py) passes the frozen settings to the project-scoped worker client. The [agent-style facade](../utils/config_loader.py) reads one document with defensive copies, source metadata, a 60-second default TTL and content-based invalidation even at TTL zero. Only load_settings applies the full policy. Offline validation needs no live checkout. The worker requires the pinned runtime.
 
 ```sh
 sengine validate --user /home/me/host.yaml --project /home/me/demo --step-seconds 0.02 --log-level INFO --report /home/me/receipt.json

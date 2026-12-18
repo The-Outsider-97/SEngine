@@ -1,0 +1,7 @@
+# Linux CPython 3.12 qualification set. Install the same SEngine wheel in both environments.
+numpy==2.3.5
+cryptography==50.0.0
+psutil==7.2.2
+jsonschema==4.26.0
+PyYAML==6.0.3
+pydantic==2.13.4
