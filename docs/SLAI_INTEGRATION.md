@@ -1,0 +1,63 @@
+# Run the pinned diagnostic worker
+
+## Linux installation
+
+Use CPython 3.12 and Git. Run these commands from SEngine. This creates a separate, disposable qualification workspace. Keep its absolute path for subsequent sessions. Use a dedicated checkout with the HTTPS origin shown below.
+
+```bash
+set -eu
+base=$(mktemp -d)
+export SLAI_ROOT="$base/SLAI"
+git clone --filter=blob:none --sparse --branch SLAI-v.2.5 https://github.com/The-Outsider-97/SLAI.git "$SLAI_ROOT"
+git -C "$SLAI_ROOT" checkout --detach ffc6e109d6c00e6747fe8d3c179e266a44be3d82
+git -C "$SLAI_ROOT" sparse-checkout set applications/tools src checkpointing logs
+python3.12 -m venv "$base/editor"
+python3.12 -m venv "$base/worker"
+export SLAI_WORKER_PYTHON="$base/worker/bin/python"
+"$base/editor/bin/python" -m pip wheel --no-deps . -w "$base/dist"
+"$base/editor/bin/python" -m pip install "$base"/dist/*.whl pydantic==2.13.4 PyYAML==6.0.3
+"$SLAI_WORKER_PYTHON" -m pip install "$base"/dist/*.whl -r requirements-worker.txt
+"$base/editor/bin/python" -m unittest discover -s tests_py -v
+"$base/editor/bin/sengine" schema | cmp - api/schemas/v1.json
+```
+
+The test suite uses a temporary random key per real-worker test. Without SLAI_WORKER_PYTHON those tests skip. A skipped run cannot qualify the bridge. The command below provisions a new key only for this disposable workspace. Preserve the existing key for previously initialized Governance state.
+
+```bash
+cd "$base"
+umask 077
+python3.12 -c 'import secrets; open("governance.key","x").write(secrets.token_hex(32))'
+cli="$base/editor/bin/sengine"
+"$cli" version
+"$cli" create --project "$base/demo"
+"$cli" validate --project "$base/demo"
+args=(--project "$base/demo" --slai-root "$SLAI_ROOT" --worker-python "$SLAI_WORKER_PYTHON" --state-dir "$base/state" --key-file "$base/governance.key")
+"$cli" health "${args[@]}"
+"$cli" smoke "${args[@]}"
+```
+
+Use `"$cli" worker "${args[@]}"` for foreground supervision. It emits health, checks the child every 15 seconds and stops on Ctrl+C or SIGTERM. Embedded callers use [application](../src/slai_engine/bootstrap.py) and [typed calls](API.md). No server listens. A missing key yields degraded health, exit 3 and denied query access. A bad lock or schema fails startup. Use identical wheel and Pydantic versions on both sides.
+
+## Runtime inventory
+
+SEngine base 12b564b8b0653cd53bb9fc7a2444e2a575dc045b. The lock matches SLAI-v.2.5 at ffc6e109d6c00e6747fe8d3c179e266a44be3d82. In src, inspected main 8b14b8719c6ae71e6bac93e15837e603ded1e0c8 differed only in presentation_formats/spt_document.py and spt_operations.py. No lock or upstream changes were needed.
+
+| Upstream contract | Use and limits |
+| --- | --- |
+| src.agents.agent_factory.AgentFactory | One factory per child. get_registered_agent_types and get_agent_dependency_report distinguish registration from runtime availability. create("spatial", scope_id=run) auto-starts Governance. get("governance") and installed_gate must agree. shutdown releases managed instances. |
+| src.agents.governance_agent and governance.processing_context | Check core health, issue and verify a tenant-scoped service identity, classify numeric data through the attached Privacy DataID adapter, then pass ProcessingContext to SpatialAgent.execute. No generic perform_task route. |
+| src.utils.sgeo | Check FORMAT_VERSION 0.3.0, SCHEMA slai.sgeo/0.3 and callable open_document, inspect and validate. No SGEO authoring. |
+| src.communication and logs.logger | BaseAgent.execute observes installed communication. No protected host is provisioned. Upstream logs stay in the child. Engine diagnostics emit operation, correlation and compatibility metadata. |
+| ProvenanceAgent.record_derivation, SafetyAgent.validate_action, ObservabilityAgent.evaluate_performance | No provider invocation for this numeric diagnostic. A producer UUID and digest record a reference, without certifying a derivation. |
+| HandlerAgent and ExecutionAgent.perform_task, orchestrator_agent | General task routing and side effects are outside the allowlist. |
+| src.agents.learning.external_dispatch.dispatch | Requires a caller-owned service registry and schema binding. No learning service or training capability is activated. |
+
+SLAI's checkpointing, logs, src and applications/tools trees must be available. The [worker dependencies](../requirements-worker.txt) sufficed in a fresh virtual environment. Torch was absent. The upstream factory reported 35 registrations. Missing optional providers remain visible in health. No training, paid inference, native engine, UI or alternative controller is launched.
+
+## Qualification on 18 December 2026
+
+Linux x86_64, CPython 3.12.16 in separate editor and worker virtual environments, wheel 0.1.0.dev1. Built with `SLAI_ROOT=$PWD/../SLAI python -m pip wheel --no-build-isolation --no-deps . -w ../dist`, installed in both environments. The local editor venv inherited system packages. The clean worker venv did not. From the repository with SLAI_ROOT and SLAI_WORKER_PYTHON set, `../editor/bin/python -m unittest discover -s tests_py -v` ran 74 tests in 43.566 s, 0 failures, 0 errors, 0 skips. The schema comparison above and worker pip check passed. `cmake --preset native` and `cmake --build --preset native` built the existing static scaffold. This says nothing about native gameplay.
+
+The installed smoke command ran outside the checkout in /tmp. Request 877e9b47-1619-4f68-8892-5e4ada34ac59 returned SpatialAgent Euclidean distance 5.0 for [0,0,0] to [3,4,0]. The same request had one ALLOW record in data/governance/decisions.db under policy slai-gov-2a82109feb6ada6d. The engine rejected learning.train as permission (d780510d-3bd6-4f0e-ab9d-35e6aebd65fd) before upstream dispatch. [Health evidence](qualification/linux-smoke.json) omits the host interpreter path.
+
+Tests also cover a second distance (7.0), artifact substitution, invalid revisions, malformed frames, stale replies, replay, absent key, version mismatches, timeout, cancellation, killed child, restart limit, signal shutdown and descriptor counts. This run covers Linux only. Windows and macOS IPC remain disabled. No upstream full-suite or remote CI result is implied.

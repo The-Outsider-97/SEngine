@@ -1,1 +1,220 @@
-"""Application composition root; no services are initialized yet."""
+"""Sole composition root for installed CLI and launchers."""
+
+import argparse
+import logging
+import signal
+import subprocess
+import threading
+from contextlib import ExitStack, contextmanager
+from importlib.metadata import version
+from pathlib import Path
+
+from .api.contracts.requests import Control, Distance
+from .api.contracts.responses import schema_bytes
+from .integrations.slai.client import State, Worker
+from .projects.project_manager import Project
+from .settings import load_settings
+from .utils.config_loader import DEFAULT_CONFIG_PATH, resolve_config_path
+from .utils.engine_errors import EngineError, classify, diagnostic_source
+from .utils.engine_helpers import atomic_write, canonical_bytes, digest
+from .utils.model_loader import verify_models
+from .utils.temp_loader import load_template
+
+
+@contextmanager
+def application(*, root, python, state_dir, key, **options):
+    with ExitStack() as stack:
+        settings = load_settings(**options)
+        logger = logging.getLogger("sengine")
+        stack.callback(logger.setLevel, logger.level)
+        logger.setLevel(settings.engine.log_level)
+        if not logger.hasHandlers():
+            handler = logging.StreamHandler()
+            stack.callback(handler.close)
+            stack.callback(logger.removeHandler, handler)
+            logger.addHandler(handler)
+        if not options.get("project"):
+            raise EngineError("project")
+        project = Project(options["project"])
+        stack.callback(project.close)
+        worker = Worker(
+            project,
+            settings,
+            root,
+            python,
+            state_dir
+            or Path.home()
+            / ".sengine"
+            / "workers"
+            / digest(
+                canonical_bytes(
+                    {
+                        "root": str(project.root),
+                        "project": str(project.manifest.project),
+                    }
+                )
+            ),
+            key,
+        )
+        stack.callback(worker.stop)
+        worker.start()
+        yield worker
+
+
+def runtime(command, options, worker_options):
+    if command in {"editor", "player", "runtime", "simulation", "training"}:
+        raise EngineError("capability")
+    if command == "version":
+        print(canonical_bytes(dict(version=version("sengine"), protocol=1)).decode())
+        return 0
+    if command == "schema":
+        print(schema_bytes().decode())
+        return 0
+    if command == "create":
+        if not options["project"]:
+            raise EngineError("project")
+        project = Project.create(options["project"])
+        try:
+            print(canonical_bytes(project.validate().model_dump(mode="json")).decode())
+        finally:
+            project.close()
+        return 0
+    if command not in {"health", "worker", "smoke"}:
+        raise EngineError("validation" if command else "capability")
+    with application(**worker_options, **options) as worker:
+        report = worker.report.model_dump(mode="json")
+        report["scope"] = worker.scope.model_dump(mode="json")
+        report["ok"] = worker.state == State.READY
+        if report["ok"] and command == "smoke":
+            query = Distance(
+                op="spatial.distance", source=(0.0, 0.0, 0.0), target=(3.0, 4.0, 0.0)
+            )
+            result = worker.call(query)
+            if result.distance != 5.0:
+                raise EngineError("native")
+            report.update(
+                input=query.model_dump(mode="json"),
+                result=result.model_dump(mode="json"),
+                request=str(worker.last_request),
+            )
+            try:
+                worker.call(Control(op="learning.train"))
+            except EngineError as exc:
+                if exc.code != "permission":
+                    raise
+                report["denied"] = exc.envelope()
+            else:
+                raise EngineError("authority")
+        if command == "worker" and report["ok"]:
+            print(canonical_bytes(report).decode(), flush=True)
+            while True:
+                try:
+                    worker.process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    worker.call(Control(op="health"))
+                else:
+                    raise EngineError("transport")
+    print(canonical_bytes(report).decode())
+    return 0 if report["ok"] else 3
+
+
+def main(argv=None):
+    if threading.current_thread() != threading.main_thread():
+        return run(argv)
+
+    def cancel(*_):
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, cancel)
+    try:
+        return run(argv)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise EngineError("validation")
+
+
+def run(argv=None):
+    parser = Parser(prog="sengine", allow_abbrev=False)
+    parser.add_argument(
+        "command",
+        nargs="?",
+        help="validate, version, schema, create, health, smoke or worker",
+    )
+    for flag in ("slai-root", "worker-python", "state-dir", "key-file"):
+        parser.add_argument("--" + flag, type=Path)
+    parser.add_argument("--user", type=Path)
+    parser.add_argument("--project", type=Path)
+    parser.add_argument("--log-level")
+    parser.add_argument("--step-seconds")
+    parser.add_argument("--report", type=Path, help="Absolute receipt output path")
+    parser.add_argument(
+        "--template", type=Path, help="Validate an absolute data template path"
+    )
+    parser.add_argument(
+        "--model-manifest",
+        type=Path,
+        help="Verify model files against an absolute JSON manifest",
+    )
+    try:
+        args = vars(parser.parse_args(argv))
+        command = args.pop("command")
+        worker_options = dict(
+            root=args.pop("slai_root"),
+            python=args.pop("worker_python"),
+            state_dir=args.pop("state_dir"),
+            key=args.pop("key_file"),
+        )
+        report = args.pop("report")
+        template = args.pop("template")
+        manifest = args.pop("model_manifest")
+        if command != "validate":
+            if report or template or manifest:
+                raise EngineError("validation")
+            return runtime(command, args, worker_options)
+        receipt = load_settings(**args).receipt()
+        protected = []
+        if args["project"] is not None:
+            project_file = args["project"] / "project.json"
+            if project_file.exists() or project_file.is_symlink():
+                opened = Project(args["project"])
+                try:
+                    receipt["project"] = str(opened.validate().project)
+                    protected.append(project_file)
+                finally:
+                    opened.close()
+        if template is not None:
+            with diagnostic_source("template"):
+                load_template(template.name, root=template.parent)
+            protected.append(template)
+            receipt["template_validated"] = True
+        if manifest is not None:
+            models = verify_models(manifest)
+            protected.append(manifest)
+            protected.extend(model.path for model in models)
+            receipt["models_verified"] = len(models)
+        payload = canonical_bytes(receipt)
+        if report is not None:
+            if args["user"] is not None:
+                protected.append(resolve_config_path(args["user"]))
+            if args["project"] is not None:
+                protected.append(args["project"] / "sengine.yaml")
+            if not report.is_absolute():
+                raise EngineError("configuration", "write")
+            if report.is_symlink() or report.resolve().is_relative_to(
+                DEFAULT_CONFIG_PATH.parent
+            ):
+                raise EngineError("permission", "write")
+            with diagnostic_source("report"):
+                atomic_write(report, payload + b"\n", protected=protected)
+        print(payload.decode())
+        return 0
+    except (Exception, KeyboardInterrupt) as exc:
+        failure = classify(exc)
+        logging.getLogger("sengine").error(
+            "%s", canonical_bytes(failure.envelope()).decode()
+        )
+        return failure.exit_code

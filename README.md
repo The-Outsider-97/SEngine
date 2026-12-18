@@ -1,7 +1,7 @@
 # SEngine
 Common simulation and execution platform for the broader SLAI ecosystem
 
-**Phase 01 implements configuration validation, diagnostics and artifact receipts.** The editor, native runtime, worker, simulation, training and player remain scaffolds.
+**Phase 02 includes installed project services and a Linux worker for governed SLAI Spatial distance queries.** See [setup and qualification](docs/SLAI_INTEGRATION.md), [API](docs/API.md) and [security boundaries](docs/SECURITY.md). The editor, native runtime, simulation, training and player remain unavailable.
 
 ## Install and validate
 

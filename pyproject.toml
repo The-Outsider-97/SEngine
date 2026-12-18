@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sengine"
-version = "0.1.0.dev0"
-description = "SLAI Engine configuration and validation"
+version = "0.1.0.dev1"
+description = "SEngine project services and governed SLAI diagnostics"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 dependencies = ["PyYAML>=6,<7", "pydantic>=2.10,<3"]
