@@ -1,5 +1,6 @@
 """Run against the installed package, including from an unrelated directory."""
 from concurrent.futures import ThreadPoolExecutor
+from asyncio import CancelledError
 import errno
 import json
 import os
@@ -15,9 +16,10 @@ from applications.tools.errors import AppError, Forbidden, DependencyMissing
 from slai_engine.domain.contracts.asset import ArtifactRef
 from slai_engine.settings import Lock, load_settings
 from slai_engine.utils import config_loader as loader
+from slai_engine.utils import model_loader, temp_loader
 from slai_engine.utils.engine_errors import EngineError, classify
 from slai_engine.utils.engine_helpers import (
-    MAX_BYTES, atomic_write, canonical_bytes, digest, parse, project_path,
+    MAX_BYTES, atomic_write, canonical_bytes, digest, parse, project_path, regular_input, read_bytes,
 )
 
 
@@ -232,3 +234,190 @@ assert not {'src','PySide6','PyQt5','slai_engine.editor','slai_engine_worker','s
         out = self.run_cli("--report", self.root / "missing" / "report.json")
         self.assertEqual(out.returncode, 4)
         self.assertEqual(json.loads(out.stderr)["error"]["details"]["operation"], "write")
+
+    def test_cache_limit_and_lru(self):
+        for i in range(loader.CACHE_LIMIT):
+            path = self.root / str(i)
+            self.write("engine: {units: cm}", path)
+            loader.load_global_config(path)
+        loader.load_global_config(self.root / "0")
+        self.write("engine: {units: mm}")
+        loader.load_global_config(self.user)
+        loader.load_global_config(self.root / "0")
+        info = loader.get_config_cache_info()
+        self.assertEqual((info["entries"], info["hits"], info["evictions"]),
+                         (loader.CACHE_LIMIT, 2, 1))
+        self.assertEqual(len(loader._CONFIG_BINDING._known_paths), info["entries"])
+        loader.clear_config_cache()
+        self.assertEqual(loader.get_config_cache_info()["entries"], 0)
+
+    def test_failed_load_discards_stale_snapshot(self):
+        self.write("engine: {units: mm}")
+        loader.load_global_config(self.user)
+        self.user.write_text("invalid: [")
+        with self.assertRaises(EngineError):
+            loader.load_global_config(self.user)
+        self.assertFalse(loader.get_config_cache_info()["has_data"])
+        for i in range(80):
+            with self.assertRaises(EngineError):
+                loader.load_global_config(self.root / str(i))
+        self.assertFalse(loader._CONFIG_BINDING._known_paths)
+
+    def test_forced_reload_and_expiry(self):
+        self.write("engine: {units: mm}")
+        with patch.object(loader.time, "monotonic", side_effect=[1, 2, 5, 6, 7]):
+            loader.load_global_config(self.user)
+            loader.load_global_config(self.user, cache_ttl=2)
+            loader.load_global_config(self.user, cache_ttl=2)
+            loader.reload_config(self.user)
+            info = loader.get_config_cache_info()
+        self.assertEqual((info["hits"], info["misses"]), (1, 3))
+
+    def test_parser_direct_limits(self):
+        for raw in (b"x: " + b"a" * MAX_BYTES, b'{"\\ud800": 0}', b"key: \xff", None):
+            with self.assertRaises(EngineError):
+                parse(raw, json_only=raw is not None and raw.startswith(b"{"))
+
+    def test_input_types(self):
+        for path in (self.root, Path("relative.yaml")):
+            with self.assertRaises(EngineError):
+                read_bytes(path)
+        (self.root / "ordinary").write_bytes(b"data")
+        with self.assertRaises(EngineError):
+            project_path(self.root, "ordinary/child")
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(self.user)
+            with self.assertRaises(EngineError):
+                read_bytes(self.user)
+
+    def test_changed_during_read(self):
+        self.user.write_bytes(b"first")
+        with self.assertRaises(EngineError) as caught:
+            with regular_input(self.user) as (stream, _):
+                self.assertEqual(stream.read(), b"first")
+                self.user.write_bytes(b"second")
+        self.assertEqual(caught.exception.code, "conflict")
+
+    def test_error_boundary(self):
+        for source, code in ((PermissionError(), "permission"), (ImportError(), "dependency"),
+                             (CancelledError(), "cancel")):
+            failure = classify(source, "secret-operation", "secret-id")
+            self.assertEqual(failure.code, code)
+            self.assertEqual(failure.operation, "runtime")
+            self.assertNotIn("secret", json.dumps(failure.envelope()))
+            failure.envelope()["error"]["details"].clear()
+            self.assertEqual(failure.details["correlation_id"], failure.correlation_id)
+            self.assertIs(classify(failure), failure)
+        self.assertEqual(EngineError("unknown").code, "internal")
+
+    def test_structured_templates(self):
+        self.addCleanup(temp_loader.clear_template_cache)
+        self.write("options: {unit: cm}")
+        doc = temp_loader.load_template(self.user.name, root=self.root)
+        self.assertNotIn("__config_path__", doc)
+        doc["options"].clear()
+        self.assertEqual(temp_loader.load_template(self.user.name, root=self.root)["options"], {"unit": "cm"})
+        self.write("options: {unit: mm}")
+        self.assertEqual(temp_loader.load_template(self.user.name, root=self.root)["options"], {"unit": "mm"})
+        self.assertEqual(loader.get_config_cache_info()["entries"], 0)
+        temp_loader.clear_template_cache()
+        self.assertEqual(temp_loader._TEMPLATES.cache_info()["entries"], 0)
+
+    def test_text_templates(self):
+        text = "{{name}} is plain data"
+        (self.root / "help.md").write_text(text)
+        (self.root / "skip.py").write_text("raise AssertionError()")
+        self.user.write_text("a: b")
+        self.assertEqual(temp_loader.list_templates(root=self.root), ("help.md", "host.yaml"))
+        self.assertEqual(temp_loader.load_template("help.md", root=self.root), text)
+        self.assertEqual(temp_loader.load_template("host.yaml", root=self.root, structured=False), "a: b")
+        for value in (b"", b"abc\0", b"\xff", b"x" * (MAX_BYTES + 1)):
+            (self.root / "help.md").write_bytes(value)
+            with self.assertRaises(EngineError):
+                temp_loader.load_template("help.md", root=self.root)
+
+    def test_invalid_templates(self):
+        (self.root / "bad.json").write_text('{"k":1,"k":2}')
+        self.user.write_text("a: !!python/object/apply:os.system ['false']")
+        for name in ("bad.json", "host.yaml", "../host.yaml", "skip.py", "C:\\bad.txt"):
+            with self.assertRaises(EngineError):
+                temp_loader.load_template(name, root=self.root)
+
+    def manifest(self, payload=b"model"):
+        path = self.root / "manifest.json"
+        (self.root / "weights.bin").write_bytes(payload)
+        entry = {"path": "weights.bin", "size": len(payload), "sha256": digest(payload)}
+        path.write_text(json.dumps({"schema_version": 1, "models": {"sample": entry}}))
+        return path, entry
+
+    def test_model_streaming(self):
+        manifest, entry = self.manifest(b"x" * (1024**2 + 17))
+        model, = model_loader.verify_models(manifest)
+        self.assertEqual((model.name, model.sha256), ("sample", entry["sha256"]))
+        self.assertNotIn("torch", sys.modules)
+
+    def test_model_mismatch(self):
+        manifest, _ = self.manifest()
+        for data in (b"other", b"truncated", b""):
+            (self.root / "weights.bin").write_bytes(data)
+            with self.assertRaises(EngineError) as caught:
+                model_loader.verify_models(manifest)
+            self.assertEqual(caught.exception.code, "asset")
+
+    def test_model_schema(self):
+        path, item = self.manifest()
+        for change in ({"size": True}, {"sha256": "abc"}, {"path": "../bad"}, {"path": "manifest.json"},
+                       {"url": "invalid"}, {"size": model_loader.MAX_TOTAL_BYTES + 1}):
+            path.write_text(json.dumps({"schema_version": 1, "models": {"sample": {**item, **change}}}))
+            with self.assertRaises(EngineError):
+                model_loader.load_manifest(path)
+        for entries in ({}, {"a": item, "b": item}, {"bad name": item}):
+            path.write_text(json.dumps({"schema_version": 1, "models": entries}))
+            with self.assertRaises(EngineError):
+                model_loader.load_manifest(path)
+
+    def test_resources_reject_symlinks(self):
+        path, item = self.manifest()
+        try:
+            self.user.symlink_to(self.root / "weights.bin")
+        except OSError as exc:
+            self.skipTest(str(exc))
+        item["path"] = self.user.name
+        path.write_text(json.dumps({"schema_version": 1, "models": {"id": item}}))
+        with self.assertRaises(EngineError):
+            model_loader.verify_models(path)
+        with self.assertRaises(EngineError):
+            temp_loader.load_template(self.user.name, root=self.root)
+        with self.assertRaises(EngineError):
+            atomic_write(self.user, b"wrong")
+        self.assertEqual((self.root / "weights.bin").read_bytes(), b"model")
+
+    def test_cli_resources(self):
+        path, _ = self.manifest()
+        self.write("engine: {units: mm}")
+        args = ["--template", self.user, "--model-manifest", path]
+        result = self.run_cli(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads(result.stdout)
+        self.assertEqual(receipt["models_verified"], 1)
+        self.assertTrue(receipt["template_validated"])
+        self.assertNotIn(str(self.root), result.stdout)
+        target = self.root / "weights.bin"
+        result = self.run_cli(*args, "--report", target)
+        self.assertEqual(result.returncode, 4)
+        self.assertEqual(target.read_bytes(), b"model")
+        target.write_bytes(b"wrong")
+        result = self.run_cli(*args, "--report", self.root / "receipt")
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse((self.root / "receipt").exists())
+
+    def test_report_protects_config(self):
+        self.write("engine: {units: cm}")
+        prior = self.user.read_bytes()
+        out = self.run_cli("--user", self.user, "--report", self.user)
+        self.assertEqual(out.returncode, 4)
+        self.assertEqual(self.user.read_bytes(), prior)
+        self.write("engine: {units: mm}", self.project)
+        out = self.run_cli("--project", self.root, "--report", self.project)
+        self.assertEqual(out.returncode, 4)
+        self.assertIn("units: mm", self.project.read_text())

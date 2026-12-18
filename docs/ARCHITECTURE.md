@@ -84,3 +84,34 @@ export PYTHONPATH="$PWD/installed"
 python -m slai_engine validate
 python -m unittest discover -s "$tests" -v
 ```
+
+## Utility extensions
+
+The [configuration loader](../utils/config_loader.py) retains the Simulation Agent API and common ConfigBinding. Its engine repository keeps 64 least-recently-used entries per binding. Cache diagnostics add entries, limit, hits, misses and evictions. Clear resets those counters. A hit still requires reading and hashing the current content. Reading the bytes and metadata from one open file avoids pairing a cached document with a later replacement's timestamp.
+
+The [file helpers](../utils/engine_helpers.py) check file identity, length and timestamps around each bounded read. The CLI refuses to replace input files, symbolic links or bundled configuration with a receipt. Use trusted parent directories. These checks do not provide a sandbox against processes changing parent directories concurrently. [Errors](../utils/engine_errors.py) keep the SLAI AppError hierarchy, map synchronous and asynchronous cancellation to exit 130 and generate a fresh UUID for malformed correlation IDs.
+
+### Optional resource validation
+
+```sh
+sengine validate --template /data/templates/rules.yml --model-manifest /data/models/manifest.json
+```
+
+Each option is independent. Paths must be absolute. Without either option, validation reads no templates or models. The existing empty repository resource files have no usable contents. Supply populated files explicitly. The receipt adds template_validated and/or models_verified only on successful validation. The settings digest still identifies settings alone.
+
+- [Template loader](../utils/temp_loader.py) follows the [SLAI STEM template API](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/src/agents/stem/utils/temp_loader.py) with an explicit root keyword. list_templates lists direct children. load_template reads a named file beneath the root. YAML and JSON use the bounded mapping parser and independent cache. Markdown and plain text are nonblank UTF-8 data. Nothing is evaluated. Validation checks structure, not the meaning or legal validity of rules.
+- [Model loader](../utils/model_loader.py) treats model contents as opaque data. load_manifest validates declarations and resolves relative paths below the manifest directory. verify_models additionally checks exact byte lengths and SHA-256 using at most 1 MiB per read. A manifest is a trusted input. Verification alone does not establish authorship, compatibility or inference readiness. Reverify if files can change before use.
+
+The engine manifest is a JSON object with integer schema_version 1 and a models mapping. Use 1–128 distinct lowercase names beginning with a letter or digit and containing only letters, digits, dot, underscore or hyphen, up to 64 characters. Each value has exactly path, size (positive bytes) and sha256 (64 lowercase hexadecimal characters). Aggregate size is limited to 8 GiB. For example, generate a declaration for an existing small file using the following snippet.
+
+```python
+import hashlib, json
+from pathlib import Path
+
+model = Path("/data/models/weights.bin")
+data = model.read_bytes()
+entry = {"path": model.name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+print(json.dumps({"schema_version": 1, "models": {"sample": entry}}))
+```
+
+The same installed-wheel qualification command now runs 40 tests. Linux x86_64 on CPython 3.12.16 passed all 40 with zero failures and zero skips. Other platform and interpreter combinations remain unverified locally.

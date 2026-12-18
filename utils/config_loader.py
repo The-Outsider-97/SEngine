@@ -10,8 +10,9 @@ from slai_engine._configuration import (
     DEFAULT_CACHE_TTL_SECONDS, ConfigBinding, ConfigCacheInfo, ConfigRepository,
 )
 from .engine_errors import EngineError
-from .engine_helpers import digest, parse, read_bytes
+from .engine_helpers import digest, parse, read_snapshot
 
+CACHE_LIMIT = 64
 DEFAULT_CONFIG_PATH = Path(configs.__file__).resolve().with_name("engine.yaml")
 
 
@@ -28,11 +29,18 @@ class _Snapshot:
 class _Repository(ConfigRepository):
     """Check actual bytes on every access. Never reopen a prevalidated pathname."""
 
+    def __init__(self):
+        super().__init__()
+        self.hits = self.misses = self.evictions = 0
+
     @staticmethod
     def resolve(path):
         try:
-            return (DEFAULT_CONFIG_PATH.parent / path).resolve()
-        except (ValueError, RuntimeError, OSError) as exc:
+            selected = DEFAULT_CONFIG_PATH.parent / path
+            if selected.is_symlink():
+                raise EngineError("permission", "resolve")
+            return selected.resolve()
+        except (ValueError, TypeError, RuntimeError, OSError) as exc:
             raise EngineError("configuration", "resolve") from exc
 
     def load(self, path, *, force_reload=False, cache_ttl=DEFAULT_CACHE_TTL_SECONDS):
@@ -41,32 +49,67 @@ class _Repository(ConfigRepository):
             raise EngineError("configuration")
         path = self.resolve(path)
         with self._lock:
-            raw = read_bytes(path)
+            previous = self._entries.pop(path, None)
+            raw, mtime = read_snapshot(path)
             stamp = digest(raw)
-            previous = self._entries.get(path)
             now = time.monotonic()
             if (not force_reload and previous and previous.fingerprint == stamp
                     and (not cache_ttl or now - previous.start < cache_ttl)):
+                self.hits += 1
+                self._entries[path] = _Snapshot(stamp, previous.start, previous.data,
+                                                previous.loaded, mtime, len(raw))
                 return deepcopy(previous.data)
+            self.misses += 1
             data = parse(raw, json_only=path.suffix.lower() == ".json")
             if "__config_path__" in data:
                 raise EngineError("configuration")
             data["__config_path__"] = str(path)
-            if len(self._entries) >= 64 and path not in self._entries:
+            if len(self._entries) >= CACHE_LIMIT:
+                self.evictions += 1
                 self._entries.pop(next(iter(self._entries)))
-            self._entries[path] = _Snapshot(stamp, now, data, time.time(), path.stat().st_mtime_ns, len(raw))
+            self._entries[path] = _Snapshot(stamp, now, data, time.time(), mtime, len(raw))
             return deepcopy(data)
 
     def cache_info(self, path):
         with self._lock:
-            entry = self._entries.get(self.resolve(path))
+            entry = self._entries.get(path)
             if not entry:
                 return ConfigCacheInfo(None, None, None, None, None, False)
             return ConfigCacheInfo(str(path), entry.mtime, entry.size, entry.loaded,
                                    time.monotonic() - entry.start, True)
 
 
-_CONFIG_BINDING = ConfigBinding(DEFAULT_CONFIG_PATH, repository=_Repository())
+class _EngineBinding(ConfigBinding):
+    """One private engine repository, so clear and eviction have identical scope."""
+
+    def load(self, config_path=None, *, force_reload=False, cache_ttl=DEFAULT_CACHE_TTL_SECONDS):
+        with self._lock:
+            try:
+                return super().load(config_path, force_reload=force_reload, cache_ttl=cache_ttl)
+            finally:
+                # The upstream binding otherwise remembers every path, even failed reads.
+                self._known_paths.intersection_update(self.repository._entries)
+
+    def clear(self):
+        with self._lock:
+            self.repository.clear()
+            self._known_paths.clear()
+            self._last_path = self.default_path
+            self.repository.hits = self.repository.misses = self.repository.evictions = 0
+
+    def cache_info(self):
+        with self._lock:
+            repo = self.repository
+            return dict(super().cache_info(), entries=len(repo._entries), limit=CACHE_LIMIT,
+                        hits=repo.hits, misses=repo.misses, evictions=repo.evictions)
+
+
+def create_binding(default_path: Path) -> ConfigBinding:
+    """Isolate cache lifetime while sharing parsing, limits and agent semantics."""
+    return _EngineBinding(default_path, repository=_Repository())
+
+
+_CONFIG_BINDING = create_binding(DEFAULT_CONFIG_PATH)
 
 
 def resolve_config_path(config_path: str | Path | None = None) -> Path:
@@ -75,12 +118,11 @@ def resolve_config_path(config_path: str | Path | None = None) -> Path:
 
 def load_global_config(config_path: str | Path | None = None, *, force_reload: bool = False,
                        cache_ttl: float = DEFAULT_CACHE_TTL_SECONDS) -> dict[str, Any]:
-    return _CONFIG_BINDING.load(resolve_config_path(config_path), force_reload=force_reload,
-                                cache_ttl=cache_ttl)
+    return _CONFIG_BINDING.load(config_path, force_reload=force_reload, cache_ttl=cache_ttl)
 
 
 def reload_config(config_path: str | Path | None = None) -> dict[str, Any]:
-    return _CONFIG_BINDING.reload(resolve_config_path(config_path))
+    return _CONFIG_BINDING.reload(config_path)
 
 
 def clear_config_cache() -> None:
