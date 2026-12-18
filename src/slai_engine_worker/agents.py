@@ -4,7 +4,12 @@ import os
 import platform
 import sys
 
-from slai_engine.api.contracts.responses import Capability, Health, Measurement
+from slai_engine.api.contracts.responses import (
+    Capability,
+    Health,
+    Measurement,
+    Prediction,
+)
 from slai_engine.api.transport.client import remaining
 from slai_engine.utils.engine_errors import EngineError
 from slai_engine.utils.engine_helpers import canonical_bytes, digest
@@ -23,6 +28,7 @@ class Services:
         self.registered = ()
         self.policy = None
         self.caps = {
+            "simulation.rollout": unavailable("requires governed simulation probe"),
             "learning.train": unavailable(
                 "disabled by policy, no external service bound"
             ),
@@ -116,10 +122,9 @@ class Services:
             policy=self.policy,
         )
 
-    def measure(self, msg, points):
+    def context(self, msg, points, purpose, capability, metadata=None):
         from src.agents.governance.processing_context import (
             DataClass,
-            GovernanceDenied,
             Operation,
             ProcessingContext,
         )
@@ -134,22 +139,24 @@ class Services:
         binding = {
             "scope": msg.scope.model_dump(mode="json"),
             "session": str(msg.session),
-            "op": "spatial.distance",
+            "op": purpose,
             "input": points,
         }
+        if metadata is not None:
+            binding["execution"] = metadata
         if msg.body.op == "spatial.distance" and msg.body.artifact:
             binding["artifact"] = msg.body.artifact.model_dump(mode="json")
         args = dict(
             identity=actor,
             tenant_id=tenant,
-            purpose="spatial.distance",
+            purpose=purpose,
             resource=digest(canonical_bytes(binding)),
             request_id=str(msg.request),
         )
         evidence = core.classification.classify(points, **args, single_use=True)
         ctx = ProcessingContext(
             operation=Operation.EXECUTE,
-            capability="spatial.execute",
+            capability=capability,
             data_class=DataClass.NON_PERSONAL,
             application_id="sengine",
             data_digest=core.classification.digest(points),
@@ -157,6 +164,12 @@ class Services:
             **args,
         )
         remaining(msg.deadline_ns)
+        return ctx
+
+    def measure(self, msg, points):
+        from src.agents.governance.processing_context import GovernanceDenied
+
+        ctx = self.context(msg, points, "spatial.distance", "spatial.execute")
         try:
             result = self.spatial.execute(
                 dict(
@@ -181,12 +194,60 @@ class Services:
             metric=result["result"]["metric"],
         )
 
+    def rollout(self, msg):
+        from src.agents.governance.processing_context import GovernanceDenied
+        from slai_engine.simulation.environment import DropModel
+
+        if (
+            self.caps["spatial.distance"].status != "ready"
+            or "simulation" not in self.registered
+        ):
+            raise EngineError("capability")
+        if not hasattr(self, "simulation"):
+            agent = self.factory.create("simulation", scope_id=str(msg.scope.run))
+            agent.register_model(DropModel())
+            self.simulation = agent
+        payload = dict(
+            operation="rollout",
+            model_id=DropModel.model_id,
+            initial_state={"fixture": 1},
+            actions=list(msg.body.actions),
+            time_step=1 / 60,
+            seed=0,
+            run_id=str(msg.request),
+        )
+        ctx = self.context(
+            msg,
+            msg.body.model_dump(mode="json", exclude={"op"}),
+            "simulation.rollout",
+            "simulation.execute",
+            metadata=payload,
+        )
+        try:
+            result = self.simulation.execute(dict(**payload, governance_context=ctx))
+        except GovernanceDenied as exc:
+            raise EngineError("permission") from exc
+        if (
+            result.get("run_id") != payload["run_id"]
+            or result.get("model_id") != DropModel.model_id
+        ):
+            raise EngineError("capability")
+        terminal = result["terminal_state"]
+        if terminal["tick"] != len(msg.body.actions):
+            raise EngineError("capability")
+        self.caps["simulation.rollout"] = Capability(
+            status="ready", reason="governed drop rollout succeeded"
+        )
+        return Prediction(op=msg.body.op, **terminal)
+
     def dispatch(self, msg):
         op = msg.body.op
         if op == "health":
             if self.caps["spatial.distance"].status == "ready":
                 self.check_gate()
             return self.health(op)
+        if op == "simulation.rollout":
+            return self.rollout(msg)
         if op != "spatial.distance":
             raise EngineError("permission")
         if self.caps[op].status != "ready":

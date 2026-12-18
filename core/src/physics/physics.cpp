@@ -1,3 +1,197 @@
 #include "slai_engine/physics.hpp"
-
-// Physical world, collision and constraint integration.
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <sstream>
+namespace se {
+namespace {
+std::ostream &operator<<(std::ostream &out, const Vec &v) {
+  return out << v[0] << ' ' << v[1] << ' ' << v[2];
+}
+std::string name(Id i) { return "b" + std::to_string(i); }
+} // namespace
+Physics::Physics(const Scene &s, Id world, Config c)
+    : bodies(s.size()), cfg(c) {
+  if (mj_version() != mjVERSION_HEADER)
+    throw Error("MuJoCo ABI mismatch");
+  std::ostringstream xml;
+  xml.imbue(std::locale::classic());
+  xml.precision(17);
+  xml << "<mujoco><compiler angle='radian' usethread='false'/><size "
+         "memory='8M'/><option solver='Newton' iterations='50' timestep='"
+      << c.dt / c.substeps << "' gravity='0 0 -9.81'/><asset>";
+  for (Id i = 0; i < s.size(); i++)
+    if (s[i].entity && s[i].entity->shape == "convex") {
+      xml << "<mesh name='" << name(i) << "' vertex='";
+      for (auto &v : s[i].entity->hull)
+        xml << v << " ";
+      xml << "'/>";
+    }
+  xml << "</asset><worldbody>";
+  // Only generated slot names and validated numbers enter the compiler.
+  std::function<void(std::optional<Handle>)> emit = [&](auto parent) {
+    for (Id i = 0; i < s.size(); ++i)
+      if (s[i].entity && s[i].entity->parent == parent) {
+        auto &e = *s[i].entity;
+        xml << "<body name='" << name(i) << "' pos='" << e.position
+            << "' euler='" << e.rotation << "'>";
+        if (e.hinge)
+          xml << "<joint type='hinge' pos='" << e.anchor << "' axis='" << e.axis
+              << "' limited='true' range='" << -e.limit << " " << e.limit
+              << "'/>";
+        else if (e.mass)
+          xml << "<freejoint/>";
+        if (e.shape != "none") {
+          xml << "<geom name='" << name(i) << "' ";
+          if (e.shape == "convex")
+            xml << "type='mesh' mesh='" << name(i);
+          else
+            xml << "type='" << e.shape << "' size='" << e.size;
+          xml << "' mass='" << e.mass << "' friction='" << e.friction
+              << "' solref='0.02 " << 1 - .95 * e.restitution << "'";
+          if (e.trigger)
+            xml << " contype='0' conaffinity='0'";
+          xml << "/>";
+        }
+        emit(Handle{world, i, s[i].generation});
+        xml << "</body>";
+      }
+  };
+  emit({});
+  xml << "</worldbody></mujoco>";
+  char err[1024] = {};
+  std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)> spec(
+      mj_parseXMLString(xml.str().c_str(), nullptr, err, sizeof err),
+      mj_deleteSpec);
+  if (!spec)
+    throw Error(err);
+  model.reset(mj_compile(spec.get(), nullptr));
+  if (!model)
+    throw Error(mjs_getError(spec.get()));
+  data.reset(mj_makeData(model.get()));
+  if (!data)
+    throw Error("physics allocation");
+  geoms.resize(model->ngeom);
+  for (Id i = 0; i < s.size(); i++)
+    if (s[i].entity) {
+      bodies[i] = mj_name2id(model.get(), mjOBJ_BODY, name(i).c_str());
+      if (bodies[i] < 1)
+        throw Error("body mapping");
+      if (s[i].entity->shape != "none") {
+        int g = mj_name2id(model.get(), mjOBJ_GEOM, name(i).c_str());
+        if (g < 0)
+          throw Error("geometry mapping");
+        geoms.at(g) = {world, i, s[i].generation};
+      }
+    }
+  mj_forward(model.get(), data.get());
+}
+void Physics::advance(const Scene &s, Id world,
+                      const std::vector<Force> &forces) {
+  auto m = model.get();
+  auto d = data.get();
+  std::set<Handle> seen;
+  for (auto &f : forces) {
+    if (!lookup(s, world, f.body).mass || !seen.insert(f.body).second)
+      throw Error("invalid force target");
+    for (double x : f.newtons)
+      if (!(std::abs(x) <= 10000))
+        throw Error("invalid force");
+  }
+  mju_zero(d->xfrc_applied, 6 * m->nbody);
+  for (auto &f : forces)
+    mju_copy3(d->xfrc_applied + 6 * bodies[f.body.slot], f.newtons.data());
+  for (int i = 0; i < cfg.substeps; i++)
+    mj_step(m, d);
+  mj_forward(m, d);
+  for (auto &w : d->warning)
+    if (w.number)
+      throw Error("solver warning: reset required");
+}
+Snapshot Physics::observe(const Scene &s, Stamp stamp) {
+  auto m = model.get();
+  auto d = data.get();
+  Snapshot out{stamp, {}, {}};
+  for (Id i = 0; i < s.size(); i++)
+    if (s[i].entity) {
+      auto &e = *s[i].entity;
+      Pose p{{stamp.world, i, s[i].generation}, e, local(e), {}};
+      int b = bodies[i];
+      if (e.mass) {
+        double vel[6];
+        mj_objectVelocity(m, d, mjOBJ_BODY, b, vel, 0);
+        mju_copy3(p.velocity.data(), vel + 3);
+        if (e.hinge)
+          p.angle = d->qpos[m->jnt_qposadr[m->body_jntadr[b]]];
+        int parent = m->body_parentid[b];
+        double ip[3], iq[4], pos[3], q[4], r[9];
+        mju_negPose(ip, iq, d->xpos + 3 * parent, d->xquat + 4 * parent);
+        mju_mulPose(pos, q, ip, iq, d->xpos + 3 * b, d->xquat + 4 * b);
+        mju_quat2Mat(r, q);
+        for (int j = 0; j < 3; j++) {
+          std::copy_n(r + 3 * j, 3, &p.local[4 * j]);
+          p.local[4 * j + 3] = pos[j];
+        }
+      }
+      p.world = p.local;
+      for (auto parent = e.parent; parent;) {
+        auto &a = *s[parent->slot].entity;
+        if (a.mass) {
+          int k = bodies[parent->slot];
+          Matrix mat{};
+          mat[15] = 1;
+          for (int j = 0; j < 3; j++) {
+            std::copy_n(d->xmat + 9 * k + 3 * j, 3, &mat[4 * j]);
+            mat[4 * j + 3] = d->xpos[3 * k + j];
+          }
+          p.world = compose(mat, p.world);
+          break;
+        }
+        p.world = compose(local(a), p.world);
+        parent = a.parent;
+      }
+      out.poses.push_back(p);
+    }
+  Pairs now;
+  auto add = [&](bool trigger, int i, int j) {
+    auto a = geoms.at(i), b = geoms.at(j);
+    now.emplace(trigger, std::min(a, b), std::max(a, b));
+  };
+  for (int i = 0; i < d->ncon; i++)
+    add(false, d->contact[i].geom[0], d->contact[i].geom[1]);
+  for (int i = 0; i < m->ngeom; i++)
+    for (int j = i + 1; j < m->ngeom; j++)
+      if ((s[geoms[i].slot].entity->trigger ||
+           s[geoms[j].slot].entity->trigger) &&
+          mj_geomDistance(m, d, i, j, 1, nullptr) <= 0)
+        add(true, i, j);
+  for (auto &pair : active)
+    if (!now.contains(pair)) {
+      auto [trigger, a, b] = pair;
+      out.events.push_back(
+          {trigger ? "trigger.exit" : "contact.exit", a, b, stamp.tick});
+    }
+  for (auto &pair : now)
+    if (!active.contains(pair)) {
+      auto [trigger, a, b] = pair;
+      out.events.push_back(
+          {trigger ? "trigger.enter" : "contact.enter", a, b, stamp.tick});
+    }
+  active = std::move(now);
+  return out;
+}
+std::optional<Hit> Physics::ray(Vec o, Vec dir) const {
+  for (auto v : {o, dir})
+    for (double x : v)
+      if (!(std::abs(x) <= 1e6))
+        throw Error("invalid ray");
+  if (mju_normalize3(dir.data()) < 1e-10)
+    throw Error("zero ray");
+  int id = -1;
+  double distance = mj_ray(model.get(), data.get(), o.data(), dir.data(),
+                           nullptr, 1, -1, &id);
+  if (id < 0)
+    return {};
+  return Hit{geoms.at(id), distance};
+}
+} // namespace se

@@ -1,4 +1,83 @@
 #pragma once
-
-// Runtime world, entities and components.
-// Interface reserved; no implementation is defined.
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+namespace se {
+using Id = std::uint64_t;
+using Vec = std::array<double, 3>;
+using Matrix = std::array<double, 16>;
+struct Error : std::runtime_error {
+  using runtime_error::runtime_error;
+};
+struct Conflict : Error {
+  using Error::Error;
+};
+struct Handle {
+  Id world = 0, slot = 0, generation = 0;
+  auto operator<=>(const Handle &) const = default;
+};
+struct Stamp {
+  Id world, run, tick, revision;
+  bool operator==(const Stamp &) const = default;
+};
+struct Entity {
+  std::string source, asset, instance, object, material;
+  std::optional<Handle> parent;
+  Vec position{}, rotation{};
+  double scale = 1;
+  double camera_fov = 0, light_lumens = 0;
+  std::string shape = "none";
+  std::vector<Vec> hull;
+  Vec size{.1, .1, .1};
+  double mass = 0, friction = .8, restitution = 0;
+  bool trigger = false, hinge = false;
+  Vec anchor{}, axis{0, 1, 0};
+  double limit = 1;
+};
+struct Slot {
+  Id generation = 1;
+  std::optional<Entity> entity;
+};
+using Scene = std::vector<Slot>;
+struct Edit {
+  std::optional<Handle> target;
+  std::optional<Entity> value;
+};
+struct Pose {
+  Handle id;
+  Entity component;
+  Matrix local, world;
+  Vec velocity{};
+  double angle = 0;
+};
+struct Event {
+  std::string kind;
+  Handle a, b;
+  Id tick;
+};
+struct Snapshot {
+  Stamp stamp;
+  std::vector<Pose> poses;
+  std::vector<Event> events;
+};
+struct Config {
+  double dt = 1. / 60;
+  int substeps = 4;
+  Id seed = 0;
+};
+struct Force {
+  Handle body;
+  Vec newtons;
+};
+struct Hit {
+  Handle body;
+  double distance;
+};
+const Entity &lookup(const Scene &, Id, Handle);
+void validate(const Scene &, Id);
+Matrix local(const Entity &);
+Matrix compose(const Matrix &, const Matrix &);
+} // namespace se

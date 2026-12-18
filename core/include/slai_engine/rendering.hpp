@@ -1,4 +1,7 @@
 #pragma once
-
-// Renderer abstraction, GPU resources and scene presentation.
-// Interface reserved; no implementation is defined.
+#include "world.hpp"
+namespace se {
+// Read-only interpolation of uniformly scaled world transforms, in slot order.
+std::vector<Matrix> interpolate(const Snapshot &, const Snapshot &,
+                                double alpha);
+} // namespace se
