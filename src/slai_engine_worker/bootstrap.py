@@ -58,5 +58,11 @@ def verify(root, hello):
 
 if __name__ == "__main__":
     os.umask(0o077)
+    os.set_inheritable(int(sys.argv[3]), False)
     with socket.socket(fileno=int(sys.argv[1])) as channel:
-        serve(channel, lambda hello: verify(Path(sys.argv[2]), hello))
+        serve(
+            channel,
+            lambda hello: verify(Path(sys.argv[2]), hello),
+            int(sys.argv[3]),
+            sys.argv[4] == "edit",
+        )

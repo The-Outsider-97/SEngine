@@ -22,7 +22,7 @@ from .utils.temp_loader import load_template
 
 
 @contextmanager
-def application(*, root, python, state_dir, key, **options):
+def application(*, root, python, state_dir, key, edit_documents=False, **options):
     with ExitStack() as stack:
         settings = load_settings(**options)
         logger = logging.getLogger("sengine")
@@ -55,6 +55,7 @@ def application(*, root, python, state_dir, key, **options):
                 )
             ),
             key,
+            edit_documents=edit_documents,
         )
         stack.callback(worker.stop)
         worker.start()

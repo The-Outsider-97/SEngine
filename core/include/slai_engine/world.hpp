@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -23,7 +24,15 @@ struct Stamp {
   Id world, run, tick, revision;
   bool operator==(const Stamp &) const = default;
 };
+// Shared across scene edits, snapshots and cloned worlds. No mutable Python views.
+struct StaticMesh {
+  std::vector<Vec> positions, face_normals;
+  std::vector<std::array<std::uint32_t, 3>> triangles;
+  std::vector<std::array<double, 2>> uv;
+  std::string material_json;
+};
 struct Entity {
+  std::shared_ptr<const StaticMesh> mesh;
   std::string source, asset, instance, object, material;
   std::optional<Handle> parent;
   Vec position{}, rotation{};

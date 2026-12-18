@@ -12,7 +12,7 @@ from enum import Enum
 from pathlib import Path
 from uuid import uuid4
 
-from ...api.contracts.requests import Control, Distance, Rollout, Request, Scope
+from ...api.contracts.requests import Control, Distance, Request, Rollout, Scope
 from ...api.contracts.responses import Failure, Health
 from ...api.events.event_types import Event
 from ...api.transport.client import receive, send
@@ -34,7 +34,19 @@ class State(str, Enum):
 
 
 class Worker:
-    def __init__(self, project, settings, root, python, state_dir, key=None):
+    def __init__(
+        self,
+        project,
+        settings,
+        root,
+        python,
+        state_dir,
+        key=None,
+        *,
+        edit_documents=False,
+    ):
+        self.edit_documents = edit_documents is True
+        self.transfer = None
         self.project = project
         self.hello = identity(settings.lock)
         self.timeout = settings.security.timeout_seconds
@@ -116,10 +128,15 @@ class Worker:
         try:
             manifest = self.project.validate()
             if self.process is not None:
-                if self.process.poll() is None and not self.cancelled.is_set():
+                if (
+                    self.process.poll() is None
+                    and not self.cancelled.is_set()
+                    and self.scope.revision == manifest.revision
+                ):
                     return self.report
+                changed = self.scope.revision != manifest.revision
                 self._dispose()
-                self.state = State.FAILED
+                self.state = State.STOPPED if changed else State.FAILED
             if self.state == State.FAILED:
                 if self.restarts >= 1:
                     raise EngineError("capability")
@@ -157,6 +174,7 @@ class Worker:
             ):
                 raise EngineError("permission")
             env = environment(self.directory, self.key)
+            self.transfer = os.memfd_create("sengine-asset")
             self.channel, child = socket.socketpair()
             with child:
                 self.process = subprocess.Popen(
@@ -168,10 +186,12 @@ class Worker:
                         "slai_engine_worker.bootstrap",
                         str(child.fileno()),
                         str(self.root),
+                        str(self.transfer),
+                        "edit" if self.edit_documents else "read",
                     ],
                     cwd=self.directory,
                     env=env,
-                    pass_fds=(child.fileno(),),
+                    pass_fds=(child.fileno(), self.transfer),
                     start_new_session=True,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
@@ -203,7 +223,8 @@ class Worker:
                 or body.op == "stop"
             ):
                 raise EngineError("permission")
-            self.project.validate()
+            if self.project.validate().revision != self.scope.revision:
+                raise EngineError("conflict")
             if isinstance(body, Distance) and body.artifact:
                 points = canonical_bytes(
                     body.model_dump(mode="json", include={"source", "target"})
@@ -235,6 +256,9 @@ class Worker:
                 pass
 
     def _dispose(self):
+        if self.transfer is not None:
+            os.close(self.transfer)
+            self.transfer = None
         if self.channel:
             self.channel.close()
             self.channel = None

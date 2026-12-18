@@ -16,3 +16,19 @@ def verify_points(msg, points):
         or handle.reference.sha256 != digest(data)
     ):
         raise EngineError("permission")
+
+
+def source_bytes(msg, fd):
+    import os
+
+    h = msg.body.artifact
+    if (
+        h.project != msg.scope.project
+        or h.revision > msg.scope.revision
+        or os.fstat(fd).st_size != h.size
+    ):
+        raise EngineError("permission")
+    data = os.pread(fd, h.size, 0)
+    if len(data) != h.size or digest(data) != h.reference.sha256:
+        raise EngineError("asset")
+    return data
