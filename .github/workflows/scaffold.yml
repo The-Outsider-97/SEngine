@@ -1,4 +1,4 @@
-name: Scaffold validation
+name: Runtime validation
 
 on:
   push:
@@ -39,5 +39,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install mujoco==3.3.7
       - run: cmake --preset native
       - run: cmake --build --preset native
+      - run: ctest --test-dir build/native -C Debug --output-on-failure

@@ -1,3 +1,94 @@
 #include "slai_engine/world.hpp"
-
-// Runtime world, entities and components.
+#include <cmath>
+#include <mujoco/mujoco.h>
+#include <set>
+namespace se {
+const Entity &lookup(const Scene &scene, Id world, Handle h) {
+  if (h.world != world || h.slot >= scene.size() ||
+      scene[h.slot].generation != h.generation || !scene[h.slot].entity)
+    throw Conflict("foreign or stale handle");
+  return *scene[h.slot].entity;
+}
+void validate(const Scene &scene, Id world) {
+  std::set<std::string> ids;
+  for (auto &slot : scene)
+    if (slot.entity) {
+      auto &e = *slot.entity;
+      for (auto &s : {e.source, e.asset, e.instance, e.object, e.material})
+        if (s.size() > 256 || s.find('\0') != s.npos)
+          throw Error("invalid asset identifier");
+      if (e.instance.empty() || !ids.insert(e.instance).second)
+        throw Error("missing or duplicate instance");
+      for (auto v : {e.position, e.rotation, e.axis, e.anchor, e.size})
+        for (double x : v)
+          if (!(std::abs(x) <= 1e5))
+            throw Error("invalid vector");
+      if (!(e.scale >= .001 && e.scale <= 1000 && e.mass >= 0 &&
+            e.mass <= 1e5 && e.friction >= 0 && e.friction <= 10 &&
+            e.restitution >= 0 && e.restitution <= 1 && e.camera_fov >= 0 &&
+            e.camera_fov < 3.141593 && e.light_lumens >= 0 &&
+            e.light_lumens <= 1e9 && e.limit > 0 && e.limit <= 3.141593))
+        throw Error("component out of range");
+      if (e.shape != "none" && e.shape != "box" && e.shape != "sphere" &&
+          e.shape != "convex")
+        throw Error("unsupported shape");
+      if (e.shape == "convex") {
+        if (e.hull.size() < 4 || e.hull.size() > 256)
+          throw Error("convex vertex budget");
+        for (auto v : e.hull)
+          for (auto x : v)
+            if (!(std::abs(x) <= 1000))
+              throw Error("invalid vertex");
+      } else if (!e.hull.empty())
+        throw Error("unexpected vertices");
+      if (e.shape == "none" && (e.mass || e.trigger || e.hinge))
+        throw Error("body requires collider");
+      if (e.shape != "none") {
+        for (auto x : e.size)
+          if (!(x >= .001 && x <= 1000))
+            throw Error("invalid half extent");
+        if (e.shape == "sphere" &&
+            (e.size[0] != e.size[1] || e.size[0] != e.size[2]))
+          throw Error("nonuniform sphere");
+        if (e.scale != 1 || (e.trigger && e.mass) ||
+            (e.mass > 0 && e.mass < .001))
+          throw Error("unsupported body");
+      }
+      if (e.hinge && (!e.parent || !e.mass ||
+                      std::abs(mju_norm3(e.axis.data()) - 1) > 1e-8))
+        throw Error("invalid hinge");
+      if (e.mass && e.parent && !e.hinge)
+        throw Error("free body requires root");
+      int depth = 0;
+      for (auto p = e.parent; p;) {
+        auto &a = lookup(scene, world, *p);
+        if (++depth > 32)
+          throw Error("cycle or hierarchy depth");
+        if (e.shape != "none" && (a.scale != 1 || (!e.mass && a.mass)))
+          throw Error("invalid collider ancestry");
+        p = a.parent;
+      }
+    }
+}
+Matrix local(const Entity &e) {
+  double q[4], r[9];
+  mju_euler2Quat(q, e.rotation.data(), "xyz");
+  mju_quat2Mat(r, q);
+  Matrix m{};
+  m[15] = 1;
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++)
+      m[i * 4 + j] = r[i * 3 + j] * e.scale;
+    m[i * 4 + 3] = e.position[i];
+  }
+  return m;
+}
+Matrix compose(const Matrix &a, const Matrix &b) {
+  Matrix out{};
+  for (int i = 0; i < 4; i++)
+    for (int j = 0; j < 4; j++)
+      for (int k = 0; k < 4; k++)
+        out[i * 4 + j] += a[i * 4 + k] * b[k * 4 + j];
+  return out;
+}
+} // namespace se

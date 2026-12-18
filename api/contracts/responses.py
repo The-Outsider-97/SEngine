@@ -32,6 +32,15 @@ class Measurement(Contract):
     agent: Literal["SpatialAgent"]
 
 
+class Prediction(Contract):
+    op: Literal["simulation.rollout"]
+    tick: int = Field(gt=0, le=64)
+    x: float
+    z: float
+    vx: float
+    vz: float
+
+
 class Stopped(Contract):
     op: Literal["stop"]
 
@@ -53,7 +62,9 @@ class Failure(Contract):
 
 class Response(Header):
     kind: Literal["response"]
-    body: Annotated[Health | Measurement | Stopped | Failure, Field(discriminator="op")]
+    body: Annotated[
+        Health | Measurement | Prediction | Stopped | Failure, Field(discriminator="op")
+    ]
 
 
 WIRE = TypeAdapter(Annotated[Request | Event | Response, Field(discriminator="kind")])

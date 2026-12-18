@@ -1,3 +1,3 @@
-# Tests C
+# C++20 runtime tests
 
-Reserved for C-compatible ABI tests if a public C ABI is introduced. There is no C ABI yet.
+Run the [native qualification commands](../docs/NATIVE_RUNTIME.md) from the project root. CTest links the same static library used by the executable and Python extension. No public C ABI is required.

@@ -43,10 +43,20 @@ class Distance(Contract):
     artifact: Handle | None = None
 
 
+class Rollout(Contract):
+    op: Literal["simulation.rollout"]
+    world: int = Field(gt=0)
+    run: int = Field(gt=0)
+    revision: int = Field(gt=0)
+    actions: tuple[Annotated[int, Field(ge=0, le=2)], ...] = Field(
+        min_length=1, max_length=64
+    )
+
+
 class Control(Contract):
     op: Literal["stop", "health", "learning.train", "document.write"]
 
 
 class Request(Header):
     kind: Literal["request"]
-    body: Annotated[Hello | Distance | Control, Field(discriminator="op")]
+    body: Annotated[Hello | Distance | Rollout | Control, Field(discriminator="op")]

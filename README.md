@@ -1,15 +1,16 @@
 # SEngine
 Common simulation and execution platform for the broader SLAI ecosystem
 
-**Phase 02 includes installed project services and a Linux worker for governed SLAI Spatial distance queries.** See [setup and qualification](docs/SLAI_INTEGRATION.md), [API](docs/API.md) and [security boundaries](docs/SECURITY.md). The editor, native runtime, simulation, training and player remain unavailable.
+**Phase 02 includes installed project services and a Linux worker for governed SLAI Spatial distance queries.** See [setup and qualification](docs/SLAI_INTEGRATION.md), [API](docs/API.md) and [security boundaries](docs/SECURITY.md). Phase 03 adds the [C++20 headless runtime, Python player and governed simulation](docs/NATIVE_RUNTIME.md). The editor and training remain unavailable.
 
 ## Install and validate
 
-Build a regular wheel with Python 3.10–3.12. The build reads three verified modules from the [pinned SLAI checkout](configs/slai.lock.json). It does not fetch code. Inside `SLAI/applications/SEngine` the build finds SLAI automatically. For separate checkouts set `SLAI_ROOT` to the absolute SLAI directory. In PowerShell use `$env:SLAI_ROOT = "G:\GAIA\AI\SLAI"`.
+Use a C++20 compiler and Python 3.10–3.12. Linux x86-64 with CPython 3.12 is the tested environment. The build reads three verified modules from the [pinned SLAI checkout](configs/slai.lock.json). It does not fetch code. Inside `SLAI/applications/SEngine` the build finds SLAI automatically. For separate checkouts set `SLAI_ROOT` to the absolute SLAI directory. In PowerShell use `$env:SLAI_ROOT = "G:\GAIA\AI\SLAI"`.
 
 ```sh
 python -m pip install .
 python -m slai_engine validate
+python -m slai_engine player --ticks 24
 python -m unittest discover -s tests_py -v
 ```
 
@@ -20,12 +21,12 @@ The installed wheel includes all defaults and runs independently of the checkout
 - `app/`: desktop editor shell, workspaces, viewports, panels and launchers.
 - `api/`: application API contracts and transport.
 - `configs/`: versioned settings and upstream integration lock.
-- `core/`: C++20 native module hierarchy, headers, bindings and player scaffolding.
+- `core/`: C++20 native runtime, physics, frame export, binding and headless player.
 - `domain/`: engine domain contracts and schemas.
 - `library/`: curated assets and templates.
 - `utils/`: shared application utilities.
 - `src/slai_engine/`: project, asset and application services.
 - `src/slai_engine_worker/`: isolated SLAI service integration.
-- `tests_py/`, `tests_c/`, `tests/`: Python, potential C ABI and integrated tests.
+- `tests_py/`, `tests_c/`, `tests/`: Python, native C++ and integrated tests.
 
-SGEO remains owned by upstream SLAI. See [SGEO integration](docs/SGEO_INTEGRATION.md). The optional C++20 scaffold builds with `cmake --preset native` and `cmake --build --preset native`. It produces an empty-module static library.
+SGEO remains owned by upstream SLAI. See [SGEO integration](docs/SGEO_INTEGRATION.md).

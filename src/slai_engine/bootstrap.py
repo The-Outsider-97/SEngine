@@ -61,8 +61,23 @@ def application(*, root, python, state_dir, key, **options):
         yield worker
 
 
-def runtime(command, options, worker_options):
-    if command in {"editor", "player", "runtime", "simulation", "training"}:
+def runtime(command, options, worker_options, ticks=None):
+    if command in {"player", "simulation", "runtime"}:
+        from .simulation.scenario import drop, observation
+
+        dt = load_settings(**options).simulation.step_seconds
+        if not 0.0001 <= dt <= 0.05 or ticks is not None and not 1 <= ticks <= 10000:
+            raise EngineError("validation")
+        world = drop(dt=dt)
+        world.start()
+        result = world.step(world.snapshot().stamp, 60 if ticks is None else ticks)
+        print(
+            canonical_bytes(
+                dict(intelligence=False, fixture="drop", dt=dt, **observation(result))
+            ).decode()
+        )
+        return 0
+    if command in {"editor", "training"}:
         raise EngineError("capability")
     if command == "version":
         print(canonical_bytes(dict(version=version("sengine"), protocol=1)).decode())
@@ -142,7 +157,7 @@ def run(argv=None):
     parser.add_argument(
         "command",
         nargs="?",
-        help="validate, version, schema, create, health, smoke or worker",
+        help="validate, version, schema, create, health, smoke, worker or player",
     )
     for flag in ("slai-root", "worker-python", "state-dir", "key-file"):
         parser.add_argument("--" + flag, type=Path)
@@ -150,6 +165,7 @@ def run(argv=None):
     parser.add_argument("--project", type=Path)
     parser.add_argument("--log-level")
     parser.add_argument("--step-seconds")
+    parser.add_argument("--ticks", type=int)
     parser.add_argument("--report", type=Path, help="Absolute receipt output path")
     parser.add_argument(
         "--template", type=Path, help="Validate an absolute data template path"
@@ -168,13 +184,16 @@ def run(argv=None):
             state_dir=args.pop("state_dir"),
             key=args.pop("key_file"),
         )
+        ticks = args.pop("ticks")
+        if ticks is not None and command not in {"player", "simulation", "runtime"}:
+            raise EngineError("validation")
         report = args.pop("report")
         template = args.pop("template")
         manifest = args.pop("model_manifest")
         if command != "validate":
             if report or template or manifest:
                 raise EngineError("validation")
-            return runtime(command, args, worker_options)
+            return runtime(command, args, worker_options, ticks)
         receipt = load_settings(**args).receipt()
         protected = []
         if args["project"] is not None:

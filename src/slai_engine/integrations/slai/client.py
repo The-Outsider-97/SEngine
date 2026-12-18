@@ -12,7 +12,7 @@ from enum import Enum
 from pathlib import Path
 from uuid import uuid4
 
-from ...api.contracts.requests import Control, Distance, Request, Scope
+from ...api.contracts.requests import Control, Distance, Rollout, Request, Scope
 from ...api.contracts.responses import Failure, Health
 from ...api.events.event_types import Event
 from ...api.transport.client import receive, send
@@ -193,13 +193,13 @@ class Worker:
         finally:
             self.busy.release()
 
-    def call(self, body: Distance | Control):
+    def call(self, body: Distance | Rollout | Control):
         if not self.busy.acquire(False):
             raise EngineError("conflict")
         try:
             if (
                 self.state not in (State.READY, State.DEGRADED)
-                or not isinstance(body, (Distance, Control))
+                or not isinstance(body, (Distance, Rollout, Control))
                 or body.op == "stop"
             ):
                 raise EngineError("permission")

@@ -224,6 +224,28 @@ class RealWorker(unittest.TestCase):
         self.assertEqual(rows, [("ALLOW", self.policy)])
         self.assertEqual(len(os.listdir("/proc/self/fd")), count)
 
+    def test_simulation(self):
+        from slai_engine.api.endpoints.world import DropSession
+        from slai_engine._native import Conflict
+        self.w.start()
+        session=DropSession(self.w)
+        self.addCleanup(session.close)
+        mask=(True,True,True)
+        session.request(1.,mask)
+        proposal=session.proposal()
+        self.assertEqual(proposal.action,2)
+        self.assertEqual(session.executed,())
+        snapshot=session.commit(proposal,mask)
+        self.assertAlmostEqual(snapshot.poses[1].world[3],proposal.predicted_x,delta=1e-12)
+        self.assertEqual(session.executed,(2,))
+        with self.assertRaises(Conflict):session.commit(proposal,mask)
+        session.request(1.,mask)
+        with self.assertRaises(EngineError):session.commit(session.proposal(),(True,False,False))
+        session.request(1.,mask)
+        session.world.reset()
+        with self.assertRaises(Conflict):session.commit(session.proposal(),mask)
+        self.assertEqual(session.world.snapshot().stamp.tick,0)
+
     def test_wrong_checkout(self):
         self.w.root = self.base / "unrelated"
         self.w.root.mkdir()
@@ -238,6 +260,10 @@ class RealWorker(unittest.TestCase):
         self.assertEqual(report.capabilities["spatial.distance"].status, "unavailable")
         with self.assertRaises(EngineError):
             self.w.call(query())
+
+        from slai_engine.api.contracts.requests import Rollout
+        with self.assertRaises(EngineError):
+            self.w.call(Rollout(op="simulation.rollout",world=1,run=1,revision=1,actions=(0,)))
 
     def test_incompatible_handshake_and_rollback(self):
         for changes in (
@@ -379,7 +405,7 @@ class RealWorker(unittest.TestCase):
             w.call(query())
 
     def test_unsupported_modes(self):
-        for command in ("editor", "runtime", "player"):
+        for command in ("editor", "training"):
             r = subprocess.run(
                 [sys.executable, "-I", "-m", "slai_engine", command],
                 capture_output=True,

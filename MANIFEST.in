@@ -1,0 +1,2 @@
+include CMakeLists.txt
+recursive-include core *.hpp *.cpp CMakeLists.txt

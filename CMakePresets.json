@@ -8,7 +8,7 @@
   "configurePresets": [
     {
       "name": "native",
-      "displayName": "Native scaffold",
+      "displayName": "Headless runtime",
       "binaryDir": "${sourceDir}/build/native",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug"
