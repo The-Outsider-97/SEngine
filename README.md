@@ -1,5 +1,7 @@
 # SEngine
-![Startup](assets/SEngine_logo.png)
+
+![Startup](assets/SEngine_Logo.png)
+
 Common simulation and execution platform for the broader SLAI ecosystem
 
 **Phase 02 includes installed project services and a Linux worker for governed SLAI Spatial distance queries.** See [setup and qualification](docs/SLAI_INTEGRATION.md), [API](docs/API.md) and [security boundaries](docs/SECURITY.md). The editor, native runtime, simulation, training and player remain unavailable.
