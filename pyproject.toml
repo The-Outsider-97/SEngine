@@ -1,0 +1,89 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sengine"
+version = "0.1.0.dev0"
+description = "SLAI Engine architecture scaffold"
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+dependencies = []
+
+[project.scripts]
+sengine = "slai_engine.__main__:main"
+
+[tool.setuptools]
+packages = [
+    "slai_engine",
+    "slai_engine.api",
+    "slai_engine.api.contracts",
+    "slai_engine.api.endpoints",
+    "slai_engine.api.events",
+    "slai_engine.api.transport",
+    "slai_engine.assets",
+    "slai_engine.commands",
+    "slai_engine.domain",
+    "slai_engine.domain.contracts",
+    "slai_engine.editor",
+    "slai_engine.editor.launchers",
+    "slai_engine.editor.panels",
+    "slai_engine.editor.shell",
+    "slai_engine.editor.viewport",
+    "slai_engine.editor.workspaces",
+    "slai_engine.editor.workspaces.experiment",
+    "slai_engine.editor.workspaces.game",
+    "slai_engine.editor.workspaces.rigging",
+    "slai_engine.editor.workspaces.scene",
+    "slai_engine.editor.workspaces.simulation",
+    "slai_engine.editor.workspaces.training",
+    "slai_engine.experiments",
+    "slai_engine.games",
+    "slai_engine.geometry",
+    "slai_engine.integrations",
+    "slai_engine.integrations.slai",
+    "slai_engine.packaging",
+    "slai_engine.projects",
+    "slai_engine.rigging",
+    "slai_engine.simulation",
+    "slai_engine.training",
+    "slai_engine.utils",
+    "slai_engine_worker",
+]
+include-package-data = false
+
+[tool.setuptools.package-dir]
+"slai_engine" = "src/slai_engine"
+"slai_engine.api" = "api"
+"slai_engine.api.contracts" = "api/contracts"
+"slai_engine.api.endpoints" = "api/endpoints"
+"slai_engine.api.events" = "api/events"
+"slai_engine.api.transport" = "api/transport"
+"slai_engine.assets" = "src/slai_engine/assets"
+"slai_engine.commands" = "src/slai_engine/commands"
+"slai_engine.domain" = "domain"
+"slai_engine.domain.contracts" = "domain/contracts"
+"slai_engine.editor" = "app"
+"slai_engine.editor.launchers" = "app/launchers"
+"slai_engine.editor.panels" = "app/panels"
+"slai_engine.editor.shell" = "app/shell"
+"slai_engine.editor.viewport" = "app/viewport"
+"slai_engine.editor.workspaces" = "app/workspaces"
+"slai_engine.editor.workspaces.experiment" = "app/workspaces/experiment"
+"slai_engine.editor.workspaces.game" = "app/workspaces/game"
+"slai_engine.editor.workspaces.rigging" = "app/workspaces/rigging"
+"slai_engine.editor.workspaces.scene" = "app/workspaces/scene"
+"slai_engine.editor.workspaces.simulation" = "app/workspaces/simulation"
+"slai_engine.editor.workspaces.training" = "app/workspaces/training"
+"slai_engine.experiments" = "src/slai_engine/experiments"
+"slai_engine.games" = "src/slai_engine/games"
+"slai_engine.geometry" = "src/slai_engine/geometry"
+"slai_engine.integrations" = "src/slai_engine/integrations"
+"slai_engine.integrations.slai" = "src/slai_engine/integrations/slai"
+"slai_engine.packaging" = "src/slai_engine/packaging"
+"slai_engine.projects" = "src/slai_engine/projects"
+"slai_engine.rigging" = "src/slai_engine/rigging"
+"slai_engine.simulation" = "src/slai_engine/simulation"
+"slai_engine.training" = "src/slai_engine/training"
+"slai_engine.utils" = "utils"
+"slai_engine_worker" = "src/slai_engine_worker"

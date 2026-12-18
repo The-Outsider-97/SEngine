@@ -1,0 +1,2 @@
+# Project metadata is the dependency source of truth.
+-e .

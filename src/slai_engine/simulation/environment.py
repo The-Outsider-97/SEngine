@@ -1,0 +1,1 @@
+"""Native world environment adapter."""

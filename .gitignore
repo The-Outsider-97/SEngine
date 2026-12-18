@@ -1,0 +1,36 @@
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Native build products
+build/
+dist/
+out/
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+*.o
+*.obj
+*.a
+*.so
+*.pyd
+*.dll
+*.dylib
+*.lib
+*.exe
+
+# Local engine outputs
+.cache/
+.recovery/
+*.log

@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/The-Outsider-97/SLAI",
+  "branch": "SLAI-v.2.5",
+  "commit": "ffc6e109d6c00e6747fe8d3c179e266a44be3d82",
+  "verified_on": "2026-12-18",
+  "native_sgeo_format": "0.3.0",
+  "python_requires": ">=3.10,<3.13"
+}
