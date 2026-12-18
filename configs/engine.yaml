@@ -1,2 +1,7 @@
-# Reserved for validated engine configuration.
-{}
+schema_version: 1
+engine:
+  units: m
+  log_level: INFO
+  asset_root: assets
+  cache_root: cache
+  recovery_root: recovery

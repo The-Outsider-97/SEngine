@@ -1,2 +1,4 @@
-# Reserved for validated training configuration.
-{}
+schema_version: 1
+training:
+  enabled: false
+  workers: 1

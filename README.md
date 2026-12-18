@@ -1,13 +1,25 @@
 # SEngine
 Common simulation and execution platform for the broader SLAI ecosystem
 
-**Status: architecture scaffold only.** SLAI Engine (SEngine) is intended to unite scene creation, rigging, simulation, training, game development and experimentation around a shared native engine and SLAI intelligence. Modules are intentionally unimplemented at this stage; the repository does not yet provide a working editor, renderer, physics simulation, training service or player.
+**Phase 01 implements configuration validation, diagnostics and artifact receipts.** The editor, native runtime, worker, simulation, training and player remain scaffolds.
+
+## Install and validate
+
+Build a regular wheel with Python 3.10–3.12. The build reads three verified modules from the [pinned SLAI checkout](configs/slai.lock.json). It does not fetch code. Inside `SLAI/applications/SEngine` the build finds SLAI automatically. For separate checkouts set `SLAI_ROOT` to the absolute SLAI directory. In PowerShell use `$env:SLAI_ROOT = "G:\GAIA\AI\SLAI"`.
+
+```sh
+python -m pip install .
+python -m slai_engine validate
+python -m unittest discover -s tests_py -v
+```
+
+The installed wheel includes all defaults and runs independently of the checkout. Use a regular installation. Editable mode does not stage build-time modules. See [settings, exit codes, upstream reuse and qualification](docs/ARCHITECTURE.md) and [.env.example](.env.example). Export variables explicitly.
 
 ## Architecture
 
 - `app/`: desktop editor shell, workspaces, viewports, panels and launchers.
 - `api/`: application API contracts and transport.
-- `configs/`: reserved validated settings and verified upstream integration lock.
+- `configs/`: versioned settings and upstream integration lock.
 - `core/`: C++20 native module hierarchy, headers, bindings and player scaffolding.
 - `domain/`: engine domain contracts and schemas.
 - `library/`: curated assets and templates.
@@ -16,19 +28,4 @@ Common simulation and execution platform for the broader SLAI ecosystem
 - `src/slai_engine_worker/`: isolated SLAI service integration.
 - `tests_py/`, `tests_c/`, `tests/`: Python, potential C ABI and integrated tests.
 
-SGEO remains owned by upstream SLAI. The integration baseline is recorded in [configs/slai.lock.json](configs/slai.lock.json), pinned to the verified SLAI-v.2.5 commit. No upstream dependency is downloaded or imported automatically by this scaffold.
-
-## Scaffold development
-
-Python 3.10–3.12 (3.11 recommended), a C++20 compiler and CMake 3.20+ are the intended foundational toolchain. Python packages use explicit namespaced mappings from the repository directories; install the project before importing them.
-
-```sh
-python -m pip install -e .
-python -m unittest discover -s tests_py -v
-cmake --preset native
-cmake --build --preset native
-```
-
-The native build produces only an empty-module static library; it does not produce a functional editor, Python extension or player. `python -m slai_engine` explicitly reports that the runtime is not implemented. Proposed third-party backends and agent integrations will be qualified in a subsequent development phase.
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/SGEO_INTEGRATION.md](docs/SGEO_INTEGRATION.md). Copy `.env.example` to an ignored local `.env` when needed.
+SGEO remains owned by upstream SLAI. See [SGEO integration](docs/SGEO_INTEGRATION.md). The optional C++20 scaffold builds with `cmake --preset native` and `cmake --build --preset native`. It produces an empty-module static library.

@@ -1,2 +1,3 @@
-# Reserved for validated physics configuration.
-{}
+schema_version: 1
+physics:
+  backend: disabled
