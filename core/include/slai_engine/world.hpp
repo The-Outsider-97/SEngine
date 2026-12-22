@@ -44,7 +44,8 @@ struct Entity {
   double mass = 0, friction = .8, restitution = 0;
   bool trigger = false, hinge = false, kinematic = false;
   Vec anchor{}, axis{0, 1, 0};
-  double limit = 1;
+  // `angle` is the hinge value at tick 0, within plus or minus `limit`.
+  double limit = 1, angle = 0;
 };
 struct Slot {
   Id generation = 1;
@@ -60,7 +61,8 @@ struct Pose {
   Entity component;
   Matrix local, world;
   Vec velocity{};
-  double angle = 0;
+  // Hinge value (rad), its rate (rad/s) and the drive torque of the last substep (N m).
+  double angle = 0, rate = 0, effort = 0;
 };
 struct Event {
   std::string kind;
@@ -92,6 +94,12 @@ struct Force {
 struct Motion {
   Handle body;
   Matrix world;
+};
+// Servo on a hinge, evaluated every substep. The torque cancels bias forces,
+// follows the target and never exceeds `torque`.
+struct Drive {
+  Handle body;
+  double target = 0, stiffness = 0, damping = 0, torque = 0;
 };
 inline constexpr Id slot_budget = 512;
 struct Hit {

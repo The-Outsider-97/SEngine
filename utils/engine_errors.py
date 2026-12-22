@@ -73,6 +73,7 @@ REASONS = MappingProxyType({
     "unsafe_yaml": Reason("configuration", "Remove explicit tags, anchors, aliases and merge keys."),
     "value": Reason("configuration", "Use a mapping with text keys and supported finite scalar values."),
     "schema": Reason("configuration", "Check the setting names, types and allowed ranges."),
+    "training_disabled": Reason("permission", "Training is off. Allow it explicitly before starting a job."),
     "worker_limit": Reason("configuration", "Reduce training workers to the host worker limit."),
     "overlap": Reason("configuration", "Use separate, non-nested asset, cache and recovery directories."),
     "project_policy": Reason("permission", "Projects may set only units, asset root and simulation step."),

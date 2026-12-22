@@ -20,6 +20,7 @@ class Workspace:
     commands: tuple = ()  # action names, None for a separator
     framed: bool = False  # buttons have borders, as in the scene design
     header: str | None = None  # "title" or "tools" above the viewport
+    lab: bool = False  # shows a task world instead of the open document
     unavailable: str | None = None
 
     def status(self, session):

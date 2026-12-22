@@ -50,6 +50,7 @@ class Window:
         logging.getLogger("sengine").setLevel(logging.INFO)
         self.app, self.shell = compose(self.base / "preferences", link)
         self.session, self.view = self.shell.session, self.shell.viewport
+        self.studio = self.session.studio
         self.session.noticed.connect(lambda level, text: self.notes.append((level, text)))
         self.shell.resize(1672, 941)
         self.shell.show()
@@ -186,8 +187,9 @@ class Offline(EditorCase):
         for name in ("import", "save", "undo", "play", "move"):
             self.assertFalse(w.shell.actions_[name].isEnabled(), name)
         for name in ("training", "game", "experiment"):
-            self.assertFalse(w.shell.tabs[name].isEnabled())
-            self.assertIn("does not include", w.shell.tabs[name].toolTip())
+            w.shell.set_workspace(name)
+            self.assertFalse(any(w.shell.actions_[a].isEnabled() for a in ("run", "train", "trial", "round", "stop")))
+        w.shell.set_workspace("scene")
         root = w.base / "Bare"
         w.session.create_project(root, library.template("empty"))
         w.until(lambda: w.session.project is not None)

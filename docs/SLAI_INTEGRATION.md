@@ -52,9 +52,22 @@ SEngine base 12b564b8b0653cd53bb9fc7a2444e2a575dc045b. The lock matches SLAI-v.2
 | src.communication and logs.logger | BaseAgent.execute observes installed communication. No protected host is provisioned. Upstream logs stay in the child. Engine diagnostics emit operation, correlation and compatibility metadata. |
 | ProvenanceAgent.record_derivation, SafetyAgent.validate_action, ObservabilityAgent.evaluate_performance | No provider invocation for this numeric diagnostic. A producer UUID and digest record a reference, without certifying a derivation. |
 | HandlerAgent and ExecutionAgent.perform_task, orchestrator_agent | General task routing and side effects are outside the allowlist. |
-| src.agents.learning.external_dispatch.dispatch | Requires a caller-owned service registry and schema binding. No learning service or training capability is activated. |
+| src.agents.learning.external_dispatch.dispatch | Used through LearningAgent.perform_task with mode external, inside the Governance gate. See [lab session](#lab-session). |
 
-SLAI's checkpointing, logs, src and applications/tools trees must be available. The [worker dependencies](../requirements-worker.txt) sufficed in a fresh virtual environment. Torch was absent. The upstream factory reported 35 registrations. Missing optional providers remain visible in health. No training, paid inference, native engine, UI or alternative controller is launched.
+SLAI's checkpointing, logs, src and applications/tools trees must be available. The [worker dependencies](../requirements-worker.txt) sufficed in a fresh virtual environment. Torch was absent. The upstream factory reported 35 registrations. Missing optional providers remain visible in health. The diagnostic session launches no training, paid inference, native engine, UI or alternative controller.
+
+## Lab session
+
+Training and experiments use a second worker process, started with [requirements-training.txt](../requirements-training.txt) installed. At start it proves each capability by using it: one simulated episode with the Simulation Agent, and one governed decision or update with a throwaway learner. `sengine services` prints every operation with its provider, authority, packages and time limit.
+
+| Upstream contract | Use |
+| --- | --- |
+| LearningAgent.perform_task, mode external | configure, start_episode, decide, executed, feedback, end_episode, abort_episode, checkpoint, restore and metadata. SLAI owns the algorithm, the transition store and the update. SEngine contains no learning code. |
+| checkpointing.CheckpointManager | Atomic, verified policy versions with parent links, in the private worker state. |
+| SimulationAgent.execute | rollout, monte_carlo, sensitivity and analysis on models that the worker registers. |
+| Governance core | authorize, issue_grant, verify_grant, revoke, and the dataset, model and training run registers. |
+
+Upstream was not changed. On 22 December 2026 `main` was at 8b14b8719c6ae71e6bac93e15837e603ded1e0c8. It differs from the pin in `src/utils/presentation_formats`, `applications/tools/server/http.py` and their tests only. None of these files is loaded, so the lock stays. The development branch SLAI-v.2.5 had moved to 83c7225f968d8cab8034f7576c29ac098dea97ed with 56 changed source files, also in simulation and checkpointing. That revision is not qualified.
 
 ## Qualification on 18 December 2026
 

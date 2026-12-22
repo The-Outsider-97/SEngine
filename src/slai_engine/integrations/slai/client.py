@@ -11,8 +11,9 @@ from enum import Enum
 from pathlib import Path
 from uuid import uuid4
 
-from ...api.contracts.requests import Control, Distance, Request, Rollout, Scope
+from ...api.contracts.requests import Control, Distance, Document, Request, Rollout, Scope
 from ...api.contracts.responses import Failure, Health
+from ...api.contracts.services import permitted
 from ...api.events.event_types import Event
 from ...api.transport.client import receive, send
 from ...utils import host
@@ -24,6 +25,7 @@ from .governance import environment
 log = logging.getLogger("sengine.worker")
 
 EXIT_SECONDS = 10
+QUEUE_SECONDS = 120  # how long one lab caller waits for the others
 
 
 class State(str, Enum):
@@ -46,8 +48,16 @@ class Worker:
         key=None,
         *,
         edit_documents=False,
+        lab=False,
+        training=False,
     ):
         self.edit_documents = edit_documents is True
+        # A lab session trains and experiments. It never sees documents, so it keeps the
+        # project revision it started with while the operator goes on editing.
+        self.lab = lab is True
+        self.training = training is True
+        if self.lab and self.edit_documents or self.training and not self.lab:
+            raise EngineError("permission")
         self.transfer = None
         self.project = project
         self.hello = identity(settings.lock)
@@ -61,6 +71,13 @@ class Worker:
         self.busy = threading.Lock()
         self.cancelled = threading.Event()
         self.restarts = 0
+
+    @property
+    def mode(self):
+        """What the process may do at most. It cannot be widened while the process runs."""
+        if self.lab:
+            return "train" if self.training else "lab"
+        return "edit" if self.edit_documents else "read"
 
     def _exchange(self, body, timeout):
         self.seq += 1
@@ -136,9 +153,10 @@ class Worker:
                     and self.scope.revision <= manifest.revision
                 ):
                     # The project only validates at revisions this process published.
-                    self.scope = self.scope.model_copy(
-                        update={"revision": manifest.revision}
-                    )
+                    if not self.lab:
+                        self.scope = self.scope.model_copy(
+                            update={"revision": manifest.revision}
+                        )
                     return self.report
                 self._dispose()
                 self.state = State.FAILED
@@ -154,7 +172,7 @@ class Worker:
                 project=manifest.project,
                 revision=manifest.revision,
                 run=self.project.run,
-                workspace="diagnostic",
+                workspace="lab" if self.lab else "diagnostic",
             )
             if (
                 not self.root
@@ -183,7 +201,7 @@ class Worker:
             self.child = host.Child(
                 self.python,
                 "slai_engine_worker.bootstrap",
-                [str(self.root), "edit" if self.edit_documents else "read"],
+                [str(self.root), self.mode],
                 cwd=self.directory,
                 env=env,
                 transfer=self.transfer,
@@ -205,17 +223,18 @@ class Worker:
         finally:
             self.busy.release()
 
-    def call(self, body: Distance | Rollout | Control):
-        if not self.busy.acquire(False):
+    def call(self, body: Distance | Rollout | Control, timeout=None):
+        # Lab callers share the session and take turns. Others must not overlap.
+        if not self.busy.acquire(self.lab, *([QUEUE_SECONDS] if self.lab else [])):
             raise EngineError("conflict")
         try:
-            if (
-                self.state not in (State.READY, State.DEGRADED)
-                or not isinstance(body, (Distance, Rollout, Control))
-                or body.op == "stop"
-            ):
+            service = permitted(body, self.mode)
+            # The two closed operations travel too, so that the worker's own refusal stays testable.
+            closed = isinstance(body, Control) and body.op in ("learning.train", "document.write")
+            if (self.state not in (State.READY, State.DEGRADED) or isinstance(body, Document)
+                    or not (closed or service)):
                 raise EngineError("permission")
-            if self.project.validate().revision != self.scope.revision:
+            if not self.lab and self.project.validate().revision != self.scope.revision:
                 raise EngineError("conflict")
             if isinstance(body, Distance) and body.artifact:
                 points = canonical_bytes(
@@ -226,12 +245,14 @@ class Worker:
                     or self.project.resolve(body.artifact) != points
                 ):
                     raise EngineError("permission")
-            return self._exchange(body, self.timeout)
+            reply = self._exchange(body, timeout or service and service.seconds or self.timeout)
+            if service and type(reply) is not service.reply:
+                raise EngineError("transport")
+            return reply
         except BaseException as exc:
-            if not isinstance(exc, EngineError) or exc.code not in (
-                "permission",
-                "capability",
-            ):
+            # The worker keeps its session after these refusals.
+            refused = ("permission", "capability", *(("conflict", "asset") if self.lab else ()))
+            if not isinstance(exc, EngineError) or exc.code not in refused:
                 self._dispose()
                 self.state = State.FAILED
             raise

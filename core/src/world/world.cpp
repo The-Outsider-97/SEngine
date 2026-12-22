@@ -27,7 +27,8 @@ void validate(const Scene &scene, Id world) {
             e.mass <= 1e5 && e.friction >= 0 && e.friction <= 10 &&
             e.restitution >= 0 && e.restitution <= 1 && e.camera_fov >= 0 &&
             e.camera_fov < 3.141593 && e.light_lumens >= 0 &&
-            e.light_lumens <= 1e9 && e.limit > 0 && e.limit <= 3.141593))
+            e.light_lumens <= 1e9 && e.limit > 0 && e.limit <= 3.141593 &&
+            std::abs(e.angle) <= e.limit))
         throw Error("component out of range");
       if (e.shape != "none" && e.shape != "box" && e.shape != "sphere" &&
           e.shape != "convex")
@@ -59,6 +60,8 @@ void validate(const Scene &scene, Id world) {
       if (e.hinge && (!e.parent || !e.mass ||
                       std::abs(mju_norm3(e.axis.data()) - 1) > 1e-8))
         throw Error("invalid hinge");
+      if (e.angle && !e.hinge)
+        throw Error("angle requires a hinge");
       if (e.mass && e.parent && !e.hinge)
         throw Error("free body requires root");
       int depth = 0;

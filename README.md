@@ -4,7 +4,7 @@
 
 Common simulation and execution platform for the broader SLAI ecosystem
 
-**Phase 02 includes installed project services and a Linux worker for governed SLAI Spatial distance queries.** See [setup and qualification](docs/SLAI_INTEGRATION.md), [API](docs/API.md) and [security boundaries](docs/SECURITY.md). Phase 03 adds the [C++20 headless runtime, Python player and governed simulation](docs/NATIVE_RUNTIME.md). Phase 04 adds [static SGEO compilation and revisioned editing](docs/SGEO_INTEGRATION.md) through the [installed Python API](docs/API.md#static-sgeo-documents). Phase 06 adds the [desktop editor](docs/EDITOR.md) with Scene, Rigging and Simulation workspaces, on Windows as well as Linux. Training remains unavailable.
+**Phase 02 includes installed project services and a Linux worker for governed SLAI Spatial distance queries.** See [setup and qualification](docs/SLAI_INTEGRATION.md), [API](docs/API.md) and [security boundaries](docs/SECURITY.md). Phase 03 adds the [C++20 headless runtime, Python player and governed simulation](docs/NATIVE_RUNTIME.md). Phase 04 adds [static SGEO compilation and revisioned editing](docs/SGEO_INTEGRATION.md) through the [installed Python API](docs/API.md#static-sgeo-documents). Phase 06 adds the [desktop editor](docs/EDITOR.md) with Scene, Rigging and Simulation workspaces, on Windows as well as Linux. Phase 07 adds [governed training, experiments and play](docs/TRAINING.md) with SLAI's Learning and Simulation Agents, and the Training, Game and Experiment workspaces. Training is off until you allow it.
 
 ![Editor](docs/qualification/editor-06/scene.png)
 
@@ -20,6 +20,8 @@ python -m unittest discover -s tests_py -v
 ```
 
 To start the desktop editor, follow the [editor guide](docs/EDITOR.md).
+
+Training and experiments need the packages in [requirements-training.txt](requirements-training.txt) in the worker environment. The commands are in the [training guide](docs/TRAINING.md#command-line).
 
 The installed wheel includes all defaults and runs independently of the checkout. Use a regular installation. Editable mode does not stage build-time modules. See [settings, exit codes, upstream reuse and qualification](docs/ARCHITECTURE.md) and [.env.example](.env.example). Export variables explicitly.
 

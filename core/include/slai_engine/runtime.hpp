@@ -26,6 +26,8 @@ public:
   ~Runtime();
   std::vector<Handle> apply(Stamp, const std::vector<Edit> &);
   std::unique_ptr<Runtime> clone() const;
+  // A separate world that continues from the current state of this run.
+  std::unique_ptr<Runtime> fork() const;
   void start();
   void stop();
   void reset();
@@ -34,7 +36,8 @@ public:
   void cancel() noexcept { cancelled.store(true); }
   Snapshot snapshot() const;
   Snapshot step(Stamp, int, const std::vector<Force> &actions = {},
-                const std::vector<Motion> &motions = {});
+                const std::vector<Motion> &motions = {},
+                const std::vector<Drive> &drives = {});
   int pump();
   std::optional<Hit> ray(Vec, Vec) const;
   int render_probe() const;

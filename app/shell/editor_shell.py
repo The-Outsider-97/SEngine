@@ -16,14 +16,18 @@ from ...utils.engine_errors import EngineError, classify
 from ...utils.engine_helpers import project_path
 from ..panels.asset_browser import AssetBrowser
 from ..panels.console import Console, Diagnostics
+from ..panels.experiments import ExperimentSetup, Findings, Results
 from ..panels.fields import Choice, button
+from ..panels.game import Rounds, RoundSetup, Scorecard
 from ..panels.metrics import Metrics
 from ..panels.properties import Properties
 from ..panels.scenario import Scenario
 from ..panels.scene_outliner import Outliner
 from ..panels.timeline import Replay, Timeline
+from ..panels.training import Learning, Policies, TrainingSetup
 from ..viewport.gizmos import MOVE, ROTATE, SCALE, SELECT
 from ..viewport.renderer import MODES
+from ..viewport.stage_view import Stage
 from ..viewport.viewport_host import Viewport
 from ..workspaces import registry
 from ..workspaces.workspace import BOTTOM, LEFT, RIGHT
@@ -31,8 +35,9 @@ from . import theme
 from .dialogs import SHORTCUTS, ConnectionDialog, ProjectDialog
 
 log = logging.getLogger("sengine.editor")
-LAYOUT_VERSION = 1
-MIN_WIDTH = {"outliner": 200, "scenario": 200, "properties": 356, "timeline": 460, "replay": 400}
+LAYOUT_VERSION = 2
+MIN_WIDTH = {"outliner": 200, "scenario": 200, "properties": 356, "timeline": 460, "replay": 400,
+             "lesson": 290, "policies": 330, "trial": 290, "findings": 330, "match": 290, "scorecard": 330}
 FILTER = "SGEO documents (*.sgeo)"
 
 
@@ -137,6 +142,7 @@ class Shell(QMainWindow):
     def __init__(self, session, prefs, feed, icon):
         super().__init__()
         self.session, self.prefs, self.feed = session, prefs, feed
+        self.studio = session.studio
         self.setWindowIcon(icon)
         self.setWindowTitle("SEngine")
         self.setObjectName("shell")
@@ -172,7 +178,7 @@ class Shell(QMainWindow):
         def add(name, text, work, keys=None, icon=None, tip=None, check=False):
             act = QAction(text, self)
             if icon:
-                accent = theme.ACCENT if name == "run" else theme.TEXT
+                accent = theme.ACCENT if name in ("run", "train", "trial", "round") else theme.TEXT
                 act.setIcon(theme.icon(icon, accent, theme.ACCENT if check else None))
             if keys:
                 act.setShortcuts([QKeySequence(k) for k in (keys if isinstance(keys, (list, tuple)) else [keys])])
@@ -213,15 +219,33 @@ class Shell(QMainWindow):
         self.actions_["local"].setChecked(True)
         add("space", "Switch local and world", self.switch_space, "X")
         add("play", "Play", self.toggle_play, "Space", "play", "Preview physics. The document does not change.")
-        add("run", "Run", s.play_run, "F5", "play", "Run or resume the scenario")
+        add("run", "Run", self.start_run, "F5", "play", "Run or resume the scenario")
         add("pause", "Pause", self.pause, "F6", "pause", "Pause at the current tick")
+        for name, text, work, icon, tip in (
+            ("train", "Train", lambda: self.lesson.begin(), "play", "Start a training job (F5)"),
+            ("train_pause", "Pause", self.pause_training, "pause", "Pause or resume the job (F6)"),
+            ("train_save", "Save version", lambda: self.studio.guard("Save", self.studio.trainer.save), "save",
+             "Evaluate the policy as it is now and save it"),
+            ("train_stop", "Stop", lambda: self.studio.trainer.stop(), "stop",
+             "Save what was learned, evaluate it and end the job. A second time ends at once. (Shift+F5)"),
+            ("trial", "Run experiment", lambda: self.trial.begin(), "play", "Measure all groups (F5)"),
+            ("trial_stop", "Stop", lambda: self.studio.runner.stop(), "stop", "End without a result (Shift+F5)"),
+            ("round", "Start round", self.start_round, "play", "Start a round with this setup (F5)"),
+            ("round_pause", "Pause", lambda: self.studio.round.pause(), "pause", "Pause or resume the round (Space)"),
+            ("round_stop", "Stop", self.studio.end_round, "stop", "Leave the round without a result (Shift+F5)"),
+            ("advise", "Ask Simulation Agent", lambda: self.studio.round.advise(), "search",
+             "Pause and let the agent try every legal action"),
+            ("accept", "Accept proposal", lambda: self.studio.round.accept(), "check",
+             "Execute the best action, if the world has not moved since"),
+        ):
+            add(name, text, work, icon=icon, tip=tip)
         add("step", "Step", self.step, ".", "step", "Advance one tick")
         add("back", "Previous", self.back, ",")
-        add("stop", "Stop", s.stop, "Shift+F5", "stop", "Stop and show the authored scene")
+        add("stop", "Stop", self.stop, "Shift+F5", "stop", "Stop and show the authored scene")
         add("reset", "Reset", s.reset_run, "Ctrl+R", "reset", "Go back to tick zero")
         add("key", "Add key", lambda: self.timeline.tracks.add_key(), "K", "key")
         add("frame", "Frame Selection", v.frame, "F", "frame", "Frame the selection")
-        add("home", "Home view", lambda: s.info and v.home(), "Home")
+        add("home", "Home view", self.home, "Home")
         for name, text, yaw, pitch in (("front", "Front", -90, 0), ("right_view", "Right", 0, 0), ("top", "Top", -90, 89.5)):
             add(name, text, lambda yaw=yaw, pitch=pitch: v.look(yaw, pitch))
         add("ortho", "Orthographic", lambda: v.set_ortho(self.actions_["ortho"].isChecked()), "O", check=True)
@@ -389,7 +413,11 @@ class Shell(QMainWindow):
         row.addWidget(more)
         self.header.addWidget(tools)
         box.addWidget(self.header)
-        box.addWidget(self.viewport, 1)
+        self.stage = Stage(self.studio)
+        self.views = QStackedWidget()
+        self.views.addWidget(self.viewport)
+        self.views.addWidget(self.stage)
+        box.addWidget(self.views, 1)
         self.pages.addWidget(area)
         self.setCentralWidget(self.pages)
         # Controls over the view.
@@ -492,8 +520,15 @@ class Shell(QMainWindow):
         self.replay = Replay(s)
         self.metrics = Metrics(s)
         self.scenario = Scenario(s)
+        studio = self.studio
+        self.lesson, self.learning = TrainingSetup(studio), Learning(studio)
+        self.policies = Policies(studio, self.learning)
+        self.trial, self.results = ExperimentSetup(studio), Results(studio)
+        self.findings = Findings(studio, self.results)
+        self.match, self.scorecard, self.rounds = RoundSetup(studio), Scorecard(studio), Rounds(studio)
         self.docks = {}
-        for name in ("outliner", "scenario", "properties", "timeline", "replay", "metrics", "assets", "console",
+        for name in ("outliner", "scenario", "lesson", "trial", "match", "properties", "policies", "findings",
+                     "scorecard", "timeline", "replay", "metrics", "learning", "results", "rounds", "assets", "console",
                      "diagnostics"):
             dock = QDockWidget(name.capitalize(), self)
             dock.setObjectName(name)
@@ -566,9 +601,13 @@ class Shell(QMainWindow):
         self.workspace = workspace
         if self.session.playing == "clip" and name != "rigging":
             self.session.play_clip(False)
-        elif self.session.playing == "run" and name == "rigging":
+        elif self.session.playing == "run" and (name == "rigging" or workspace.lab):
             self.session.pause()
+        if previous == "game" and self.studio.round is not None:
+            self.studio.round.pause(True)
         self.session.workspace = name
+        self.views.setCurrentWidget(self.stage if workspace.lab else self.viewport)
+        self.stage.set_workspace(name if workspace.lab else None)
         self.tabs[name].setChecked(True)
         self.commands.setCurrentWidget(self.bars[name])
         self.header.setVisible(workspace.header is not None)
@@ -597,12 +636,12 @@ class Shell(QMainWindow):
         self.outliner.set_workspace(name)
         self.session.posed.emit()
         self.session.playback.emit()
-        if not first and "rigging" in (name, previous) and self.session.info is not None and self.viewport.loaded:
+        if not first and not workspace.lab and "rigging" in (name, previous) and self.session.info is not None and self.viewport.loaded:
             self.viewport.home()
         self._place()
         self._refresh()
         self._tabs_later()
-        self.viewport.setFocus()
+        (self.stage.view if workspace.lab else self.viewport).setFocus()
 
     def _keep_layout(self):
         self.prefs.set_layout(f"layout.{self.workspace.name}", bytes(self.saveState(LAYOUT_VERSION)))
@@ -737,6 +776,9 @@ class Shell(QMainWindow):
         s, v = self.session, self.viewport
         for signal in (s.opened, s.changed, s.selected, s.jobs, s.connection, s.history, s.playback):
             signal.connect(self._refresh)
+        for signal in (self.studio.changed, self.studio.trained, self.studio.tested, self.studio.played,
+                       self.studio.listed, self.studio.staged):
+            signal.connect(self._refresh)
         s.noticed.connect(self.show_notice)
         s.diverged.connect(self.diverged)
         v.menu.connect(lambda point: self.outliner.menu().exec(point))
@@ -771,8 +813,13 @@ class Shell(QMainWindow):
         self.title.document.setText(name + (" *" if s.dirty else ""))
         self.setWindowTitle(f"{name}{' *' if s.dirty else ''} - SEngine")
         job = s.job
+        lab = self.workspace.lab
+        busy = self.studio.lab is not None and self.studio.lab.busy()
         if job:
             state = job.label + "…"
+        elif busy:
+            training = self.studio.trainer is not None and self.studio.trainer.active
+            state = "Training" if training else "Experiment running"
         elif s.playing:
             state = "Simulation running" if s.playing == "run" else "Playing clip"
         elif info:
@@ -780,9 +827,9 @@ class Shell(QMainWindow):
         else:
             state = ""
         self.title.state.setText(state)
-        self.busy.setVisible(job is not None)
+        self.busy.setVisible(job is not None or busy)
         self.stop_job.setVisible(job is not None)
-        facts = list(self.workspace.status(s)) if info else (
+        facts = list(self.workspace.status(s)) if info or lab and project else (
             [f"SLAI worker: {s.worker_state()[1]}"] if project else ["No project open"])
         simulation = self.workspace.name == "simulation"
         self.facts.setText(("    |    " if simulation else "   •   ").join(facts))
@@ -790,7 +837,9 @@ class Shell(QMainWindow):
         self.light.setVisible(simulation or level == "error")
         colour = theme.RED if level == "error" else theme.AMBER if s.playing == "run" else theme.ACCENT
         self.light.setStyleSheet(f"background: {colour}; border-radius: 6px;")
-        editable, some = s.editable, bool(s.selection)
+        editable, some = s.editable and not lab, bool(s.selection)
+        shown = info is not None and not lab
+        ready = s.asset is not None and not lab
         rigging = self.workspace.name == "rigging"
         for names, on in (
             (("save",), info is not None and s.dirty and s.playing != "run"),
@@ -798,17 +847,18 @@ class Shell(QMainWindow):
             (("import", "select_all", "find"), editable), (("open", "close_project", "folder"), project),
             (("undo",), s.can("undo")), (("redo",), s.can("redo")),
             (("rename",), editable and len(s.selection) == 1), (("duplicate", "delete"), editable and some),
-            (("hide",), some), ((SELECT, MOVE, ROTATE, "local", "world", "space"), info is not None),
-            ((SCALE,), info is not None and not rigging),
-            (("play",), s.asset is not None), (("run",), s.asset is not None and s.playing != "run"),
-            (("pause",), s.playing is not None),
-            (("step",), s.asset is not None), (("back",), info is not None),
-            (("stop", "reset"), s.run is not None), (("key",), editable and rigging and s.clip is not None),
-            (("frame", "home", "front", "right_view", "top"), info is not None),
+            (("hide",), some and not lab), ((SELECT, MOVE, ROTATE, "local", "world", "space"), shown),
+            ((SCALE,), shown and not rigging),
+            (("play",), ready or lab and project), (("run",), ready and s.playing != "run" or self._can_start()),
+            (("pause",), s.playing is not None or lab and project),
+            (("step", "back"), ready or lab and project),
+            (("stop",), s.run is not None and not lab or self._can_stop()), (("reset",), s.run is not None and not lab), (("key",), editable and rigging and s.clip is not None),
+            (("frame", "front", "right_view", "top"), shown), (("home",), shown or lab),
             (("restart",), project), (("cancel",), bool(s.queue)),
         ):
             for name in names:
                 a[name].setEnabled(on)
+        self._lab_actions()
         self.add_menu.setEnabled(editable)
         playing = s.playing is not None
         a["play"].setText("Pause" if playing else "Play")
@@ -822,7 +872,7 @@ class Shell(QMainWindow):
 
     def _banner(self):
         s = self.session
-        show = s.run is not None and self.workspace.name != "rigging"
+        show = s.run is not None and self.workspace.name in ("scene", "simulation")
         if show:
             state = "Running" if s.playing == "run" else (
                 "Finished" if s.run_tick >= s.run.total else "Replay" if s.run_tick < s.run.tick else "Paused")
@@ -867,7 +917,9 @@ class Shell(QMainWindow):
 
     def toggle_play(self):
         s = self.session
-        if self.workspace.name == "rigging":
+        if self.workspace.lab:
+            self.studio.round.pause() if self.stage.live is not None else self.stage.toggle()
+        elif self.workspace.name == "rigging":
             s.play_clip(s.playing != "clip")
         elif s.playing == "run":
             s.pause()
@@ -875,16 +927,90 @@ class Shell(QMainWindow):
             s.play_run()
 
     def pause(self):
+        name = self.workspace.name
+        if name == "training" and self.studio.trainer is not None and self.studio.trainer.active:
+            self.pause_training()
+            return
+        if self.workspace.lab:
+            self.toggle_play()
+            return
         self.session.play_clip(False) if self.session.playing == "clip" else self.session.pause()
 
+    def _can_start(self):
+        """Whether F5 can start what this workspace runs."""
+        name, studio = self.workspace.name, self.studio
+        if name == "game":
+            return studio.lab is not None
+        return self.workspace.lab and studio.why_not() is None and (name != "training" or studio.allowed)
+
+    def _can_stop(self):
+        name, studio = self.workspace.name, self.studio
+        job = {"training": studio.trainer, "experiment": studio.runner, "game": studio.round}.get(name)
+        return job is not None and job.active
+
+    def _lab_actions(self):
+        a, studio = self.actions_, self.studio
+        trainer, now = studio.trainer, studio.round
+        training = trainer is not None and trainer.active
+        busy = studio.lab is not None and studio.lab.busy()
+        idle = studio.why_not() is None
+        for name, on in (("train", idle and studio.allowed), ("train_pause", training), ("train_save", training),
+                         ("train_stop", training), ("trial", idle), ("trial_stop", busy and not training),
+                         ("round", studio.lab is not None), ("round_stop", now is not None),
+                         ("round_pause", now is not None and now.state in ("running", "paused")),
+                         ("advise", now is not None and now.state in ("running", "paused")
+                          and not studio.session.link.missing()),
+                         ("accept", now is not None and now.advice is not None and now.state == "paused")):
+            a[name].setEnabled(on)
+        for name, held in (("train_pause", training and trainer.held),
+                           ("round_pause", now is not None and now.state == "paused")):
+            a[name].setText("Resume" if held else "Pause")
+            a[name].setIcon(theme.icon("play" if held else "pause"))
+
+    def start_run(self):
+        begin = {"training": self.lesson.begin, "experiment": self.trial.begin, "game": self.start_round}
+        begin.get(self.workspace.name, self.session.play_run)()
+
+    def start_round(self):
+        if self.match.begin() is not None:
+            self.stage.view.setFocus()
+
+    def pause_training(self):
+        trainer = self.studio.trainer
+        trainer.resume() if trainer.held else trainer.pause()
+        self._refresh()
+
+    def stop(self):
+        name = self.workspace.name
+        if name == "training":
+            self.studio.trainer.stop()
+        elif name == "experiment":
+            self.studio.runner.stop()
+        elif name == "game":
+            self.studio.end_round()
+        else:
+            self.session.stop()
+
     def step(self):
+        if self.workspace.lab:
+            self.stage.step(1)
+            return
         self.timeline.jump(1) if self.workspace.name == "rigging" else self.session.step_run()
 
     def back(self):
+        if self.workspace.lab:
+            self.stage.step(-1)
+            return
         if self.workspace.name == "rigging":
             self.timeline.jump(-1)
         elif self.session.run:
             self.session.scrub(self.session.run_tick - 1)
+
+    def home(self):
+        if self.workspace.lab:
+            self.stage.view.home()
+        elif self.session.info:
+            self.viewport.home()
 
     def find(self):
         self.docks["outliner"].show()
@@ -1045,8 +1171,18 @@ class Shell(QMainWindow):
                      f"{self.viewport.info.get('GL_RENDERER', 'not started')}<br>SLAI: {commit}")
 
     def leave(self):
-        """Ask about unsaved changes. False keeps the current project open."""
+        """Ask about running jobs and unsaved changes. False keeps the current project open."""
         s = self.session
+        if self.studio.lab is not None and self.studio.lab.busy():
+            box = QMessageBox(self)
+            box.setWindowTitle("A job is running")
+            box.setText("Stop the running job and close the project?")
+            box.setInformativeText("Saved policy versions stay. Learning since the last saved version is lost.")
+            end = box.addButton("Stop the job", QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.exec()
+            if box.clickedButton() is not end:
+                return False
         if not s.dirty:
             return True
         box = QMessageBox(self)

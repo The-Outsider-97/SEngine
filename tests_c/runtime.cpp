@@ -96,7 +96,61 @@ void kinematics() {
   config.gravity = {0, 0, NAN};
   reject([&] { Runtime bad(config); });
 }
+void drives() {
+  Runtime r;
+  Entity base, link;
+  base.instance = "base";
+  link.instance = "link";
+  link.shape = "box";
+  link.mass = 2;
+  link.hinge = true;
+  link.anchor = {-.3, 0, 0};
+  link.position = {.3, 0, 1};
+  link.size = {.3, .05, .05};
+  link.limit = 1;
+  link.angle = 2;
+  auto b = r.apply(r.snapshot().stamp, {{{}, base}})[0];
+  link.parent = b;
+  reject([&] { r.apply(r.snapshot().stamp, {{{}, link}}); });
+  link.angle = .25;
+  auto h = r.apply(r.snapshot().stamp, {{{}, link}})[0];
+  expect(r.snapshot().poses[1].angle == .25);
+  reject([&] { r.fork(); });
+  r.start();
+  auto stamp = r.snapshot().stamp;
+  Drive hold{h, .25, 400, 40, 60};
+  for (auto bad : {Drive{b, 0, 1, 1, 1}, Drive{h, 1.01, 1, 1, 1},
+                   Drive{h, 0, -1, 1, 1}, Drive{h, 0, 1, 1, NAN}})
+    reject([&] { r.step(stamp, 1, {}, {}, {bad}); });
+  reject([&] { r.step(stamp, 1, {}, {}, {hold, hold}); });
+  expect(r.snapshot().stamp == stamp);
+  // Holding needs m g l cos(angle) at the hinge, and nothing else.
+  auto held = r.step(stamp, 120, {}, {}, {hold}).poses[1];
+  expect(std::abs(held.angle - .25) < 1e-6 && std::abs(held.rate) < 1e-6);
+  expect(std::abs(std::abs(held.effort) - 2 * 9.81 * .3 * std::cos(.25)) < 1e-4);
+  hold.target = -.4;
+  r.step(r.snapshot().stamp, 5, {}, {}, {hold});
+  auto now = r.snapshot();
+  expect(std::abs(now.poses[1].rate) > .1);
+  auto other = r.fork();
+  auto twin = other->snapshot();
+  expect(twin.stamp.world != now.stamp.world && twin.stamp.run != now.stamp.run);
+  expect(twin.stamp.tick == now.stamp.tick && twin.poses[1].angle == now.poses[1].angle);
+  reject([&] { other->step(twin.stamp, 1, {}, {}, {hold}); });
+  auto ours = hold;
+  ours.body = twin.poses[1].id;
+  auto x = other->step(twin.stamp, 90, {}, {}, {ours});
+  expect(r.snapshot().stamp == now.stamp && r.snapshot().poses[1].angle == now.poses[1].angle);
+  auto y = r.step(now.stamp, 90, {}, {}, {hold});
+  expect(x.poses[1].angle == y.poses[1].angle && x.poses[1].rate == y.poses[1].rate);
+  expect(std::abs(y.poses[1].angle + .4) < 1e-3);
+  // A weak motor gives way under gravity.
+  hold.torque = .5;
+  expect(r.step(r.snapshot().stamp, 240, {}, {}, {hold}).poses[1].angle != y.poses[1].angle);
+  expect(std::abs(r.snapshot().poses[1].effort) <= .5);
+}
 int main() try {
+  drives();
   rigs();
   kinematics();
   reject([] { Runtime bad({0, 0}); });

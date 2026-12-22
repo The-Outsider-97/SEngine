@@ -188,7 +188,7 @@ def load_settings(*, user=None, project=None, environ=None, log_level=None, step
                     raise EngineError("configuration", reason="value", fields=("step_seconds",))
                 current["simulation"] = Simulation(step_seconds=float(step))
             result = _validate(current, root, home, lock)
-    if (result.training.enabled or result.physics.backend != "disabled"
+    if (result.physics.backend != "disabled"
             or result.rendering.backend != "disabled"):
         raise EngineError("capability")
     return result

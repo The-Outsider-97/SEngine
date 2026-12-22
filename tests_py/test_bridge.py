@@ -459,15 +459,10 @@ assert not loaded, loaded
     def test_unsupported_modes(self):
         # The editor command needs its toolkit, so run it as if that were not installed.
         hide = "import sys, runpy; sys.modules['PySide6'] = None; sys.argv = ['sengine', {!r}]; "
-        for command in ("editor", "training"):
-            r = subprocess.run(
-                [
-                    sys.executable,
-                    "-I",
-                    "-c",
-                    hide.format(command) + "runpy.run_module('slai_engine', run_name='__main__')",
-                ],
-                capture_output=True,
-                timeout=15,
-            )
-            self.assertEqual(json.loads(r.stderr)["error"]["code"], "capability")
+        r = subprocess.run(
+            [sys.executable, "-I", "-c",
+             hide.format("editor") + "runpy.run_module('slai_engine', run_name='__main__')"],
+            capture_output=True,
+            timeout=15,
+        )
+        self.assertEqual(json.loads(r.stderr)["error"]["code"], "capability")

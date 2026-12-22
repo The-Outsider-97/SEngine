@@ -205,6 +205,14 @@ def settled(action):
             time.sleep(0.002)
 
 
+def long_path(path: Path) -> Path:
+    """The same absolute path without the 260 character limit that most Windows systems keep."""
+    text = str(path)
+    if not WINDOWS or text.startswith("\\\\?\\"):
+        return path
+    return Path("\\\\?\\UNC\\" + text[2:] if text.startswith("\\\\") else "\\\\?\\" + text)
+
+
 def transfer_file(directory: Path) -> int:
     """Anonymous shared storage. Never has a name that another process can open."""
     if not WINDOWS:
@@ -273,6 +281,11 @@ def _base_interpreter(python: Path) -> str:
     return str(base)
 
 
+# No user packages, no environment options, no bytecode. SLAI prints characters that Windows code pages lack,
+# and isolated mode ignores PYTHONUTF8, so the encoding is fixed here.
+ISOLATED = ("-I", "-B", "-X", "utf8")
+
+
 class Child:
     """One worker process that cannot outlive this handle."""
 
@@ -285,7 +298,7 @@ class Child:
                     self._windows(python, module, arguments, cwd, env, transfer, child)
                 else:
                     self.process = subprocess.Popen(
-                        [str(python), "-I", "-B", "-m", module, str(child.fileno()), str(transfer), *arguments],
+                        [str(python), *ISOLATED, "-m", module, str(child.fileno()), str(transfer), *arguments],
                         cwd=cwd, env=env, pass_fds=(child.fileno(), transfer), start_new_session=True,
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except BaseException:
@@ -309,7 +322,7 @@ class Child:
             limits.basic.flags = 0x2000  # kill on close
             _check(_set_job(self.job, 9, ctypes.byref(limits), ctypes.sizeof(limits)))
             self.process = subprocess.Popen(
-                [_base_interpreter(python), "-I", "-B", "-m", module, "-", "-", *arguments],
+                [_base_interpreter(python), *ISOLATED, "-m", module, "-", "-", *arguments],
                 cwd=cwd, env=dict(env, __PYVENV_LAUNCHER__=str(python)), creationflags=subprocess.CREATE_NO_WINDOW,
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             # The worker blocks on stdin, so it joins the job before it runs any request.

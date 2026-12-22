@@ -3,10 +3,12 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from ...domain.contracts.asset import Hash
+from ...domain.contracts.environment import Observed, Parameters, Result, Seed
 from ...domain.contracts.project import Handle
+from ...domain.contracts.training import TrainingSpec, Version
 from ...settings import Contract
 
 Coordinate = Annotated[float, Field(ge=-1e9, le=1e9)]
@@ -17,7 +19,7 @@ class Scope(Contract):
     project: UUID
     revision: int = Field(ge=1)
     run: UUID
-    workspace: Literal["diagnostic"]
+    workspace: Literal["diagnostic", "lab"]
 
 
 class Header(Contract):
@@ -77,8 +79,120 @@ class Control(Contract):
     op: Literal["stop", "health", "learning.train", "document.write"]
 
 
+Grant = Annotated[str, Field(min_length=16, max_length=8192, pattern=r"^[A-Za-z0-9_.=-]+$")]
+
+
+class LearningStart(Contract):
+    """Authorise a job for this session. Repeating it for a live job renews the grant."""
+
+    op: Literal["learning.start"]
+    model: UUID
+    job: UUID
+    purpose: Literal["train", "evaluate"]
+    spec: TrainingSpec
+    digest: Hash
+    schema_hash: Hash
+    version: Version | None = None
+
+
+class Lane(Contract):
+    """The measured result of the previous decision and, unless the episode ended, the next state."""
+
+    lane: int = Field(ge=0, le=63)
+    episode: UUID
+    mode: Literal["train", "evaluate"]
+    sequence: int = Field(ge=0, le=1000)
+    result: Result | None = None
+    observed: Observed
+
+
+class LearningStep(Contract):
+    """One synchronous batch. `turn` counts batches of the job without gaps."""
+
+    op: Literal["learning.step"]
+    job: UUID
+    grant: Grant
+    turn: int = Field(ge=1, le=2**53 - 1)
+    lanes: tuple[Lane, ...] = Field(min_length=1, max_length=64)
+
+
+class LearningSave(Contract):
+    op: Literal["learning.checkpoint"]
+    job: UUID
+    grant: Grant
+    policy: Hash
+
+
+class LearningRestore(Contract):
+    op: Literal["learning.restore"]
+    job: UUID
+    grant: Grant
+    version: Version
+    policy: Hash
+
+
+class LearningStatus(Contract):
+    op: Literal["learning.status", "learning.stop", "learning.abort"]
+    job: UUID
+    grant: Grant
+
+
+Code = Annotated[int, Field(ge=-2, le=31)]  # -1 reference controller, -2 random legal action
+
+
+class Case(Contract):
+    """One simulated episode. A missing action list means its last entry repeats."""
+
+    name: str = Field(min_length=1, max_length=60)
+    parameters: Parameters
+    seed: Seed
+    actions: tuple[Code, ...] = Field(min_length=1, max_length=200)
+
+
+class Study(Contract):
+    op: Literal["simulation.study"]
+    schema_hash: Hash
+    cases: tuple[Case, ...] = Field(min_length=1, max_length=48)
+
+
+class Sampling(Contract):
+    """Monte Carlo episodes with starts drawn by the Simulation Agent."""
+
+    op: Literal["simulation.sample"]
+    schema_hash: Hash
+    case: Case
+    samples: int = Field(ge=2, le=200)
+
+
+Finite = Annotated[float, Field(ge=-1e12, le=1e12)]
+
+
+class Analysis(Contract):
+    """Statistics over measured values. Effects need one changed value per parameter."""
+
+    op: Literal["simulation.analyse"]
+    kind: Literal["distribution", "effects"]
+    values: tuple[Finite, ...] = Field(min_length=1, max_length=2000)
+    names: tuple[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_.]{0,39}$")], ...] = Field(default=(), max_length=16)
+    deltas: tuple[Finite, ...] = Field(default=(), max_length=16)
+
+    @model_validator(mode="after")
+    def design(self):
+        n = len(self.names)
+        if self.kind == "effects" and (
+            not n or len(set(self.names)) != n or len(self.deltas) != n
+            or len(self.values) != n + 1 or not all(self.deltas)
+        ) or self.kind == "distribution" and (n or self.deltas):
+            raise ValueError("analysis design")
+        return self
+
+
+
+
 class Request(Header):
     kind: Literal["request"]
     body: Annotated[
-        Hello | Distance | Rollout | Document | Control, Field(discriminator="op")
+        Hello | Distance | Rollout | Document | Control | LearningStart | LearningStep | LearningSave
+        | LearningRestore | LearningStatus | Study | Sampling | Analysis,
+        Field(discriminator="op"),
     ]

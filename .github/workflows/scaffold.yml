@@ -64,7 +64,7 @@ jobs:
           "$base/editor/$bin/python" -m pip wheel -q --no-deps . -w dist
           wheel=$(ls dist/*.whl); extra='[test]'; [ "$RUNNER_OS" = Linux ] && extra='[editor,test]'
           "$base/editor/$bin/python" -m pip install -q "$wheel$extra" pydantic==2.13.4 PyYAML==6.0.3
-          "$base/worker/$bin/python" -m pip install -q "$wheel" -r requirements-worker.txt
+          "$base/worker/$bin/python" -m pip install -q "$wheel" -r requirements-training.txt
           worker="$base/worker/$bin/python"
           [ "$RUNNER_OS" = Windows ] && worker="$(cygpath -w "$worker").exe"
           echo "SLAI_WORKER_PYTHON=$worker" >> "$GITHUB_ENV"

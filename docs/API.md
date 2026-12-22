@@ -21,12 +21,41 @@ def measure(base: Path) -> float:
 
 A worker moves from stopped through starting to ready or degraded. Failed startup reaps the process, closes the socket and unwinds the project. Repeated start while live returns the handshake report. Use Control(op="health") for a live check. A transport fault invalidates the session. One explicit start after failure creates a fresh session. The caller must issue a new read if still needed. No operation is automatically replayed. Cancellation shuts down the connection, interrupting a pending receive. Stop requests upstream cleanup, waits up to two seconds each for acknowledgement and exit, then kills and reaps a stuck process group. Repeated stop is safe.
 
+## Training, experiments and play
+
+`Lab` is the object behind the workspaces and the command line. It starts its own worker with the first job. `make_worker` receives whether training is allowed.
+
+```python
+from pathlib import Path
+from slai_engine.api.endpoints.jobs import Lab
+from slai_engine.bootstrap import make_worker
+from slai_engine.domain.contracts.environment import ReachParameters
+from slai_engine.domain.contracts.training import TrainingSpec
+from slai_engine.projects.project_manager import Project
+from slai_engine.settings import load_settings
+
+def train(base: Path):
+    project = Project(base / "demo")
+    lab = Lab(project, lambda allowed: make_worker(
+        project, load_settings(project=project.root), base / "SLAI", base / "worker/bin/python",
+        base / "state", base / "governance.key", lab=True, training=allowed), training=True)
+    try:
+        job = lab.train(TrainingSpec.preset(ReachParameters()), "Arm")
+        job.join()
+        return job.progress, lab.registry.policy(job.model).best
+    finally:
+        lab.close()
+        project.close()
+```
+
+`job` has `pause`, `resume`, `save`, `rollback(version)` and `stop`, and `job.progress` is a snapshot that never changes in place. `lab.experiment(spec, name)` returns a runner with `status`. `lab.policy(model, version)` opens a saved version that answers without learning. One job runs at a time. Refusals raise `EngineError`: `permission` with reason `training_disabled`, `conflict` for a busy lab or stale request, `capability` for a missing package, `asset` for damaged or foreign data. The [training guide](TRAINING.md) describes the contracts.
+
 ## Wire rules
 
 * One connected Unix stream pair. Each frame has a four-byte unsigned big-endian size followed by 1–65,536 bytes of UTF-8 JSON. Duplicate keys, nonfinite values, extra properties and excessive depth or node count are rejected. Only one call may be outstanding. Contention returns conflict.
-* Every exchange carries protocol 1, session, increasing sequence starting at 1, request UUID, project UUID, positive manifest revision, run UUID, diagnostic workspace and monotonic deadline. The default budget is 30 seconds. The maximum is 3,600 seconds. An idle worker closes after an hour. No world or tick exists in this workspace.
+* Every exchange carries protocol 1, session, increasing sequence starting at 1, request UUID, project UUID, positive manifest revision, run UUID, workspace (diagnostic or lab) and monotonic deadline. The default budget is 30 seconds. The maximum is 3,600 seconds. An idle worker closes after an hour. No world or tick exists in this workspace.
 * First request is hello. The worker compares the installed package version, schema hash, lock, repository and SGEO features, emits a verified event, then reports capabilities after agent acquisition and an authorized zero-distance probe. The client matches the process ID and interpreter. Every reply must repeat the exact header and operation or name the failed operation. A duplicate or stale frame invalidates the connection.
-* spatial.distance accepts two finite triples in the same Cartesian unit, each coordinate within ±1 billion. No file names, commands, plugin names or user-supplied authorization contexts. The result gives the provider, metric and scalar in the input unit. health refreshes the gate check. stop closes the factory. document.write and learning.train are explicit denial paths. simulation.rollout accepts a numeric world, run and revision plus 1–64 action IDs for the fixed drop scenario. The prefix length determines the predicted tick. See [runtime contracts](NATIVE_RUNTIME.md). The three SGEO operations below use the same session and frame limits.
+* spatial.distance accepts two finite triples in the same Cartesian unit, each coordinate within ±1 billion. No file names, commands, plugin names or user-supplied authorization contexts. The result gives the provider, metric and scalar in the input unit. health refreshes the gate check. stop closes the factory. document.write and learning.train are explicit denial paths. The operations of lab sessions are listed by `sengine services`. simulation.rollout accepts a numeric world, run and revision plus 1–64 action IDs for the fixed drop scenario. The prefix length determines the predicted tick. See [runtime contracts](NATIVE_RUNTIME.md). The three SGEO operations below use the same session and frame limits.
 * Failure codes map to [EngineError](../utils/engine_errors.py). A permission denial is exit 6, incompatible or missing providers exit 3, transport or timeout exit 5, cancellation exit 130. Diagnostics go to stderr. Structured results go to stdout. Degraded health returns a report with ok false.
 
 ## Project artifacts
