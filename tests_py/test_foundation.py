@@ -83,7 +83,7 @@ class Foundation(unittest.TestCase):
                      "training: {workers: 5}", "training: {enabled: 1}", "engine: {cache_root: recovery/x}",
                      "simulation: {step_seconds: 0}", "simulation: {step_seconds: 0.06}", "physics: {backend: disabled}",
                      "training: {lanes: 0}", "training: {lanes: 49}", "simulation: {step_seconds: '0.1'}",
-                     "security: {timeout_seconds: .inf}", "simulation: {step_seconds: .nan}",
+                     "security: {timeout_seconds: .inf}", "security: {start_seconds: 0}", "simulation: {step_seconds: .nan}",
                      "training: {enabled: yes}", "rendering: {backend: fake}", "extra: {}"):
             with self.subTest(text=text), self.assertRaises(EngineError) as caught:
                 self.write(text)

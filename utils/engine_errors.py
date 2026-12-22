@@ -126,7 +126,8 @@ _SOURCES = frozenset({"defaults", "lock", "user", "project", "environment", "cli
                       "template", "manifest", "model", "report"})
 _FIELDS = frozenset({"engine", "security", "simulation", "physics", "training", "rendering",
                      "asset_root", "cache_root", "recovery_root", "log_level", "units", "backend",
-                     "enabled", "workers", "lanes", "max_workers", "timeout_seconds", "step_seconds", "schema_version"})
+                     "enabled", "workers", "lanes", "max_workers", "timeout_seconds",
+                     "start_seconds", "step_seconds", "schema_version"})
 _source = ContextVar("engine_error_source", default=None)
 
 

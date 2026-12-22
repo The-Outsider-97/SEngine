@@ -364,6 +364,20 @@ assert not loaded, loaded
             self.assertEqual(error.exception.code, "cancel" if cancel else "timeout")
             self.assertIsNotNone(proc.poll())
 
+    def test_start_has_its_own_limit(self):
+        w = self.w
+        w.timeout = 0.15  # shorter than any start, and not the limit of one
+        w.start()
+        self.assertEqual(w.state, State.READY)
+        w.timeout = 30
+        w.stop()
+        w.start_timeout = 0.05
+        with self.assertRaises(EngineError) as error:
+            w.start()
+        self.assertEqual(error.exception.code, "timeout")
+        self.assertEqual(w.state, State.FAILED)
+        self.assertIsNone(w.process)
+
     def test_installed_cli(self):
         args = [
             "--project",

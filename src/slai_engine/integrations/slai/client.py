@@ -78,6 +78,7 @@ class Worker:
         self.project = project
         self.hello = identity(settings.lock)
         self.timeout = settings.security.timeout_seconds
+        self.start_timeout = settings.security.start_seconds
         self.limit = settings.security.max_workers
         self.root = root
         self.python = python
@@ -227,7 +228,7 @@ class Worker:
             self.channel, self.process = self.child.channel, self.child.process
             if self.cancelled.is_set():
                 raise EngineError("cancel")
-            self.report = self._exchange(self.hello, self.timeout)
+            self.report = self._exchange(self.hello, self.start_timeout)
             self.state = (
                 State.READY
                 if self.report.capabilities["governance"].status == "ready"

@@ -6,10 +6,10 @@ Qualified on 22 December 2026 on branch `implementation/phase-07-agents`, built 
 
 | System | Python tests | Native tests |
 | --- | --- | --- |
-| Windows 11 Pro 10.0.26300 x64, i9-12900K, 32 GB, NVIDIA RTX 3070 Ti, CPython 3.12.10 | 196 tests: 190 passed, 5 skipped, 1 not run yet | 2 of 2 |
+| Windows 11 Pro 10.0.26300 x64, i9-12900K, 32 GB, NVIDIA RTX 3070 Ti, CPython 3.12.10 | 196 tests: 191 passed, 5 skipped | 2 of 2 |
 | Linux container, 4 cores, CPython 3.12.3, Mesa software OpenGL on a virtual display | 196 tests: 195 passed, 1 applies to Windows only | 2 of 2 |
 
-**Windows.** The modules ran one after another next to an unrelated job that used about five cores and 28 GB of memory. The skips are three tests for POSIX directories and two that need the Windows right to create symbolic links. The test of the frame time (`Preview.test_scene_and_thumbnails`) and the benchmark wait for that job to end. The native tests ran on `70cf4d7`. The C++ code has not changed since then.
+**Windows.** The modules ran one after another next to an unrelated job that used about five cores and 28 GB of memory. The skips are three tests for POSIX directories and two that need the Windows right to create symbolic links. The frame time test and the benchmark ran last, next to the same job. The first benchmark run failed: the lab worker did not answer within its start limit of 30 s while about 2.5 GB of memory was free. The unchanged second run passed with a start of 10.7 s. A slow start is the likely cause, but it is not proved. The native tests ran on `70cf4d7`. The C++ code has not changed since then.
 
 The first Windows run failed in the training tests and led to four corrections:
 
@@ -99,18 +99,20 @@ This is the Linux run. On Windows the policy reached 90 % at every payload and t
 
 ## Measurements
 
-Linux system above, [benchmark_training.py](../../tests_py/benchmark_training.py), single observations.
+Both systems as above, [benchmark_training.py](../../tests_py/benchmark_training.py), single observations. The Windows run shared the processor with the other job, at up to 94 % load, so a quiet system should do better.
 
-| Measure | Value |
-| --- | --- |
-| Native decisions per second, one thread | arm 2,914, drop 14,710 |
-| Training decisions per second with 1, 16, 48 parallel episodes | 178, 845, 915 |
-| Median and 95 % time per batch at 16 episodes | 10.6 and 14.7 ms, 60 % of it in the worker |
-| Evaluation decisions per second | 887 |
-| Simulation Agent decisions per second | 681 |
-| Save one checkpoint | 16 to 23 ms |
-| Start of the lab process, capability proofs included | 13.5 s |
-| Memory of worker and host | 750 MB and 70 MB |
+| Measure | Linux | Windows |
+| --- | --- | --- |
+| Native decisions per second, one thread, arm and drop | 2,914 and 14,710 | 4,226 and 17,972 |
+| Training decisions per second with 1, 16, 48 parallel episodes | 178, 845, 915 | 110, 832, 1,250 |
+| Median and 95 % time per batch at 16 episodes | 10.6 and 14.7 ms | 12.6 and 16.0 ms |
+| Share of the worker in that time | 60 % | 69 % |
+| Evaluation decisions per second | 887 | 913 |
+| Simulation Agent decisions per second | 681 | 628 |
+| Save one checkpoint | 16 to 23 ms | 62 to 71 ms |
+| Start of the lab process, capability proofs included | 13.5 s | 10.7 s |
+| Memory of worker and host | 750 MB and 70 MB | 355 MB and 69 MB |
+| Median time to draw one frame of the test cell | not comparable, software drawing | 2.1 ms, slowest 3.7 ms |
 
 Before this phase none of these operations existed. The workspaces were disabled and the host refused training.
 
@@ -126,10 +128,11 @@ From the real program with the arm run above: [Training](training-07/training.pn
 | 3. Simulation and experiments | Complete for the two registered tasks. |
 | 4. Training | Complete with one learning route, SLAI's external learning service on the CPU. `src/tuning` is not used. |
 | 5. Governance and transport | Complete for the listed operations, on Linux and Windows. No agents exchange messages, so `src/communication` is not used. |
-| 6. Proof | Open: the benchmark and the frame time test on Windows, and GitHub Actions. Two symbolic link tests are skipped on Windows without the right to create such links. They pass on Linux. |
+| 6. Proof | Open: GitHub Actions. Two symbolic link tests are skipped on Windows without the right to create such links. They pass on Linux. |
 
 ## Limits
 
+- The lab worker has 30 s to start. On a system that is short of memory this can be too little. The job then fails with a timeout and can be started again. Phase 12 gives the start its own limit of 120 s.
 - Comparison controllers and success criteria belong to SEngine's tasks. Statistics over episodes come from the Simulation Agent.
 - Two registered tasks. Documents made in the Scene workspace cannot be trained on.
 - The arm moves in one plane, with box colliders and ideal joints. Masses and torques are estimates. No result applies to real equipment.

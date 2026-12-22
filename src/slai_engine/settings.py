@@ -54,6 +54,7 @@ class Training(Contract):
 class Security(Contract):
     max_workers: int = Field(ge=1, le=64)  # SLAI worker processes of one SEngine process
     timeout_seconds: float = Field(gt=0, le=3600)
+    start_seconds: float = Field(gt=0, le=3600)  # a cold start loads PyTorch, slow when memory is short
 
 
 class Lock(Contract):
