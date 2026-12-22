@@ -291,9 +291,9 @@ class Reach(Task):
     # ---- Motion ----
 
     def mask(self):
-        out = [True]
+        out, angles = [True], self.angles()
         for i, limit in enumerate(self.LIMITS):
-            lead = self.command[i] - self.angles()[i]
+            lead = self.command[i] - angles[i]
             out += [self.command[i] + self.TURN <= limit and lead + self.TURN <= self.LAG,
                     self.command[i] - self.TURN >= -limit and lead - self.TURN >= -self.LAG]
         return tuple(out)
@@ -313,7 +313,8 @@ class Reach(Task):
         return self.snap.poses[self.rows[name]]
 
     def angles(self):
-        return [self.pose(j).angle for j in self.JOINTS]
+        values = self.snap.joints()
+        return [float(values[self.rows[j], 0]) for j in self.JOINTS]
 
     def grip(self):
         """Grip point measured from the simulated hand, in world metres."""
