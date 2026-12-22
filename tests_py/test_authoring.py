@@ -153,6 +153,7 @@ class Editing(AuthoringCase):
         self.assertTrue(any("needs an event that wins" in e for e in self.errors()))
         w.notes.clear()
         self.pick(p.add_event, "Object enters")
+        self.assertEqual(w.shell.notice.text(), "Environment: change saved.", "the mistake is no longer on show")
         self.pick(p.event_object, "Palm")
         for box, value in zip(p.event_center.boxes, (1.15, 0.0, 0.9)):
             self.number(box, value)

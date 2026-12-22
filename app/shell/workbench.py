@@ -43,6 +43,7 @@ class Workbench(QObject):
         self.kinds = {}  # name: the frozen environment's task class. It stays usable while it is held.
         self.scenes = {}  # name: solids and joints of the scene, also when the definition does not fit them
         self.problems = {}  # name: why it cannot be used
+        self.refused = False  # the last change was not accepted
         self.checks = {}  # key: results of the comparison controllers
         self.assets = {}  # sha256: compiled document
         self.waiting = set()  # names that are being frozen
@@ -138,16 +139,15 @@ class Workbench(QObject):
             new = Definition.model_validate({**old.__dict__, **values})
         except ValueError as exc:
             text = getattr(exc, "errors", lambda: [{}])()[0].get("msg", "").removeprefix("Value error, ")
-            self.session.noticed.emit("error", f"Environment: {text or 'invalid value'}.")
-            self.changed.emit()
-            return False
+            return self._refuse(f"{text or 'invalid value'}.")
         if new == old:
             return True
         error = self._save(new)
         if error:
-            self.session.noticed.emit("error", f"Environment: {error}")
-            self.changed.emit()
-            return False
+            return self._refuse(error)
+        if self.refused:  # replaces the message about the mistake
+            self.session.noticed.emit("info", "Environment: change saved.")
+            self.refused = False
         if {k for k in values if getattr(new, k) != getattr(old, k)} != {"name"} or name in self.problems:
             self.soon(name)
         self.changed.emit()
@@ -184,6 +184,12 @@ class Workbench(QObject):
         if name in self.waiting or name in self.stale:
             return "The environment is being prepared."
         return self.problems.get(name) or (None if name in self.kinds else "The environment is not prepared yet.")
+
+    def _refuse(self, text):
+        self.refused = True
+        self.session.noticed.emit("error", f"Environment: {text}")
+        self.changed.emit()
+        return False
 
     def freeze(self, name):
         """Compile the scene as it is now and check the definition against it."""

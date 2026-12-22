@@ -30,7 +30,7 @@ Seed, parameters and actions define an episode completely. Repeating them gives 
 3. Each update simulates a batch of episodes in parallel native worlds. The Learning Agent proposes one action per world. SEngine checks it against the present state and executes it, then reports the measured reward.
 4. After each interval the policy acts greedily on the fixed seeds. It cannot learn while it is evaluated. The version is saved with these results.
 5. At the end, the version with the best result on the fixed seeds is measured once on held-out seeds, next to both comparison controllers.
-6. Every evaluated episode is simulated a second time in the host. A version records how many were identical.
+6. The host simulates every episode of that last evaluation a second time and records how many were identical.
 
 Training, fixed, held-out and experiment seeds come from separate ranges.
 
