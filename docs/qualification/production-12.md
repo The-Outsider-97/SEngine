@@ -4,16 +4,19 @@ Work on branch `implementation/phase-08-12`, 22 December 2026. Baseline: `main` 
 
 ## Results
 
-Clean clone of commit `0c9fcd9`, one wheel (SHA-256 `193ef4983e8370be…`), fresh environments. After it only two chart titles and documents changed, and the window tests of those charts ran again.
+The first complete run was on a clean clone of commit `0c9fcd9`. The start limit of the worker (120 s) and the fix for reopening a project came after it, both from findings on Windows. After the first, all modules ran again on `dd7177e`. After the second, on `4dc8ce4`, the modules with a window and test_isolation ran again. Later commits change tests and documents only.
 
 | System | Python tests | Native tests |
 | --- | --- | --- |
-| Linux container, 4 cores, CPython 3.12.3, Mesa software OpenGL on a virtual display, real SLAI worker with PyTorch | 278 tests: 275 passed, 3 skipped, 0 failed | 2 of 2 |
-| The same, CPython 3.10.22 and 3.11.18, no worker and no display | 278 tests each: 124 passed, 154 skipped because they need the worker or a display, 0 failed | built with the wheel |
+| Linux container, 4 cores, CPython 3.12.3, Mesa software OpenGL on a virtual display, real SLAI worker with PyTorch | 280 tests: 277 passed, 3 skipped, 0 failed | 2 of 2 |
+| Windows 11 Pro x64, i9-12900K, 32 GB, NVIDIA RTX 3070 Ti, CPython 3.12.10, real SLAI worker with PyTorch | 280 tests: 274 passed, 6 skipped, 0 failed | 2 of 2 |
+| The same container, CPython 3.10.22 and 3.11.18, no worker and no display, commit `0c9fcd9` | 278 tests each: 124 passed, 154 skipped because they need the worker or a display, 0 failed | built with the wheel |
 
 Two of the three skipped tests ran separately and passed: the SPADRA assets (SPADRA `39fb5b1`) and a worker without PyTorch. The third checks a process rule that exists only on Windows. The modules without a window ran three at a time, those with a window one after the other. The baseline had 196 tests, all of which passed here too before the work began, apart from the same skips. SLAI's own suites were run for [phase 07](training-07.md#results) at the same pin and not again.
 
-**Not verified yet:** GitHub Actions cannot start jobs because the account is locked by a billing issue. macOS is not supported. The installation and the tests on Windows wait for the computer to be free. Until then the Windows results of [phase 07](training-07.md) are the last ones.
+**Windows.** The program is installed from a wheel of `4dc8ce4` (SHA-256 `f6440ff18056d3dd…`) and starts and closes cleanly. The run found two faults. A project opened again while its last edit was being saved refused to work: a fault of the program, fixed in `4dc8ce4` with a test that fails on the old code. One queue test sometimes cancelled its first operation before that had started: a fault of the test, fixed in `bb1925e`. Every module then ran on the final program. Three of the skipped tests are for POSIX directories, two need the Windows right to create symbolic links, and one needs a worker without PyTorch, which passed separately. The two about symbolic links pass on Linux and are not proved on Windows. The native tests ran on `dd7177e`, and the C++ code did not change after it.
+
+**Not verified:** GitHub Actions cannot start jobs because the account is locked by a billing issue. macOS is not supported.
 
 Commands, with `SLAI_ROOT` and `SLAI_WORKER_PYTHON` set as in the [setup](../SLAI_INTEGRATION.md#linux-installation) and a display for the window tests:
 
@@ -73,6 +76,8 @@ Linux container, 4 cores, both versions one after the other on the idle machine,
 
 The historic values of phase 07 (13.5 s, 3 s, and 178 / 845 / 915) came from the same kind of container on another day. The table compares two versions on one day.
 
+The same benchmark on the Windows system above, one observation with the processor idle: 223 / 1,249 / 1,683 training decisions per second with 1 / 16 / 48 worlds, 1,357 in evaluation, 834 through the Simulation Agent, 4,437 / 25,714 native decisions for arm / drop, 10.1 s to start the lab, 53 to 65 ms per checkpoint, 350 / 72 MB. The Windows values of phase 07 were measured beside another heavy job and are no fair comparison.
+
 The start for training is not faster: most of it is the import of PyTorch and of SLAI's agents. The remaining time of an edit is SLAI's validation, serialization and reopening of the whole document. Neither can be skipped without giving up a check.
 
 Long use: 2,227 episodes in one process stay at 61 MB from the 500th on. 30 edits leave the worker at 587 to 589 MB and the host at 70 to 72 MB.
@@ -83,7 +88,7 @@ The specification names the findings F01 to F45 by section. It gives no separate
 
 | Findings | What was wrong or missing | What it is now | Proof |
 | --- | --- | --- | --- |
-| F01, F02 | Late results could reach another project, and a cancel could skip cleanup | Work carries project, document, revision and session. Closing always ends the old process. The queue has a limit | [test_isolation.py](../../tests_py/test_isolation.py) |
+| F01, F02 | Late results could reach another project, and a cancel could skip cleanup | Work carries project, document, revision and session. Closing always ends the old process. The queue has a limit. Windows showed one more case: a project opened again while its last edit was being saved refused to work. It now reads the project behind that edit | [test_isolation.py](../../tests_py/test_isolation.py) |
 | F03 | Two callers could both start a job | One atomic admission. A busy lab says so | test_audit `Admission`, `Services` |
 | F04, F19, F21, F22, F37 | All capabilities started at once and one failure closed the others | Each one starts and proves itself with its first use. Failures stay local, Governance fails closed | test_audit `Lazy`, test_training `Authority` |
 | F05, F24, F38, F41 | Settings named backends that are not installed, `workers` had no effect, limits differed from the runtime | Settings name what runs. `lanes` limits worlds, `max_workers` limits processes. The old key is refused with an explanation | [test_foundation.py](../../tests_py/test_foundation.py), test_audit `test_f38…` |
