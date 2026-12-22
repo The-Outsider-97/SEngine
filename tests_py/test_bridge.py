@@ -377,6 +377,12 @@ assert not loaded, loaded
         self.assertEqual(error.exception.code, "timeout")
         self.assertEqual(w.state, State.FAILED)
         self.assertIsNone(w.process)
+        w.start_timeout = 30
+        w.root = w.root / "nowhere"
+        for _ in range(3):  # one more attempt, and then still the cause of its failure
+            with self.assertRaises(EngineError) as error:
+                w.start()
+            self.assertEqual(error.exception.code, "dependency")
 
     def test_installed_cli(self):
         args = [

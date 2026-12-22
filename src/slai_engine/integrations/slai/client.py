@@ -89,6 +89,7 @@ class Worker:
         self.busy = threading.Lock()
         self.cancelled = threading.Event()
         self.restarts = 0
+        self.fault = "capability"  # why the last start failed
 
     @property
     def mode(self):
@@ -180,7 +181,7 @@ class Worker:
                 self.state = State.FAILED
             if self.state == State.FAILED:
                 if self.restarts >= 1:
-                    raise EngineError("capability")
+                    raise EngineError(self.fault)  # the cause, not that the attempts are used up
                 self.restarts += 1
             self.state = State.STARTING
             self.cancelled.clear()
@@ -235,7 +236,9 @@ class Worker:
                 else State.DEGRADED
             )
             return self.report
-        except BaseException:
+        except BaseException as exc:
+            if isinstance(exc, EngineError):
+                self.fault = exc.code
             self._dispose()
             self.state = State.FAILED
             raise

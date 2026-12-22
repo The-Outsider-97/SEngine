@@ -112,3 +112,4 @@ The specification names the findings F01 to F45 by section. It gives no separate
 - Colliders are boxes, spheres and convex hulls. Masses without a given value are estimates from volume and density. Nothing here applies to real equipment.
 - Exact repetition holds on one build. Windows and Linux learn different policies from the same seed.
 - Held-out seeds are fixed. Someone who trains many policies and keeps the best held-out result has selected on them. The program never does.
+- On Windows a very long path to the worker data stops the worker while it loads a document. Keep that folder near the start of a drive or in the user folder.
