@@ -6,12 +6,18 @@ Qualified on 22 December 2026 from SEngine base `1eb9db6a22c602e13f252c10914e04f
 
 | System | Python tests | Native tests |
 | --- | --- | --- |
-| Windows 11 x64, CPython 3.12.10, NVIDIA RTX 3070 Ti | 129 run, 0 failures, 6 skipped | 2 of 2 |
-| Ubuntu 24.04 in WSL 2, CPython 3.12, Mesa software OpenGL on a virtual display | 129 run, 0 failures, 2 skipped | 2 of 2 |
+| Windows 11 x64, CPython 3.12.10, NVIDIA RTX 3070 Ti | 130 run, 0 failures, 6 skipped | 2 of 2 |
+| Ubuntu 24.04 in WSL 2, CPython 3.12, Mesa software OpenGL on a virtual display | 130 run, 0 failures, 2 skipped | 2 of 2 |
 
 Before this phase the suite on Windows ran 88 tests with 6 failures, 11 errors and 23 skips.
 
 Skipped on Windows: three POSIX directory tests, two symbolic link tests that need a Windows privilege, and the benchmark that needs the SPADRA assets. Skipped on Linux: the SPADRA benchmark and one Windows-only process check.
+
+The Windows count comes from one serial run of the command below, which took 304 s. The Linux tests ran in parallel processes.
+
+One earlier Windows run had five failing tests, all around starting or stopping the SLAI worker. Four stops passed the 2 s limit for the worker to exit. One start was refused by the worker's version check, probably because a Git command passed its 5 s limit. That was not confirmed. The limits are now 10 s and 20 s, a slow exit is logged, and a slow Git command is reported as a timeout. A later run logged a clean exit that took 3.9 s and passed.
+
+SLAI's own tests for the SGEO and spatial code, at the pinned commit and unchanged by this phase: 745 passed, 17 skipped because the optional `ezdxf` package was not installed.
 
 GitHub Actions did not start any job for this branch. GitHub reports that the account is locked because of a billing issue. The workflow in this branch is therefore untested, and Python 3.10 and 3.11 are unverified.
 
@@ -67,4 +73,8 @@ cmake --build --preset native
 ctest --test-dir build/native -C Debug --output-on-failure
 ```
 
-The Windows and Linux runs above used the same tests, split into parallel `python -m unittest` processes.
+For the SLAI tests, use a checkout of the pinned commit with `tests/spatial_formats` and `tests/agents`, and an environment with the worker requirements, pytest, trimesh, shapely, scipy and manifold3d:
+
+```sh
+python -m pytest tests/spatial_formats tests/agents/test_spatial_constraint_analysis.py
+```

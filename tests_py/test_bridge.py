@@ -226,7 +226,7 @@ class RealWorker(unittest.TestCase):
             self.assertEqual(exc.exception.code, "permission")
         self.assertEqual(w.call(Control(op="health")).pid, proc.pid)
         self.assertEqual(set(os.listdir(self.p.root)), {"sengine.yaml", "project.json"})
-        self.assertFalse({"src", "PyQt5", "PySide6"} & sys.modules.keys())
+        self.assertNotIn("src", sys.modules)
         w.stop()
         w.stop()
         self.assertEqual(proc.returncode, 0)
@@ -239,6 +239,33 @@ class RealWorker(unittest.TestCase):
                 (accepted,),
             ).fetchall()
         self.assertEqual(rows, [("ALLOW", self.policy)])
+
+    def test_worker_use_loads_no_toolkit(self):
+        # A fresh interpreter, because other tests in this process may load Qt.
+        code = """
+import sys
+from pathlib import Path
+from slai_engine.api.contracts.requests import Control
+from slai_engine.integrations.slai.client import Worker
+from slai_engine.projects.project_manager import Project
+from slai_engine.settings import load_settings
+base, root, python = map(Path, sys.argv[1:])
+project = Project.create(base / "fresh")
+worker = Worker(project, load_settings(project=project.root), root, python, base / "fresh-state", base / "key")
+try:
+    worker.start()
+    assert worker.call(Control(op="health")).pid == worker.process.pid
+finally:
+    worker.stop()
+loaded = {"src", "PyQt5", "PySide6"} & sys.modules.keys()
+assert not loaded, loaded
+"""
+        done = subprocess.run(
+            [sys.executable, "-c", code, str(self.base),
+             os.environ["SLAI_ROOT"], os.environ["SLAI_WORKER_PYTHON"]],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_simulation(self):
         from slai_engine.api.endpoints.world import DropSession
