@@ -106,6 +106,7 @@ REASONS = MappingProxyType({
     "environment_joint": Reason("validation", "The environment names a joint that the scene cannot move. Check its limits and colliders."),
     "environment_range": Reason("validation", "The goal range lies outside the limits of its joint."),
     "environment_still": Reason("validation", "The goal or zone object cannot move. Choose one below a joint or with a dynamic body."),
+    "environment_still_scene": Reason("validation", "Nothing in this scene can move. Add a joint in Rigging, or a dynamic body in the Inspector."),
     "environment_solid": Reason("validation", "A contact rule names an object without a collider."),
     "environment_thruster": Reason("validation", "A thruster needs a moving solid."),
     "environment_quota": Reason("capability", "The limit of compiled environments is reached."),

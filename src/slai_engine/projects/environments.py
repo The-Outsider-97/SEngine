@@ -5,11 +5,12 @@ frozen environments that results refer to. Those are never changed, only removed
 """
 
 import logging
-from uuid import UUID
+import math
+from uuid import UUID, uuid4
 
-from ..domain.contracts.authored import Compiled, Definition
+from ..domain.contracts.authored import Compiled, Definition, JointGoal, Motor, ReachGoal, Thruster
 from ..simulation.authored import register
-from ..simulation.scene import compile_scene
+from ..simulation.scene import build, compile_scene
 from ..utils.engine_errors import EngineError
 from .records import Records
 
@@ -20,6 +21,59 @@ PROBLEMS = {
     "the object does not move": "environment_still", "the object has no solid": "environment_solid",
     "a thruster needs a moving solid": "environment_thruster",
 }
+
+
+GRAVITY = 9.81
+
+
+def draft(asset, name):
+    """A complete first definition for a scene, to be changed by the user.
+
+    Every joint gets a motor that is strong enough to hold what hangs on it. The goal is a position
+    of the first joint. A scene without joints gets forces on its first free body instead.
+    """
+    scene = compile_scene(asset)
+    parts = scene.parts
+    values = dict(id=uuid4(), name=name, document=asset.info.document)
+    joints = [i for i, p in enumerate(parts) if p.joint][:12]
+    if joints:
+        world, handles, _ = build(parts)
+        world.start()
+        snap = world.snapshot()
+        inertia = {h.slot: row[3] for h, row in zip(snap.ids(), snap.joints().tolist())}
+        motors = []
+        for i in joints:
+            p, load = parts[i], inertia[handles[i].slot]
+            mass = sum(q.mass for k, q in enumerate(parts) if i in _above(parts, k))
+            # No mass distribution pulls harder on a joint than g * sqrt(mass * inertia).
+            weight = GRAVITY * (math.sqrt(mass * load) if p.kind == "hinge" else mass)
+            step = min(0.1, (p.upper - p.lower) / 30)
+            motors.append(Motor(joint=p.object, step=round(step, 4) or step, lead=min(20.0, 5 * step),
+                                effort=float(f"{min(1e5, max(1.0, 2 * weight + 10 * load)):.3g}")))
+        first = parts[joints[0]]
+        # Targets lie on the side with more room and away from the start, so holding still never wins.
+        room = max(first.upper - first.value, first.lower - first.value, key=abs)
+        low, high = sorted((first.value + 0.3 * room, first.value + 0.9 * room))
+        return Definition(**values, motors=tuple(motors), tolerance=min(10.0, max(0.001, 0.05 * abs(room))),
+                          goal=JointGoal(joint=first.object, lower=low, upper=high))
+    body = next((p for p in parts if p.kind == "free"), None)
+    if body is None:
+        raise EngineError("validation", reason="environment_still_scene")
+    mount = scene.mount(body.object)
+    size = 2 * max(body.half)
+    center = tuple(a + b for a, b in zip(body.position, mount.position))
+    push = body.mass * (GRAVITY * body.friction + 4 * size + 1)
+    if not any(p.kind == "static" for p in parts):
+        values["gravity"] = 0.0  # nothing would catch the body
+    return Definition(**values, thrusters=(Thruster(body=body.object, force=float(f"{min(1e4, push):.3g}")),),
+                      tolerance=min(10.0, max(0.001, size / 5)),
+                      goal=ReachGoal(object=body.object, center=center, half=(2 * size, 2 * size, 0.0), clear=size / 2))
+
+
+def _above(parts, i):
+    while i is not None:
+        yield i
+        i = parts[i].parent
 
 
 def assemble(asset, definition):

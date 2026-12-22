@@ -33,8 +33,8 @@ def lookup(info, identity, project):
             return None
 
 
-def build(doc, info, segments, identity, project):
-    data = compile_asset(doc, info, segments, identity)
+def build(doc, info, segments, identity, project, reuse=None):
+    data = compile_asset(doc, info, segments, identity, reuse)
     decode(data, info, identity)
     with directory(project) as root:
         entry = root / identity

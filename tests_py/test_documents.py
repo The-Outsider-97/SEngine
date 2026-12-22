@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import numpy as np
 from slai_engine.api.endpoints.documents import Documents
-from slai_engine.domain.contracts.asset import Rename, Transform
+from slai_engine.domain.contracts.asset import EditMaterial, Rename, Transform
 from slai_engine.utils.engine_errors import EngineError
 
 from slai_engine.assets.compiler import decode
@@ -170,6 +170,34 @@ class DocumentsTest(unittest.TestCase):
         self.assertEqual(reader.inspect(redo).objects, reopened.objects)
         with self.assertRaises(EngineError):
             reader.edit(redo, changes, approved=True)
+
+    def test_incremental(self):
+        """Reusing unchanged surfaces gives exactly the bytes of a compile from nothing."""
+        d = self.d
+        h = d.inspect_file("model.sgeo", adopt=True)
+        info = d.inspect(h)
+        panel = next(o for o in info.objects if o.name == "panel")
+        moved, scaled = list(panel.local), list(panel.local)
+        moved[3] += 100.0
+        scaled[0] *= 1.5
+        for change in (
+            Transform(op="transform", id=panel.id, value=tuple(moved)),  # only the frame differs
+            Transform(op="transform", id=panel.id, value=tuple(scaled)),  # baked into the vertices
+            EditMaterial(op="material", value=info.materials[0].model_copy(update={"roughness": 0.25})),
+        ):
+            h = d.edit(h, (change,), approved=True)
+            edited = d.latest[1]
+            other = Documents(Worker(self.p, *self.args[:3], self.root.parent / f"fresh-{uuid4().hex}", self.args[4]))
+            try:
+                full, result = other.compile(h)
+            finally:
+                other.close()
+            self.assertFalse(result.hit)
+            self.assertEqual(edited.index, full.index)
+            self.assertEqual(edited.info, full.info)
+            for oid, buffers in full.buffers.items():
+                for a, b in zip(edited.buffers[oid], buffers):
+                    self.assertEqual(np.asarray(a).tobytes(), np.asarray(b).tobytes())
 
     def test_hostile_and_versions(self):
         d = self.d

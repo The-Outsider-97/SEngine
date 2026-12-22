@@ -167,7 +167,7 @@ def run(argv=None):
         "command",
         nargs="?",
         help="validate, version, schema, services, create, health, smoke, worker, player or editor. "
-        "train, experiment, play, policies and reproduce have their own --help",
+        "train, experiment, play, policies, reproduce, export, import, prune and environment have their own --help",
     )
     for flag in ("slai-root", "worker-python", "state-dir", "key-file"):
         parser.add_argument("--" + flag, type=Path)

@@ -1,30 +1,41 @@
 """Command line for training, experiments and policies. It drives the same Lab as the editor."""
 
 import argparse
+import json
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import UUID
 
-from ..domain.contracts.environment import DropParameters, ReachParameters
+from ..domain.contracts.authored import Definition
+from ..domain.contracts.environment import DropParameters, ReachParameters, task_key
 from ..domain.contracts.experiment import Axis, ExperimentSpec, PolicyVersion
-from ..domain.contracts.training import HELD_OUT_SEEDS, Budget, TrainingSpec
+from ..domain.contracts.training import FIXED_SEEDS, HELD_OUT_SEEDS, Budget, TrainingSpec
 from ..experiments.evidence import Evidence
 from ..games.game_project import GameProject
 from ..games.play_session import Play
+from ..projects.environments import Environments, draft
+from ..projects.persistence import head
 from ..projects.project_manager import Project
 from ..settings import load_settings
-from ..training.dataset import repeat, judge
+from ..training.dataset import baseline, judge, repeat
 from ..training.model_registry import Registry, measured
 from ..utils.engine_errors import EngineError
-from ..utils.engine_helpers import canonical_bytes
+from ..utils.engine_helpers import canonical_bytes, read_bytes
 
-COMMANDS = ("train", "experiment", "play", "policies", "reproduce", "export", "import", "prune")
+COMMANDS = ("train", "experiment", "play", "policies", "reproduce", "export", "import", "prune", "environment")
 TASKS = {"arm-reach": ReachParameters, "drop-target": DropParameters}
 
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise EngineError("validation")
+
+
+def worker_flags(sub, required=True):
+    for flag in ("slai-root", "worker-python", "key-file"):
+        sub.add_argument("--" + flag, type=Path, required=required)
+    sub.add_argument("--state-dir", type=Path)
+    sub.add_argument("--user", type=Path)
 
 
 def parser():
@@ -42,10 +53,7 @@ def parser():
         sub.add_argument("--project", type=Path, required=True)
         if name in ("policies", "reproduce"):
             continue
-        for flag in ("slai-root", "worker-python", "key-file"):
-            sub.add_argument("--" + flag, type=Path, required=True)
-        sub.add_argument("--state-dir", type=Path)
-        sub.add_argument("--user", type=Path)
+        worker_flags(sub)
         if name in ("export", "import"):
             sub.add_argument("--file", type=Path, required=True)
         if name in ("import", "prune"):
@@ -59,6 +67,7 @@ def parser():
         if name in ("export", "import", "prune"):
             continue
         sub.add_argument("--task", choices=TASKS)
+        sub.add_argument("--environment", metavar="ID", type=UUID, help="environment of this project, in place of --task")
         sub.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="change one task parameter")
         sub.add_argument("--seed", type=int, default=1)
         sub.add_argument("--policy", metavar="MODEL[/VERSION]", help="saved policy, by default its best version")
@@ -78,6 +87,16 @@ def parser():
             sub.add_argument("--controllers", default="reference,random")
         if name == "play":
             sub.add_argument("--driver", choices=("policy", "reference"), default="policy")
+    about = "Turn a scene of the project into a task: list, draft, save, check or remove"
+    sub = commands.add_parser("environment", help=about, description=about, allow_abbrev=False)
+    sub.add_argument("action", choices=("list", "draft", "save", "check", "remove"))
+    sub.add_argument("--project", type=Path, required=True)
+    worker_flags(sub, required=False)  # `draft` and `check` compile the scene, the rest is offline
+    sub.add_argument("--document", type=UUID, help="scene to draft an environment for")
+    sub.add_argument("--name", default="Environment")
+    sub.add_argument("--file", type=Path, help="definition to write (draft) or to read (save), as JSON")
+    sub.add_argument("--id", type=UUID, help="environment to check or remove")
+    sub.add_argument("--episodes", type=int, default=20)
     return out
 
 
@@ -85,15 +104,25 @@ def say(**values):
     print(canonical_bytes(values).decode(), flush=True)
 
 
-def parameters(args, base=None):
-    """Task parameters from defaults or a saved policy, with the changes of `--set`."""
+def parameters(args, service, base=None):
+    """Task parameters from defaults, an environment or a saved policy, with the changes of `--set`."""
+    if args.environment is not None:
+        if args.task:
+            raise EngineError("validation")
+        fresh = compiled(args, service.project, service.environments, args.environment).parameters()
+        if base is None:
+            base = fresh
+        elif base.task != "authored":
+            raise EngineError("validation")
+        else:  # the policy goes on in this environment, if the two fit together
+            base = base.model_copy(update={"environment": fresh.environment})
     kind = TASKS[args.task] if args.task else type(base) if base else ReachParameters
     if base is not None and kind is not type(base):
         raise EngineError("validation")
     values = (base or kind()).model_dump()
     for item in args.set:
         name, found, text = item.partition("=")
-        if not found or name not in values or name == "task":
+        if not found or name not in values or name in ("task", "environment"):
             raise EngineError("validation")
         values[name] = int(text) if type(values[name]) is int else float(text)
     return kind.model_validate(values)
@@ -106,6 +135,30 @@ def chosen(registry, text):
     if version:
         return registry.load(policy.model, version)
     return policy.best or policy.latest
+
+
+def compiled(args, project, environments, identity):
+    """The environment as it is now, frozen with the present revision of its scene."""
+    definition = environments.load(identity)
+    return environments.freeze(scene(args, project, definition.document), definition)
+
+
+def scene(args, project, document):
+    from ..api.endpoints.documents import Documents
+    from ..bootstrap import make_worker
+
+    if not (args.slai_root and args.worker_python and args.key_file):
+        raise EngineError("validation")
+    handle = head(project.validate(), document)
+    if handle is None:
+        raise EngineError("reference")
+    settings = load_settings(user=args.user, project=args.project)
+    documents = Documents(make_worker(project, settings, args.slai_root, args.worker_python, args.state_dir,
+                                      args.key_file))
+    try:
+        return documents.compile(handle)[0]
+    finally:
+        documents.close()
 
 
 @contextmanager
@@ -136,7 +189,7 @@ def evaluation(found):
 def train(args):
     with lab(args, args.enable_training) as service:
         saved = chosen(service.registry, args.policy) if args.policy else None
-        spec = TrainingSpec.preset(parameters(args, saved.spec.parameters if saved else None))
+        spec = TrainingSpec.preset(parameters(args, service, saved.spec.parameters if saved else None))
         changes = {k: v for k, v in dict(
             updates=args.updates, lanes=args.lanes, minutes=args.minutes, evaluate_every=args.evaluate_every,
             evaluation_episodes=args.evaluation_episodes).items() if v is not None}
@@ -181,7 +234,7 @@ def experiment(args):
             axis = Axis(name=name, values=tuple(float(v) for v in values.split(",")))
         controllers = tuple(c for c in args.controllers.split(",") if c)
         spec = ExperimentSpec(
-            kind=args.kind, parameters=parameters(args, saved.spec.parameters if saved else None),
+            kind=args.kind, parameters=parameters(args, service, saved.spec.parameters if saved else None),
             controllers=(*(("policy",) if saved else ()), *controllers), axis=axis, seed=args.seed,
             episodes=args.episodes, policy=saved and PolicyVersion(
                 model=saved.model, version=saved.checkpoint.version,
@@ -213,7 +266,7 @@ def play(args):
             raise EngineError("validation")
         job = service.policy(saved.model, saved.checkpoint.version) if saved else None
         try:
-            game = Play(parameters(args, saved.spec.parameters if saved else None), HELD_OUT_SEEDS[args.seed],
+            game = Play(parameters(args, service, saved.spec.parameters if saved else None), HELD_OUT_SEEDS[args.seed],
                         args.driver, job)
             while not game.done:
                 game.turn()
@@ -250,6 +303,46 @@ def prune(args):
     return 0
 
 
+def environment(args):
+    project = Project(args.project)
+    try:
+        store = Environments(args.project)
+        if args.action == "list":
+            rows, damaged = store.list()
+            for d in rows:
+                say(id=str(d.id), name=d.name, document=str(d.document), goal=d.goal.kind, actions=d.actions)
+            for name in damaged:
+                say(id=name, damaged=True)
+        elif args.action == "draft":
+            if args.document is None or args.file is None or args.file.exists():
+                raise EngineError("validation")
+            made = draft(scene(args, project, args.document), args.name)
+            args.file.write_bytes(json.dumps(made.model_dump(mode="json"), indent=2).encode() + b"\n")
+            say(event="drafted", id=str(made.id), file=args.file.name)
+        elif args.action == "save":
+            if args.file is None:
+                raise EngineError("validation")
+            made = Definition.model_validate_json(read_bytes(args.file.absolute()))
+            store.save(made)
+            say(event="saved", id=str(made.id), name=made.name)
+        elif args.id is None:
+            raise EngineError("validation")
+        elif args.action == "remove":
+            store.remove(args.id)
+            say(event="removed", id=str(args.id))
+        else:
+            found = compiled(args, project, store, args.id)
+            if not 1 <= args.episodes <= 200:
+                raise EngineError("validation")
+            results = [baseline(found.parameters(), name, "fixed", FIXED_SEEDS[:args.episodes])
+                       for name in ("reference", "random")]
+            say(event="checked", id=str(args.id), environment=found.key, task=found.task, notes=list(found.scene.notes),
+                results=[evaluation(r) for r in results])
+    finally:
+        project.close()
+    return 0
+
+
 def policies(args):
     for p in Registry(args.project).policies():
         best = p.best
@@ -257,7 +350,7 @@ def policies(args):
             results = [evaluation(e) for split in ("fixed", "held-out") for name in ("policy", "random", "reference")
                        if (e := measured(v, name, split))]
             say(model=str(p.model), name=p.name, version=v.checkpoint.version, best=v is best,
-                task=v.spec.parameters.task, step=v.checkpoint.policy.step, episodes=v.checkpoint.policy.episodes,
+                task=task_key(v.spec.parameters), step=v.checkpoint.policy.step, episodes=v.checkpoint.policy.episodes,
                 parameter_hash=v.checkpoint.policy.parameter_hash, results=results)
         for name in p.damaged:
             say(model=str(p.model), version=name, damaged=True)
@@ -272,6 +365,10 @@ def reproduce(args):
     finally:
         project.close()
     failed = 0
+    held = Environments(args.project)  # recorded environments can be repeated while this is held
+    for name in held.damaged:
+        failed += 1
+        say(environment=name, damaged=True)
     evidence = Evidence(args.project)
     good, bad = evidence.all()
     for e in good:
@@ -295,6 +392,7 @@ def main(argv):
     try:
         args = parser().parse_args(argv)
         return {"train": train, "experiment": experiment, "play": play, "policies": policies,
-                "reproduce": reproduce, "export": export, "import": bring, "prune": prune}[args.command](args)
+                "reproduce": reproduce, "export": export, "import": bring, "prune": prune,
+                "environment": environment}[args.command](args)
     except ValueError as exc:  # also a rejected contract
         raise EngineError("validation") from exc

@@ -1,5 +1,8 @@
 """User-defined environments: from an authored scene to a trained and deployed policy."""
 
+import contextlib
+import io
+import json
 import math
 import os
 import tempfile
@@ -13,6 +16,7 @@ import test_documents
 from test_training import LEARNS, Bench
 from slai_engine import _native as native
 from slai_engine.assets import library
+from slai_engine.bootstrap import main
 from slai_engine.domain.contracts.asset import Add, Animate, Body, Collider, Component
 from slai_engine.domain.contracts.authored import (
     Compiled, Contacts, Definition, JointGoal, Motor, Range, ReachGoal, Start, SurviveGoal, Thruster, Zone,
@@ -21,7 +25,7 @@ from slai_engine.domain.contracts.rig import Joint, Rig
 from slai_engine.domain.contracts.experiment import Axis, ExperimentSpec, PolicyVersion
 from slai_engine.domain.contracts.training import FIXED_SEEDS, Budget, TrainingSpec
 from slai_engine.games.play_session import Play
-from slai_engine.projects.environments import Environments, assemble
+from slai_engine.projects.environments import Environments, assemble, draft
 from slai_engine.rigging.animation import Player
 from slai_engine.simulation.authored import register
 from slai_engine.simulation.recording import record
@@ -327,6 +331,63 @@ class Store(SceneCase):
         del kind
         gc.collect()
         self.refused("environment_missing", lambda: make(compiled.parameters()))
+
+
+class Drafts(SceneCase):
+    """Every scene that can move gets a first environment that works at once."""
+
+    def test_the_draft_can_be_solved(self):
+        crate = self.d.compile(self.d.copy(library.read("geometry/crate.sgeo"), "Crate", approved=True))[0]
+        for asset, goal in ((self.cell, "joint"), (self.cart, "joint"), (crate, "reach")):
+            with self.subTest(goal=goal, scene=asset.info.name):
+                compiled, kind = assemble(asset, draft(asset, "First"))
+                self.assertEqual(compiled.definition.goal.kind, goal)
+                good, luck = (baseline(compiled.parameters(), c, "fixed", FIXED_SEEDS[:10]).success
+                              for c in ("reference", "random"))
+                self.assertGreaterEqual(good, 0.9)
+                self.assertLess(luck, good - 0.3)
+
+    def test_a_scene_that_cannot_move(self):
+        ground = self.d.compile(self.d.copy(library.read("environments/ground.sgeo"), "Ground", approved=True))[0]
+        self.refused("environment_still_scene", lambda: draft(ground, "Nothing"))
+
+
+class CommandLine(test_documents.DocumentsTest):
+    """From a scene to checked episodes without the editor."""
+
+    test_buffers_cache_and_native = test_transaction = test_hostile_and_versions = None
+    test_cancel_stale = test_spadra = test_dependency_and_expansion = test_incremental = None
+
+    def test_environment(self):
+        handle, ids = cart_pole(self.d)
+        self.d.close()
+        file = self.root.parent / "balance.json"
+        flags = ["--slai-root", self.upstream, "--worker-python", self.python, "--state-dir", str(self.args[3]),
+                 "--key-file", str(self.args[4])]
+
+        def run(*words, code=0):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                found = main([words[0], *words[1:], "--project", str(self.root)])
+            self.assertEqual(found == 0, code == 0, err.getvalue())
+            return [json.loads(line) for line in out.getvalue().splitlines()]
+
+        run("environment", "draft", "--document", str(handle.reference.artifact_id), "--file", str(file), *flags)
+        made = Definition.model_validate_json(file.read_bytes())
+        self.assertEqual({m.joint for m in made.motors}, {ids["Carriage"], ids["Hinge"]})
+        file.write_text(balance(made.document, ids, id=made.id).model_dump_json())
+        run("environment", "save", "--file", str(file))
+        self.assertEqual([r["name"] for r in run("environment", "list")], ["Balance the pole"])
+        checked, = run("environment", "check", "--id", str(made.id), "--episodes", "5", *flags)
+        self.assertEqual([r["success"] for r in checked["results"]], [1.0, 0.0])
+        rows = run("play", "--environment", str(made.id), "--driver", "reference", "--seed", "2", *flags)
+        self.assertEqual(rows[-1]["outcome"], "survived")
+        rows = run("experiment", "--environment", str(made.id), "--episodes", "4", *flags)
+        self.assertTrue(rows[-1]["reproduced"])
+        run("train", "--environment", str(made.id), *flags, code=1)  # training was not allowed
+        run("environment", "remove", "--id", str(made.id))
+        self.assertEqual(run("environment", "list"), [])
+        self.assertTrue(all(r["reproduced"] for r in run("reproduce")))
 
 
 @unittest.skipUnless(LEARNS, "needs the SLAI worker environment with its training packages")
