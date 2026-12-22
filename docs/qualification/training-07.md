@@ -6,12 +6,23 @@ Qualified on 22 December 2026 on branch `implementation/phase-07-agents`, built 
 
 | System | Python tests | Native tests |
 | --- | --- | --- |
-| Linux container, 4 cores, CPython 3.12, Mesa software OpenGL on a virtual display | 194 tests: 193 passed, 1 applies to Windows only | 2 of 2 |
-| Windows 11 | Not run yet | Not run yet |
+| Windows 11 Pro 10.0.26300 x64, i9-12900K, 32 GB, NVIDIA RTX 3070 Ti, CPython 3.12.10 | 196 tests: 190 passed, 5 skipped, 1 not run yet | 2 of 2 |
+| Linux container, 4 cores, CPython 3.12.3, Mesa software OpenGL on a virtual display | 196 tests: 195 passed, 1 applies to Windows only | 2 of 2 |
 
-The Linux suites ran in up to three processes at once. Three tests need another system or environment and are skipped in the standard run. Two of them ran separately and passed: the SPADRA assets (SPADRA `39fb5b1`) and the worker without PyTorch. The third checks a process rule that exists only on Windows.
+**Windows.** The modules ran one after another next to an unrelated job that used about five cores and 28 GB of memory. The skips are three tests for POSIX directories and two that need the Windows right to create symbolic links. The test of the frame time (`Preview.test_scene_and_thumbnails`) and the benchmark wait for that job to end. The native tests ran on `70cf4d7`. The C++ code has not changed since then.
 
-One test failed in the first full run. It limits the median frame time of software drawing to 250 ms and measured 272 ms while SLAI's own suites used the same four cores. It passed when repeated alone on the unchanged build. Then a drawing error was found in the screenshots: a light in line with the camera left four black pixels on a floor. It is fixed. The new test failed before the fix and passes after it. After that fix the drawing tests ran again, not the whole suite.
+The first Windows run failed in the training tests and led to four corrections:
+
+- SLAI prints a check mark when its Learning Agent starts. The Windows code page has no such character, so training was unavailable. The worker now runs in UTF-8 mode.
+- SLAI's checkpoint paths passed the limit of 260 characters with the default state folder. The policy folder now uses the long path form.
+- A second close of a lab returned while the first was still ending the worker, so its files were still open. The second caller now waits.
+- One new test could not delete its own long paths. Its cleanup is corrected.
+
+After these corrections all training, worker and window tests were repeated on Windows and passed.
+
+**Linux.** The suites ran in up to three processes at once. Three tests need another system or environment and are skipped in the standard run. Two of them ran separately and passed: the SPADRA assets (SPADRA `39fb5b1`) and the worker without PyTorch. The third checks a process rule that exists only on Windows.
+
+One test failed in the first full run. It limits the median frame time of software drawing to 250 ms and measured 272 ms while SLAI's own suites used the same four cores. It passed when repeated alone on the unchanged build. Then a drawing error was found in the screenshots: a light in line with the camera left four black pixels on a floor. It is fixed. The new test failed before the fix and passes after it. After that fix the drawing tests ran again, not the whole suite. After the Windows corrections, all tests that start a worker ran again, except the editor module. In that run four parts failed on time limits and one had no display, directly after the container had restarted. All five passed when repeated.
 
 SLAI's own suites at the pinned commit, with torchvision, librosa and its other optional packages installed:
 
@@ -30,7 +41,7 @@ GitHub Actions cannot start jobs because the account is locked by a billing issu
 
 ## Training runs
 
-Both runs used the installed command line with the default specification and seed 1, on the Linux system. Success is the share of 48 episodes. Every saved version was measured on the same fixed seeds. The best one was then measured once on held-out seeds.
+Both runs used the installed command line with the default specification and seed 1. This table shows the Linux system. Success is the share of 48 episodes. Every saved version was measured on the same fixed seeds. The best one was then measured once on held-out seeds.
 
 | | arm-reach | drop-target |
 | --- | --- | --- |
@@ -48,6 +59,20 @@ Both runs used the installed command line with the default specification and see
 
 One training seed per task is not a statistical statement about the learning method. The arm's success moves between 81 % and 96 % from step 20 on, which is why the version is selected.
 
+The same commands on the Windows system:
+
+| | arm-reach | drop-target |
+| --- | --- | --- |
+| **Selected version, held-out seeds** | **98 %** | **100 %** |
+| Random controller, held-out seeds | 0 % | 15 % |
+| Reference controller, held-out seeds | 98 % | 100 % |
+| Decisions, refused decisions | 92,238, 0 | 47,424, 0 |
+| Time, next to the other job | 155 s | 66 s |
+| Parameter hash | `85b006fb1a7d98c5…` | `e842b606c26f241b…` |
+| Checkpoint | `s00000060-96557bcafddf` | `s00000050-ae085deb6ac6` |
+
+The hashes differ between the systems. A policy hash is reproducible on one installation, not across platforms.
+
 **Payload sweep** of the arm policy, trained without payload, 20 episodes per value:
 
 | Payload | Policy | Reference | Random |
@@ -57,7 +82,7 @@ One training seed per task is not a statistical statement about the learning met
 | 5 kg | 90 % | 90 % | 0 % |
 | 10 kg | 80 % | 60 % | 0 % |
 
-240 episodes took 26.7 s. The 95 % intervals of the rewards overlap at every payload, so no ranking of policy against reference follows from it. `sengine reproduce` repeated the recorded experiments and a played round with identical final states.
+This is the Linux run. On Windows the policy reached 90 % at every payload and the reference 85, 100, 90 and 60 %. 240 episodes took 26.7 s and 27.4 s. The 95 % intervals of the rewards overlap at every payload, so no ranking of policy against reference follows from it. On both systems `sengine reproduce` repeated the recorded experiments and a played round with identical final states.
 
 ## What the tests prove
 

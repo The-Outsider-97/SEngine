@@ -39,7 +39,7 @@ Training, fixed, held-out and experiment seeds come from separate ranges.
 | Stop | Drops unfinished episodes, saves, and runs the final evaluation. A second stop ends at once |
 | Budget | Limits updates, minutes, parallel episodes and evaluations. A policy keeps at most 256 versions |
 
-The same specification from zero gives the same policy hash. A job that continues from a saved version, or after a rollback, draws its exploration from a new seed, so it differs from a job that never stopped.
+On one installation, the same specification from zero gives the same policy hash. Windows and Linux give different hashes with similar results. A job that continues from a saved version, or after a rollback, draws its exploration from a new seed, so it differs from a job that never stopped.
 
 If the worker dies, the job fails and the saved versions stay. Start from one of them to go on. Results are written as whole files or not at all.
 
