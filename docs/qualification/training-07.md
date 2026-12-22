@@ -116,7 +116,7 @@ Before this phase none of these operations existed. The workspaces were disabled
 
 ## Screens
 
-From the real program with the arm run above: [Training](training-07/training.png), [Experiment](training-07/experiment.png), [Game](training-07/game.png).
+From the real program with the arm run above: [Training](training-07/training.png), [Experiment](training-07/experiment.png), [Game](training-07/game.png). The same screens on the Windows system: [Training](training-07/windows-training.png), [Experiment](training-07/windows-experiment.png), [Game](training-07/windows-game.png).
 
 ## Limits
 
