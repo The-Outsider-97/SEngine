@@ -108,6 +108,19 @@ class Lab:
                 self._provide(worker, self.environments.get(parameters.environment))
         return worker
 
+    def keep(self, compiled):
+        """Store a frozen environment before a job refers to it. Unused ones make room when the store is full."""
+        try:
+            return self.environments.keep(compiled)
+        except EngineError as exc:
+            if exc.reason != "environment_quota":
+                raise
+        used = {r.parameters for r in self.game.game.rounds}
+        used |= {v.spec.parameters for p in self.registry.policies() for v in p.versions}
+        used |= {g.parameters for e in self.evidence.all()[0] for g in e.groups}
+        self.environments.tidy({p.environment for p in used if p.task == "authored"})
+        return self.environments.keep(compiled)
+
     def _provide(self, worker, compiled):
         """Send a frozen environment once for each worker process."""
         session, sent = self._sent

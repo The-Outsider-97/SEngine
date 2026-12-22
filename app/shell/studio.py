@@ -13,7 +13,8 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from ... import bootstrap
 from ...api.endpoints.jobs import Lab
-from ...domain.contracts.environment import DropParameters, ReachParameters
+from ...domain.contracts.behavior import Bindings
+from ...domain.contracts.environment import AuthoredParameters, DropParameters, ReachParameters, task_key
 from ...domain.contracts.training import FIXED_SEEDS, HELD_OUT_SEEDS, TrainingSpec
 from ...experiments.evidence import Evidence
 from ...games.game_project import GameProject
@@ -21,9 +22,10 @@ from ...games.play_session import Play
 from ...integrations.slai.client import State
 from ...settings import load_settings
 from ...simulation.recording import Recording, goal_line, poses, record, solids
-from ...simulation.tasks import TASKS
+from ...simulation.tasks import environment_of, task_type
 from ...training.model_registry import Registry
 from ...utils.engine_errors import EngineError, classify
+from .workbench import KEPT, Workbench
 
 log = logging.getLogger("sengine.studio")
 TITLES = {"arm-reach": "Robot arm: reach the target", "drop-target": "Falling ball: land on the line"}
@@ -59,10 +61,11 @@ class Round(QObject):
         super().__init__(studio)
         self.studio, self.lab, self.parameters, self.seed = studio, studio.lab, parameters, seed
         self.driver, self.policy, self.speed = driver, policy, speed
-        self.environment = TASKS[parameters.task].environment
+        self.environment = environment_of(parameters)
         self.state = "starting"  # running, paused, thinking, finished, failed, closed
         self.message = ""
         self.view = self.solids = self.goal = self.advice = None
+        self.play_kind = task_type(parameters)  # an edited environment does not change a running round
         self.held = []
         self.play = self.job = None
         self.busy = self.asked = False
@@ -95,6 +98,8 @@ class Round(QObject):
         self.studio.pool.submit(execute)
 
     def _start(self):
+        if self.parameters.task == "authored":  # the finished round refers to it
+            self.lab.keep(self.play_kind.plan.compiled)
         if self.driver == "policy":
             self.job = self.lab.policy(*self.policy)
         self.play = Play(self.parameters, self.seed, self.driver, self.job)
@@ -263,6 +268,8 @@ class Studio(QObject):
         self._checked.connect(self._answer, Qt.ConnectionType.QueuedConnection)
         self._granted.connect(self._permission, Qt.ConnectionType.QueuedConnection)
         self._watched.connect(self._show_watched, Qt.ConnectionType.QueuedConnection)
+        self.bench = Workbench(self)
+        session.changed.connect(self.bench.scene_changed)
         self._clear()
 
     def _clear(self):
@@ -270,6 +277,7 @@ class Studio(QObject):
         self.task = "arm-reach"
         self.parameters = {"arm-reach": ReachParameters(), "drop-target": DropParameters()}
         self.learning = {k: TrainingSpec.preset(p) for k, p in self.parameters.items()}
+        self.bench.clear()
         self.policies, self.experiments, self.damaged = [], [], []
         self.best_round = self.rounds = None
         self.allowed = False
@@ -295,6 +303,8 @@ class Studio(QObject):
         except EngineError as exc:
             session.noticed.emit("error", f"Policies, experiments and rounds: {exc}")
         self.allowed = allowed
+        if self.lab is not None:
+            self.bench.load()
         self.reload()
         self.show_start()
         self.changed.emit()
@@ -345,33 +355,125 @@ class Studio(QObject):
             return f"SLAI worker is not configured. {missing}"
         if self.lab.busy():
             return "Another job is running."
-        return None
+        return self.unplayable()
+
+    def unplayable(self):
+        """The reason why the chosen task cannot be used at all, or None."""
+        if self.lab is None:
+            return "Open a project first."
+        return self.bench.state(self.task)
 
     # ---- Settings ----
 
     @property
     def current(self):
-        return self.parameters[self.task]
+        """The parameters of the chosen task, or None while its environment cannot be used."""
+        return self.parameters.get(self.task)
+
+    @property
+    def kind(self):
+        """The parameter contract of the chosen task."""
+        return type(self.current) if self.current is not None else AuthoredParameters
 
     @property
     def environment(self):
-        return TASKS[self.task].environment
+        return environment_of(self.current) if self.current is not None else None
+
+    @property
+    def taught(self):
+        """Learner and budget for the chosen task."""
+        return self.learning.get(self.task) or self.learning["arm-reach"]
+
+    def tasks(self):
+        """(title, name) of everything that can be chosen.
+
+        Names are those of the built-in tasks, the identity of a definition of this project, or the key
+        of an earlier version of an environment that saved policies were trained in.
+        """
+        out = [(title, name) for name, title in TITLES.items()]
+        if self.lab is None:
+            return out
+        rows = sorted(self.bench.rows.items(), key=lambda r: r[1].name.lower())
+        out += [(d.name, name) for name, d in rows]
+        now = {kind.plan.compiled.key for kind in self.bench.kinds.values()}
+        used = {p.latest.spec.parameters.environment for p in self.policies if p.latest.spec.parameters.task == "authored"}
+        return out + [(f"{c.definition.name} (version {c.key[:6]})", c.key) for c in self.lab.environments.all()
+                      if c.key in used - now or c.key == self.task]
+
+    def title(self, parameters):
+        """What a task is called in lists of results."""
+        if parameters.task != "authored":
+            return TITLES[parameters.task]
+        try:
+            return task_type(parameters).plan.compiled.definition.name
+        except EngineError:
+            return "Environment that is not in this project"
 
     def choose(self, task):
-        if task != self.task:
-            self.task = task
-            self.show_start()
+        if task == self.task:
+            return
+        self.task = task
+        if task in self.bench.rows:
+            self.bench.freeze(task)
+        elif task not in self.parameters:
+            self.adopt(task, self.lab.environments.get(task))
+        self.show_start()
+        self.changed.emit()
+
+    def leave(self, task):
+        """A definition was removed."""
+        for held in (self.parameters, self.learning):
+            held.pop(task, None)
+        if self.task == task:
+            self.choose("arm-reach")
+
+    def unready(self, task):
+        self.parameters.pop(task, None)
+        if task == self.task:
             self.changed.emit()
+
+    def adopt(self, task, compiled, before=None):
+        """Use a frozen environment under `task`. Tuned physics and keys carry over from its last version."""
+        old, spec = self.parameters.get(task), self.learning.get(task)
+        kept = {k: getattr(old, k) for k in KEPT} if old is not None else {}
+        now = self.parameters[task] = compiled.parameters(**kept)
+        self.learning[task] = spec.model_copy(update={"parameters": now}) if spec else TrainingSpec.preset(now)
+        earlier = [before] if before is not None else [
+            c for c in self.lab.environments.all() if c.definition.id == compiled.definition.id]
+        self._carry_keys(compiled, [c for c in earlier if c.key != compiled.key])
+        if task == self.task:
+            if old is None or old.environment != now.environment:
+                self.show_start()
+            self.changed.emit()
+
+    def _carry_keys(self, compiled, earlier):
+        game = self.lab.game
+        chosen = {b.task: b for b in game.game.bindings}
+        found = next((chosen[c.task] for c in earlier if c.task in chosen), None)
+        if found is None or compiled.task in chosen:
+            return
+        names = {a.name for a in environment_of(compiled.parameters()).actions}
+        keys = tuple(k for k in found.keys if k.action in names)
+        if keys:
+            self.guard("Keys", lambda: game.bind(Bindings(task=compiled.task, keys=keys)))
+
+    def _hold(self):
+        """Store the chosen environment, because a job is about to refer to it."""
+        kind = self.bench.kinds.get(self.task)
+        if kind is not None:
+            self.lab.keep(kind.plan.compiled)
 
     def tune(self, **values):
         """Change task parameters. They are shared by training, experiments and play."""
         base = self.current
+        if base is None:
+            return
         self.parameters[self.task] = type(base).model_validate({**base.model_dump(), **values})
         self.show_start()
         self.changed.emit()
 
     def teach(self, learner=None, budget=None):
-        spec = self.learning[self.task]
+        spec = self.taught
         self.learning[self.task] = TrainingSpec(
             parameters=spec.parameters, learner=type(spec.learner)(**{**spec.learner.model_dump(), **(learner or {})}),
             budget=type(spec.budget)(**{**spec.budget.model_dump(), **(budget or {})}))
@@ -424,15 +526,18 @@ class Studio(QObject):
 
     def train(self, name, start=None):
         """Start learning from zero, or continue a saved version `(model, version)`."""
-        spec = self.learning[self.task].model_copy(update={"parameters": self.current})
+        if self.current is None:
+            return None
+        spec = self.taught.model_copy(update={"parameters": self.current})
         model, version = start or (None, None)
-        job = self.guard("Training", lambda: self.lab.train(
-            spec, name, model=model, version=version, changed=self._poker("train")))
+        job = self.guard("Training", lambda: (self._hold(), self.lab.train(
+            spec, name, model=model, version=version, changed=self._poker("train")))[1])
         self.trained.emit()
         return job
 
     def experiment(self, spec, name):
-        job = self.guard("Experiment", lambda: self.lab.experiment(spec, name, changed=self._poker("test")))
+        job = self.guard("Experiment", lambda: (
+            self._hold(), self.lab.experiment(spec, name, changed=self._poker("test")))[1])
         self.tested.emit()
         return job
 
@@ -535,17 +640,26 @@ class Studio(QObject):
         return None
 
     def usable(self, task=None):
-        """Policies that were trained for a task."""
-        return [p for p in self.policies if p.latest.spec.parameters.task == (task or self.task)]
+        """Policies that were trained for the chosen task, or for one named by its key."""
+        if task is None:
+            if self.current is None:
+                return []
+            task = task_key(self.current)
+        return [p for p in self.policies if task_key(p.latest.spec.parameters) == task]
 
     # ---- Showing ----
 
     def show_episode(self, parameters, seed, actions, title):
         self._order += 1
-        self._read(self._order, lambda: record(parameters, seed, actions, title))
+        try:
+            held = task_type(parameters)  # an environment stays usable while someone holds it
+        except EngineError as exc:
+            self.session.noticed.emit("error", f"Replay: {exc}")
+            return
+        self._read(self._order, lambda held=held: record(parameters, seed, actions, title))
 
     def show_start(self):
-        if self.lab is not None:
+        if self.lab is not None and self.current is not None:
             self.show_episode(self.current, FIXED_SEEDS[0], (), "Start of an episode")
 
     def show_experiment(self, experiment):
@@ -615,7 +729,10 @@ class Studio(QObject):
     # ---- Play ----
 
     def bindings(self, task=None):
-        return self.lab.game.bindings(task or self.task) if self.lab else None
+        """Keys of the chosen task, or of one named by its key."""
+        if self.lab is None or task is None and self.current is None:
+            return None
+        return self.lab.game.bindings(task or task_key(self.current))
 
     def bind(self, bindings):
         ok = self.guard("Keys", lambda: (self.lab.game.bind(bindings), True))
@@ -623,10 +740,10 @@ class Studio(QObject):
         return ok is not None
 
     def start_round(self, seed, driver, policy=None, speed=None):
-        if self.lab is None:
+        if self.unplayable():
             return None
         self.end_round()
-        self.round = Round(self, self.current, seed, driver, policy, speed or SPEEDS[self.task])
+        self.round = Round(self, self.current, seed, driver, policy, speed or SPEEDS.get(self.task, 1.0))
         self.round.changed.connect(self._round_changed)
         self.played.emit()
         return self.round

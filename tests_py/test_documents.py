@@ -194,7 +194,8 @@ class DocumentsTest(unittest.TestCase):
                 other.close()
             self.assertFalse(result.hit)
             self.assertEqual(edited.index, full.index)
-            self.assertEqual(edited.info, full.info)
+            # An edit runs the basic checks, a first compile adds the strict advice.
+            self.assertEqual(edited.info.model_copy(update={"diagnostics": full.info.diagnostics}), full.info)
             for oid, buffers in full.buffers.items():
                 for a, b in zip(edited.buffers[oid], buffers):
                     self.assertEqual(np.asarray(a).tobytes(), np.asarray(b).tobytes())

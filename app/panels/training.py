@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 from ...domain.contracts.training import Budget, Learner
 from ...training.model_registry import compare, measured
 from .charts import COLOURS, Lines, Series
+from .environment import EnvironmentPanel
 from .fields import Choice, Number, Section, note
 from .task_form import TaskSection, elastic, fill, limits, table
 
@@ -48,6 +49,8 @@ class TrainingSetup(QWidget):
                               "permission ends when the project closes."))
         box.addWidget(gate)
         box.addWidget(TaskSection(studio))
+        self.environment = EnvironmentPanel(studio)
+        box.addWidget(self.environment)
         job = Section("Job")
         self.name = QLineEdit("Policy")
         self.name.setMaxLength(80)
@@ -72,7 +75,7 @@ class TrainingSetup(QWidget):
         box.addWidget(self.why)
         box.addStretch()
         outer.addWidget(scroll(inside))
-        for signal in (studio.changed, studio.trained, studio.tested, studio.listed):
+        for signal in (studio.changed, studio.trained, studio.tested, studio.listed, studio.bench.changed):
             signal.connect(self.refresh)
         self.refresh()
 
@@ -95,7 +98,7 @@ class TrainingSetup(QWidget):
         on = studio.lab is not None and not busy
         self.allow.setEnabled(on)
         self.job.body.setEnabled(on)
-        spec = studio.learning[studio.task]
+        spec = studio.taught
         for (part, name), widget in self.boxes.items():
             widget.show_value(getattr(getattr(spec, part), name))
         items = [("Nothing learned yet", None)]

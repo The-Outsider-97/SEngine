@@ -16,6 +16,9 @@ from PySide6.QtGui import QKeySequence
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QVBoxLayout, QWidget
 
+from ...domain.contracts.environment import task_key
+from ...simulation.scene import matrix
+from ...simulation.tasks import task_type
 from ..panels.fields import button
 from ..shell import theme
 from .camera_controller import Camera
@@ -31,6 +34,9 @@ COLOURS = {  # linear base colour, metallic, roughness
     "wrist": ((0.10, 0.11, 0.12), 0.5, 0.35), "ball": ((0.90, 0.22, 0.03), 0.1, 0.4),
     "target": ((0.02, 0.55, 0.45), 0.0, 0.5),
 }
+
+
+PLAIN = ((0.25, 0.28, 0.31), 0.0, 0.6)  # colliders of a user-defined environment
 
 
 def cuboid(size):
@@ -52,8 +58,58 @@ def ball(diameter, rings=16, sectors=32):
     return grid * diameter / 2, np.array(faces, "u4")
 
 
+def faces_of(points):
+    """Outward triangles around the convex hull of a few hundred points, added one at a time."""
+    points = np.asarray(points, float)
+    size = max(np.ptp(points, axis=0).max(), 1e-9)
+    first = int(points[:, 0].argmin())
+    second = int(np.linalg.norm(points - points[first], axis=1).argmax())
+    along = (points[second] - points[first]) / np.linalg.norm(points[second] - points[first])
+    off = points - points[first]
+    third = int(np.linalg.norm(off - np.outer(off @ along, along), axis=1).argmax())
+    flat = np.cross(points[second] - points[first], points[third] - points[first])
+    flat /= np.linalg.norm(flat)
+    fourth = int(np.abs(off @ flat).argmax())
+    middle = points[[first, second, third, fourth]].mean(0)
+
+    def outward(f):
+        a, b, c = points[list(f)]
+        n = np.cross(b - a, c - a)
+        return f if n @ (a - middle) > 0 else (f[0], f[2], f[1])
+
+    faces = [outward(f) for f in ((first, second, third), (first, second, fourth), (first, third, fourth),
+                                  (second, third, fourth))]
+    for i in range(len(points)):
+        a, b, c = (points[[f[k] for f in faces]] for k in range(3))
+        n = np.cross(b - a, c - a)
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
+        seen = np.einsum("ij,ij->i", n, points[i] - a) > 1e-7 * size
+        if not seen.any():
+            continue
+        edges = {(f[k], f[(k + 1) % 3]) for f, s in zip(faces, seen) if s for k in range(3)}
+        faces = [f for f, s in zip(faces, seen) if not s]
+        faces += [(p, q, i) for p, q in edges if (q, p) not in edges]
+    return np.array(faces, "u4")
+
+
+def shape_mesh(solid):
+    if solid.shape == "sphere":
+        return ball(solid.size[0])
+    if solid.shape == "convex":
+        return np.array(solid.hull, float), faces_of(solid.hull)
+    return cuboid(solid.size)
+
+
+def scene_model(asset, tolerance, goal):
+    """The authored geometry itself, with the target as one more object."""
+    marker = model((), goal, tolerance)
+    return SimpleNamespace(
+        index=SimpleNamespace(surfaces=[*asset.index.surfaces, *marker.index.surfaces]),
+        buffers={**asset.buffers, **marker.buffers}, textures=asset.textures)
+
+
 def model(solids, goal, tolerance):
-    """The solids as renderer input. A target line gets a flat strip as wide as the tolerance."""
+    """The solids as renderer input. A target line gets a flat strip as wide as the tolerance, a point a ball."""
     surfaces, buffers = [], {}
 
     def add(name, mesh, colour, alpha=1.0, glow=0.0):
@@ -68,11 +124,15 @@ def model(solids, goal, tolerance):
         buffers[oid] = (v, f, n, np.zeros((0, 2)))
 
     for solid in solids:
-        mesh = ball(solid.size[0]) if solid.shape == "sphere" else cuboid(solid.size)
+        if solid.shape == "none":  # the frame of a joint
+            surfaces.append(SimpleNamespace(id=uuid5(SPACE, solid.name), material_json="{}"))
+            continue
         marker = solid.name == "target"
-        add(solid.name, mesh, COLOURS[solid.name], 0.55 if marker else 1.0, 0.8 if marker else 0.0)
+        add(solid.name, shape_mesh(solid), COLOURS.get(solid.name, PLAIN), 0.55 if marker else 1.0, 0.8 if marker else 0.0)
     if goal is not None:
-        add("goal", cuboid((2 * tolerance, 1.2, 0.004)), COLOURS["target"], 0.8, 0.8)
+        point = np.ndim(goal) == 1
+        add("goal", ball(2 * tolerance) if point else cuboid((2 * tolerance, 1.2, 0.004)), COLOURS["target"],
+            0.55 if point else 0.8, 0.8)
     return SimpleNamespace(index=SimpleNamespace(surfaces=surfaces), buffers=buffers, textures={})
 
 
@@ -85,7 +145,7 @@ class StageView(QOpenGLWidget):
         self.camera = Camera()
         self.renderer = self.asset = self.loaded = self.error = None
         self.matrices = np.zeros((0, 4, 4))
-        self.extra = None
+        self.extra = self.mounts = None
         self.keys = frozenset()  # names that a running round listens to
         self.down = set()
         self.drag = None
@@ -97,19 +157,25 @@ class StageView(QOpenGLWidget):
 
     # ---- Content ----
 
-    def set_model(self, solids, goal, tolerance, box):
-        """Show other solids. `box` is what the camera should fit."""
+    def set_model(self, solids, goal, tolerance, box, scene=None, mounts=None):
+        """Show other solids. `box` is what the camera should fit.
+
+        With `scene` its own geometry is drawn, held by the solids as `mounts` says.
+        """
         fresh = box != self.box
-        self.asset = model(solids, goal, tolerance)
+        self.asset = scene_model(scene, tolerance, goal) if scene is not None else model(solids, goal, tolerance)
+        self.mounts = mounts if scene is not None else None
         self.extra = None
         if goal is not None:
             self.extra = np.eye(4)
-            self.extra[:3, 3] = goal, 0, 0.003
+            self.extra[:3, 3] = goal if np.ndim(goal) == 1 else (goal, 0, 0.003)
         if fresh:
             self.box = box
             self.home()
 
     def set_pose(self, matrices):
+        if self.mounts is not None:
+            matrices = self.mounts.place(matrices)
         self.matrices = matrices if self.extra is None else np.concatenate((matrices, self.extra[None]))
         self.update()
 
@@ -157,7 +223,7 @@ class StageView(QOpenGLWidget):
         if self.loaded is not self.asset:
             self.renderer.load(self.asset)
             self.loaded = self.asset
-        if len(self.matrices) == len(self.asset.buffers):
+        if len(self.matrices) == len(self.asset.index.surfaces):
             self.renderer.render(target, size, self.camera, self.matrices, Style(grid=False), (0, 0, *size))
         context.enable_only(moderngl.NOTHING)
 
@@ -226,13 +292,52 @@ class StageView(QOpenGLWidget):
 BOXES = {"arm-reach": ((-0.55, -0.6, 0.0), (1.5, 0.6, 1.75)), "drop-target": ((-0.9, -0.7, 0.0), (0.9, 0.7, 2.15))}
 
 
+class Mounts:
+    """Where the objects of a document are, given the poses of the simulated solids."""
+
+    def __init__(self, compiled, surfaces):
+        rows = [compiled.scene.mount(s.id) for s in surfaces]
+        self.local = np.array([matrix(m.position, m.rotation) for m in rows])
+        self.part = np.array([-1 if m.part is None else m.part for m in rows])
+
+    def place(self, poses):
+        out = self.local.copy()
+        moved = self.part >= 0
+        out[moved] = poses[self.part[moved]] @ self.local[moved]
+        return out
+
+
+def frame_of(compiled, poses, scene, mounts):
+    """The box around what moves and where the target is. A large floor does not push the camera away."""
+    points = []
+    goal = compiled.definition.goal
+    if goal.kind == "reach":
+        points += [np.subtract(goal.center, goal.half), np.add(goal.center, goal.half)]
+    parts = compiled.scene.parts
+    if scene is not None:
+        placed = mounts.place(poses)
+        for i, s in enumerate(scene.index.surfaces):
+            if mounts.part[i] >= 0 and s.bounds is not None:
+                corners = np.array(np.meshgrid(*zip(*s.bounds))).reshape(3, -1)
+                points += list((placed[i][:3, :3] @ corners + placed[i][:3, 3:]).T)
+    else:
+        for part, pose in zip(parts, poses):
+            if part.kind != "static":
+                points += [pose[:3, 3] - max(part.half), pose[:3, 3] + max(part.half)]
+    low, high = np.min(points, 0), np.max(points, 0)
+    room = 0.25 * max(high - low)
+    low, high = low - room, high + room
+    return tuple(np.round(low, 2).tolist()), tuple(np.round(high, 2).tolist())
+
+
 class Stage(QWidget):
     """The view with its caption and replay controls."""
 
     def __init__(self, studio):
         super().__init__()
         self.studio = studio
-        self.recording = None
+        self.recording = self.shown = None
+        self.boxes = {}
         self.at = 0.0
         self.live = None  # the round on show
         box = QVBoxLayout(self)
@@ -271,6 +376,7 @@ class Stage(QWidget):
         studio.staged.connect(self._staged)
         studio.played.connect(self._round)
         studio.changed.connect(self._emptied)
+        studio.bench.seen.connect(self._seen)
         self.workspace = None
         self._show()
 
@@ -292,12 +398,31 @@ class Stage(QWidget):
     def _emptied(self):
         if self.studio.lab is None:
             self.clock.stop()
-            self.recording = self.live = None
+            self.recording = self.live = self.shown = None
+            self.boxes = {}
             self.view.clear()
             self._show()
 
-    def _load(self, solids, goal, parameters):
-        self.view.set_model(solids, goal, parameters.tolerance, BOXES[parameters.task])
+    def _load(self, solids, goal, parameters, poses):
+        self.shown = solids, goal, parameters, poses
+        if parameters.task != "authored":
+            self.view.set_model(solids, goal, parameters.tolerance, BOXES[parameters.task])
+            return
+        compiled = task_type(parameters).plan.compiled
+        scene = self.studio.bench.scenery(compiled)
+        mounts = Mounts(compiled, scene.index.surfaces) if scene is not None else None
+        # One box for one environment: the camera stays when only the target or the replay changes.
+        if (compiled.key, scene is None) not in self.boxes:
+            self.boxes = {(compiled.key, scene is None): frame_of(compiled, poses, scene, mounts)}
+        self.view.set_model(solids, goal, parameters.tolerance, self.boxes[compiled.key, scene is None], scene, mounts)
+
+    def _seen(self):
+        """The authored geometry of what is on show may have arrived."""
+        if self.shown is None or self.shown[2].task != "authored" or self.view.mounts is not None:
+            return
+        self._load(*self.shown)
+        if self.live is None:
+            self._show()
 
     def _staged(self, play=True):
         if self.live is not None:
@@ -305,7 +430,7 @@ class Stage(QWidget):
         self.recording = now = self.studio.recording
         if now is None:
             return
-        self._load(now.solids, now.goal, now.parameters)
+        self._load(now.solids, now.goal, now.parameters, now.frames[0])
         self.slider.setRange(0, len(now.frames) - 1)
         self.at = 0.0
         self.clock.stop()
@@ -380,7 +505,7 @@ class Stage(QWidget):
                 now.framed.connect(self._frame)
         if now is not None:
             running = now.state in ("running", "paused") and now.driver == "player"
-            self.view.keys = frozenset(b.key for b in self.studio.bindings(now.parameters.task).keys) if running \
+            self.view.keys = frozenset(b.key for b in self.studio.bindings(task_key(now.parameters)).keys) if running \
                 else frozenset()
             names = {"starting": "Starting", "running": "Playing", "paused": "Paused", "failed": "Failed",
                      "thinking": "Simulation Agent is trying every action", "finished": "Round over"}
@@ -399,7 +524,7 @@ class Stage(QWidget):
         if show:
             labels = {a.name: a.label for a in now.environment.actions}
             self.keys.setText(" &nbsp; ".join(f"<b>{b.key}</b> {labels[b.action]}" for b in
-                                              self.studio.bindings(now.parameters.task).keys))
+                                              self.studio.bindings(task_key(now.parameters)).keys))
         self.keys.setVisible(show)
         self._place()
 
@@ -421,14 +546,14 @@ class Stage(QWidget):
         if now is None or self.sender() is not now:
             return
         if not self.loaded:
-            self._load(now.solids, now.goal, now.parameters)
+            self._load(now.solids, now.goal, now.parameters, matrices)
             self.loaded = True
         self.view.set_pose(matrices)
 
     def _key(self, name, down):
         if self.live is None:
             return
-        action = next((b.action for b in self.studio.bindings(self.live.parameters.task).keys if b.key == name), None)
+        action = next((b.action for b in self.studio.bindings(task_key(self.live.parameters)).keys if b.key == name), None)
         index = next((i for i, a in enumerate(self.live.environment.actions) if a.name == action), None)
         if index is not None:
             self.live.key(index, down)

@@ -26,6 +26,22 @@ PROBLEMS = {
 GRAVITY = 9.81
 
 
+def strength(parts, *joints):
+    """For each joint, an effort that holds what hangs on it and leaves room to move it."""
+    world, handles, _ = build(parts)
+    world.start()
+    snap = world.snapshot()
+    inertia = {h.slot: row[3] for h, row in zip(snap.ids(), snap.joints().tolist())}
+    out = []
+    for i in joints:
+        load = inertia[handles[i].slot]
+        mass = sum(q.mass for k, q in enumerate(parts) if i in _above(parts, k))
+        # No mass distribution pulls harder on a joint than g * sqrt(mass * inertia).
+        weight = GRAVITY * (math.sqrt(mass * load) if parts[i].kind == "hinge" else mass)
+        out.append(float(f"{min(1e5, max(1.0, 2 * weight + 10 * load)):.3g}"))
+    return out
+
+
 def draft(asset, name):
     """A complete first definition for a scene, to be changed by the user.
 
@@ -37,19 +53,10 @@ def draft(asset, name):
     values = dict(id=uuid4(), name=name, document=asset.info.document)
     joints = [i for i, p in enumerate(parts) if p.joint][:12]
     if joints:
-        world, handles, _ = build(parts)
-        world.start()
-        snap = world.snapshot()
-        inertia = {h.slot: row[3] for h, row in zip(snap.ids(), snap.joints().tolist())}
         motors = []
-        for i in joints:
-            p, load = parts[i], inertia[handles[i].slot]
-            mass = sum(q.mass for k, q in enumerate(parts) if i in _above(parts, k))
-            # No mass distribution pulls harder on a joint than g * sqrt(mass * inertia).
-            weight = GRAVITY * (math.sqrt(mass * load) if p.kind == "hinge" else mass)
-            step = min(0.1, (p.upper - p.lower) / 30)
-            motors.append(Motor(joint=p.object, step=round(step, 4) or step, lead=min(20.0, 5 * step),
-                                effort=float(f"{min(1e5, max(1.0, 2 * weight + 10 * load)):.3g}")))
+        for i, effort in zip(joints, strength(parts, *joints)):
+            step = min(0.1, (parts[i].upper - parts[i].lower) / 30)
+            motors.append(Motor(joint=parts[i].object, step=round(step, 4) or step, lead=min(20.0, 5 * step), effort=effort))
         first = parts[joints[0]]
         # Targets lie on the side with more room and away from the start, so holding still never wins.
         room = max(first.upper - first.value, first.lower - first.value, key=abs)
@@ -76,11 +83,14 @@ def _above(parts, i):
         i = parts[i].parent
 
 
-def assemble(asset, definition):
-    """A definition frozen with the scene it was written for, checked by building it once."""
+def assemble(asset, definition, scene=None):
+    """A definition frozen with the scene it was written for, checked by building it once.
+
+    `scene` is the compiled scene of the same asset and density, when the caller already has it.
+    """
     if asset.info.document != definition.document:
         raise EngineError("reference")
-    scene = compile_scene(asset, definition.density)
+    scene = scene or compile_scene(asset, definition.density)
     try:
         compiled = Compiled(definition=definition, scene=scene)
         compiled.key  # also checks the size

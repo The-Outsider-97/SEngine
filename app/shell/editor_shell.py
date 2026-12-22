@@ -777,7 +777,7 @@ class Shell(QMainWindow):
         for signal in (s.opened, s.changed, s.selected, s.jobs, s.connection, s.history, s.playback):
             signal.connect(self._refresh)
         for signal in (self.studio.changed, self.studio.trained, self.studio.tested, self.studio.played,
-                       self.studio.listed, self.studio.staged):
+                       self.studio.listed, self.studio.staged, self.studio.bench.changed):
             signal.connect(self._refresh)
         s.noticed.connect(self.show_notice)
         s.diverged.connect(self.diverged)
@@ -940,7 +940,7 @@ class Shell(QMainWindow):
         """Whether F5 can start what this workspace runs."""
         name, studio = self.workspace.name, self.studio
         if name == "game":
-            return studio.lab is not None
+            return studio.unplayable() is None
         return self.workspace.lab and studio.why_not() is None and (name != "training" or studio.allowed)
 
     def _can_stop(self):
@@ -956,7 +956,7 @@ class Shell(QMainWindow):
         idle = studio.why_not() is None
         for name, on in (("train", idle and studio.allowed), ("train_pause", training), ("train_save", training),
                          ("train_stop", training), ("trial", idle), ("trial_stop", busy and not training),
-                         ("round", studio.lab is not None), ("round_stop", now is not None),
+                         ("round", studio.unplayable() is None), ("round_stop", now is not None),
                          ("round_pause", now is not None and now.state in ("running", "paused")),
                          ("advise", now is not None and now.driver == "player" and now.state in ("running", "paused")
                           and not studio.session.link.missing()),

@@ -7,7 +7,7 @@ from ...domain.contracts.experiment import TUNABLE, Axis, ExperimentSpec, Policy
 from ...utils.engine_errors import EngineError
 from .charts import COLOURS, NAMES, Dots, Lines, Series
 from .fields import Choice, Number, Section, note
-from .task_form import FIELDS, TaskSection, elastic, fill, limits, table
+from .task_form import FIELDS, TaskSection, elastic, fact, fill, limits, table
 from .training import scroll
 
 KINDS = {"compare": ("Compare controllers", "Runs every controller in the same episodes."),
@@ -73,7 +73,7 @@ class ExperimentSetup(QWidget):
         box.addWidget(self.why)
         box.addStretch()
         outer.addWidget(scroll(inside))
-        for signal in (studio.changed, studio.trained, studio.tested, studio.listed):
+        for signal in (studio.changed, studio.trained, studio.tested, studio.listed, studio.bench.changed):
             signal.connect(self.refresh)
         self.refresh()
 
@@ -86,8 +86,8 @@ class ExperimentSetup(QWidget):
         studio, name = self.studio, self.axis.currentData()
         text = self.values.get((studio.task, name))
         if text is None:
-            low, high = limits(type(studio.current), name)
-            base = getattr(studio.current, name) or high / 4
+            low, high = limits(studio.kind, name)
+            base = getattr(studio.current, name, None) or high / 4
             text = ", ".join(f"{min(high, max(low, base * f)):.4g}" for f in (0.5, 0.75, 1, 1.5, 2))
             text = ", ".join(dict.fromkeys(text.split(", ")))
         self.list.setText(text)
@@ -99,7 +99,7 @@ class ExperimentSetup(QWidget):
         self.kind.fill([(t, k) for k, (t, _) in KINDS.items()], self.kind_)
         self.about.setText(KINDS[self.kind_][1])
         sweep = self.kind_ == "sweep"
-        names = TUNABLE[studio.task]
+        names = TUNABLE[studio.kind.model_fields["task"].default]
         now = self.axis.currentData()
         self.axis.fill([(FIELDS[n][0], n) for n in names], now if now in names else names[0])
         if now not in names or not self.list.text():
@@ -171,7 +171,7 @@ class Results(QWidget):
         for w in (self.success, self.success_line, self.reward, self.reward_line):
             charts.addWidget(w, 1)
         row.addWidget(scroll(inside), 5)
-        self.table = table(["Group", "Controller", "Success", "Reward", "Miss (m)", "Reward per unit",
+        self.table = table(["Group", "Controller", "Success", "Reward", "Miss", "Reward per unit",
                              "Computed by"], "Experiment results", 6)
         row.addWidget(self.table, 4)
         box.addLayout(row, 1)
@@ -292,12 +292,14 @@ class Findings(QWidget):
         if show:
             self.studio.show_experiment(e)
         spec = e.spec
-        facts = [("Task", spec.parameters.task), ("Seed", spec.seed), ("Physics", e.engine),
+        facts = [("Task", self.studio.title(spec.parameters)), ("Seed", spec.seed), ("Physics", e.engine),
                  ("SLAI revision", e.slai[:12]), ("Project revision", e.project_revision),
                  ("Scenario hash", e.groups[0].scenario[:16]), ("Created", e.created[:19].replace("T", " "))]
         if spec.policy:
             facts.insert(1, ("Policy", f"{spec.policy.version[:9]}, {spec.policy.parameter_hash[:12]}"))
-        facts += [(FIELDS[n][0], f"{v:g}{FIELDS[n][1]}") for n, v in spec.parameters.model_dump().items() if n != "task"]
+        if spec.parameters.task == "authored":
+            facts.insert(1, ("Environment", spec.parameters.environment[:16]))
+        facts += [fact(n, v, spec.parameters.task) for n, v in spec.parameters.model_dump().items() if n in FIELDS]
         self.details.setText("<table cellspacing=6>" + "".join(f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in facts)
                              + "</table>")
 
