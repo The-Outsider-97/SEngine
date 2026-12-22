@@ -10,10 +10,10 @@ from ..utils.engine_errors import EngineError
 GRID = 1e-6  # keys closer than this are the same key
 
 
-def _checked(model, value, **changes):
+def _checked(model, source, /, **changes):
     """model_copy skips validation, so rebuild instead."""
     try:
-        return model.model_validate({**{n: getattr(value, n) for n in model.model_fields}, **changes})
+        return model.model_validate({**{n: getattr(source, n) for n in model.model_fields}, **changes})
     except ValueError as exc:
         raise EngineError("validation") from exc
 
@@ -40,6 +40,15 @@ def change_joint(rig, oid, **changes):
         reach = {"fixed": 0.0, "revolute": np.pi, "prismatic": 1.0}[changes["kind"]]
         changes.update(lower=-float(reach), upper=float(reach), value=0.0)
         rig = _without_tracks(rig, oid)
+    keys = [
+        k.value[0]
+        for c in rig.clips
+        for t in c.tracks
+        if (t.object, t.property) == (oid, "joint")
+        for k in t.keys
+    ]
+    if keys and not (changes.get("lower", joint.lower) <= min(keys) and max(keys) <= changes.get("upper", joint.upper)):
+        raise EngineError("validation", reason="joint_keys")
     return set_joint(rig, _checked(Joint, joint, **changes))
 
 

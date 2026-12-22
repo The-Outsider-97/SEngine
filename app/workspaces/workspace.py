@@ -15,7 +15,7 @@ class Workspace:
     name: str
     title: str
     panels: dict = field(default_factory=dict)  # dock name -> (area, title)
-    sizes: tuple = (315, 378, 186)  # left width, right width, bottom height
+    sizes: tuple = (315, 378, 156)  # left width, right width, bottom height
     side_columns: frozenset = frozenset()  # areas that keep the full height
     commands: tuple = ()  # action names, None for a separator
     framed: bool = False  # buttons have borders, as in the scene design

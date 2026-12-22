@@ -1,0 +1,742 @@
+"""Drives the real window with mouse and keyboard, the native runtime and the real worker."""
+
+import logging
+import os
+import secrets
+import sys
+import tempfile
+import time
+import traceback
+import unittest
+from importlib.util import find_spec
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+READY = os.environ.get("SLAI_ROOT") and os.environ.get("SLAI_WORKER_PYTHON")
+TOOLKIT = find_spec("PySide6") is not None and find_spec("moderngl") is not None
+
+if TOOLKIT:
+    from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt
+    from PySide6.QtGui import QDropEvent, QMouseEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from slai_engine.assets import library
+    from slai_engine.editor.launchers.editor import compose
+    from slai_engine.editor.viewport.viewport_host import MIME
+
+LEFT = Qt.MouseButton.LeftButton if TOOLKIT else None
+NONE = Qt.KeyboardModifier.NoModifier if TOOLKIT else None
+CTRL = Qt.KeyboardModifier.ControlModifier if TOOLKIT else None
+
+
+class Window:
+    """One launched editor on private folders."""
+
+    def __init__(self, base, connected=True):
+        self.base = Path(base).resolve()
+        self.faults, self.notes = [], []
+        self.hook, sys.excepthook = sys.excepthook, self._fault
+        key = self.base / "governance.key"
+        if not key.exists():
+            key.write_text(secrets.token_hex(32))
+        link = dict(
+            slai_root=Path(os.environ["SLAI_ROOT"]), worker_python=Path(os.environ["SLAI_WORKER_PYTHON"]),
+            key_file=key, state_dir=self.base / "state",
+        ) if connected else {}
+        logging.getLogger("sengine").setLevel(logging.INFO)
+        self.app, self.shell = compose(self.base / "preferences", link)
+        self.session, self.view = self.shell.session, self.shell.viewport
+        self.session.noticed.connect(lambda level, text: self.notes.append((level, text)))
+        self.shell.resize(1672, 941)
+        self.shell.show()
+        self.spin(0.2)
+
+    def _fault(self, kind, value, trace):
+        self.faults.append("".join(traceback.format_exception(kind, value, trace)))
+
+    def front(self):
+        """Act as the active window, whatever else is on the desktop."""
+        QApplication.setActiveWindow(self.shell)
+
+    def spin(self, seconds=0.03):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(0.002)
+
+    def until(self, ready, seconds=60):
+        end = time.monotonic() + seconds
+        while not ready():
+            if self.faults or time.monotonic() > end:
+                raise AssertionError(f"not reached: {self.faults} {self.notes[-3:]}")
+            self.spin(0.01)
+        self.spin()
+
+    def settle(self, everything=False):
+        self.until(lambda: not [j for j in self.session.queue if everything or not j.quiet])
+
+    def create(self, *files, name="Project"):
+        """A project with library files. The first one opens."""
+        files = {f"assets/{f}": library.read(f) for f in files}
+        self.session.create_project(self.base / name, files)
+        self.until(lambda: self.session.asset is not None)
+        self.settle(True)
+
+    def named(self, name):
+        return next(o for o in self.session.info.objects if o.name == name)
+
+    def choose(self, *names):
+        self.session.select([self.named(n).id for n in names])
+        self.spin()
+
+    def trigger(self, name):
+        action = self.shell.actions_[name]
+        if not action.isEnabled():
+            raise AssertionError(f"{name} is disabled")
+        action.trigger()
+        self.spin()
+
+    def key(self, key, mods=NONE, widget=None):
+        self.front()
+        QTest.keyClick(widget or QApplication.focusWidget() or self.shell, key, mods)
+        self.spin()
+
+    def at(self, point):
+        """Widget position of a point in metres."""
+        pixel, depth = self.view.camera.project(np.array(point), self.view.width(), self.view.height())
+        assert depth[0] > 0
+        return QPoint(*np.round(pixel[0]).astype(int))
+
+    def drag(self, start, stop, mods=NONE, release=True, widget=None):
+        widget = widget or self.view
+        QTest.mousePress(widget, LEFT, mods, start)
+        for t in np.linspace(0.2, 1, 5):
+            spot = QPointF(start + (stop - start) * t)
+            QApplication.sendEvent(widget, QMouseEvent(
+                QEvent.Type.MouseMove, spot, widget.mapToGlobal(spot), Qt.MouseButton.NoButton, LEFT, mods
+            ))
+            self.spin(0.01)
+        if release:
+            QTest.mouseRelease(widget, LEFT, mods, stop)
+        self.spin()
+
+    def handle(self, name, mode):
+        """A pixel on a transform handle."""
+        for gizmo in self.view.gizmos():
+            if gizmo.mode != mode:
+                continue
+            for h in gizmo.layout(self.view.camera, self.view.width(), self.view.height()):
+                if h.name == name:
+                    p = h.points[len(h.points) // 2] if h.kind == "ring" else h.points[0] * 0.3 + h.points[-1] * 0.7
+                    return QPoint(*np.round(p).astype(int))
+        raise AssertionError(f"no {name} handle")
+
+    def close(self):
+        try:
+            with mock.patch.object(self.shell, "leave", lambda: self.shell.settle()):
+                self.shell.close()
+            self.spin(0.05)
+        finally:
+            logging.getLogger("sengine").removeHandler(self.shell.feed)
+            self.shell.deleteLater()
+            self.app.processEvents()
+            sys.excepthook = self.hook
+
+
+@unittest.skipUnless(TOOLKIT, "editor extra is not installed")
+class EditorCase(unittest.TestCase):
+    connected = True
+    files = ("geometry/crate.sgeo",)
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        self.w = None
+        self.launch()
+        if self.files and self.connected:
+            self.w.create(*self.files)
+
+    def launch(self):
+        self.w = Window(self.folder, self.connected)
+        self.addCleanup(self.finish)
+        return self.w
+
+    def finish(self):
+        if self.w is not None:
+            window, self.w = self.w, None
+            window.close()
+            self.assertEqual(window.faults, [])
+
+    def errors(self):
+        return [t for level, t in self.w.notes if level == "error"]
+
+
+class Offline(EditorCase):
+    connected, files = False, ()
+
+    def test_start_without_worker(self):
+        w = self.w
+        self.assertEqual(w.shell.pages.currentIndex(), 0)
+        self.assertIn("not configured", w.shell.link_note.text())
+        for name in ("import", "save", "undo", "play", "move"):
+            self.assertFalse(w.shell.actions_[name].isEnabled(), name)
+        for name in ("training", "game", "experiment"):
+            self.assertFalse(w.shell.tabs[name].isEnabled())
+            self.assertIn("does not include", w.shell.tabs[name].toolTip())
+        root = w.base / "Bare"
+        w.session.create_project(root, library.template("empty"))
+        w.until(lambda: w.session.project is not None)
+        self.assertIn("not configured", w.shell.facts.text())
+        self.assertIsNone(w.session.info)
+        self.assertTrue(any("not configured" in t for _, t in w.notes))
+
+    def test_layouts(self):
+        w = self.w
+        shell = w.shell
+        shell.docks["properties"].hide()
+        shell.resizeDocks([shell.docks["outliner"]], [420], Qt.Orientation.Horizontal)
+        w.spin()
+        width = shell.docks["outliner"].width()
+        shell.set_workspace("simulation")
+        w.spin()
+        self.assertTrue(shell.docks["properties"].isVisible())
+        self.assertTrue(shell.docks["scenario"].isVisible())
+        shell.docks["scenario"].setFloating(True)
+        w.spin()
+        self.finish()
+        w = self.launch()
+        shell = w.shell
+        self.assertEqual(shell.workspace.name, "simulation")
+        self.assertTrue(shell.docks["scenario"].isFloating())
+        shell.set_workspace("scene")
+        w.spin()
+        self.assertFalse(shell.docks["properties"].isVisible())
+        self.assertLess(abs(shell.docks["outliner"].width() - width), 12, (shell.docks["outliner"].width(), width))
+        self.assertFalse(shell.docks["scenario"].isVisible())
+        shell.reset_layout()
+        w.spin()
+        self.assertTrue(shell.docks["properties"].isVisible())
+        self.assertTrue(shell.tabifiedDockWidgets(shell.docks["assets"]))
+        shell.toggle_large()
+        w.spin()
+        self.assertFalse(any(d.isVisible() for d in shell.docks.values()))
+        shell.toggle_large()
+        w.spin()
+        self.assertTrue(shell.docks["outliner"].isVisible())
+
+    def test_window(self):
+        w = self.w
+        shell = w.shell
+        shell.showMaximized()
+        w.spin(0.4)
+        area = shell.screen().availableGeometry()
+        self.assertTrue(shell.isMaximized())
+        self.assertTrue(area.adjusted(-2, -2, 2, 2).contains(shell.geometry()), (area, shell.geometry()))
+        shell.showNormal()
+        w.spin(0.4)
+        self.assertEqual((shell.width(), shell.height()), (1672, 941))
+        shell.resize(shell.minimumSize())
+        w.spin(0.1)
+        for name in ("scene", "rigging", "simulation"):
+            w.key({"scene": Qt.Key.Key_1, "rigging": Qt.Key.Key_2, "simulation": Qt.Key.Key_3}[name], CTRL)
+            self.assertEqual(shell.workspace.name, name)
+            self.assertGreaterEqual(shell.viewport.width(), 320)
+
+    def test_accessible_controls(self):
+        """Every control that takes focus has a name for screen readers."""
+        from PySide6.QtWidgets import QAbstractButton, QAbstractSpinBox, QComboBox, QLineEdit
+
+        missing = []
+        for kind in (QAbstractButton, QAbstractSpinBox, QComboBox, QLineEdit):
+            for widget in self.w.shell.findChildren(kind):
+                inner = widget.parent() is not None and isinstance(widget.parent(), (QAbstractSpinBox, QComboBox, QLineEdit))
+                if inner or widget.objectName().startswith("qt_") or widget.objectName().startswith("Scroll"):
+                    continue
+                if not (widget.accessibleName() or (isinstance(widget, QAbstractButton) and widget.text())):
+                    missing.append(f"{type(widget).__name__} {widget.objectName()} in {type(widget.parent()).__name__}")
+        self.assertEqual(missing, [])
+
+
+@unittest.skipUnless(READY, "real SLAI worker is not configured")
+class Editing(EditorCase):
+    def test_gizmo_is_one_edit(self):
+        w, s = self.w, self.w.session
+        w.view.home()
+        w.spin()
+        crate = w.named("Crate")
+        QTest.mouseClick(w.view, LEFT, NONE, w.at((0.0, 0.0, 0.2)))
+        w.spin()
+        self.assertEqual(s.selection, (crate.id,))
+        self.assertEqual([i.text(0) for i in w.shell.outliner.tree.selectedItems()], ["Crate"])
+        self.assertEqual(w.shell.properties.name.name.text(), "Crate")
+        w.key(Qt.Key.Key_W)
+        self.assertEqual(w.view.tool, "move")
+        revision, start = s.info.revision, w.handle("x", "move")
+        # Escape drops the gesture.
+        w.drag(start, start + QPoint(60, 0), release=False)
+        self.assertTrue(s.overrides)
+        w.key(Qt.Key.Key_Escape)
+        QTest.mouseRelease(w.view, LEFT, NONE, start)
+        w.settle()
+        self.assertEqual((s.info.revision, s.overrides), (revision, {}))
+        self.assertFalse(s.can("undo"))
+        # One drag is one revision and one undo step, along one axis only.
+        w.drag(start, start + QPoint(70, 6))
+        shown = w.shell.properties.transform.position.exact()
+        self.assertGreater(shown[0], 0.05)
+        w.settle()
+        moved = np.reshape(w.named("Crate").local, (4, 4))[:3, 3]
+        self.assertEqual(s.info.revision, revision + 1)
+        self.assertEqual(len(s.documents.history.undo), 1)
+        np.testing.assert_allclose(moved, shown, atol=1e-9)
+        np.testing.assert_allclose(moved[1:], 0, atol=1e-9)
+        self.assertTrue(s.dirty)
+        w.key(Qt.Key.Key_Z, CTRL)
+        w.settle()
+        np.testing.assert_allclose(np.reshape(w.named("Crate").local, (4, 4))[:3, 3], 0)
+        self.assertFalse(w.shell.actions_["undo"].isEnabled())
+        w.key(Qt.Key.Key_Y, CTRL)
+        w.settle()
+        np.testing.assert_allclose(np.reshape(w.named("Crate").local, (4, 4))[:3, 3], moved)
+        # Snapped rotation and uniform scale.
+        w.key(Qt.Key.Key_E)
+        start = w.handle("z", "rotate")
+        w.drag(start, start + QPoint(-60, 10), CTRL)
+        w.settle()
+        angle = w.shell.properties.transform.rotation.exact()
+        self.assertGreater(abs(angle[2]), 4)
+        self.assertAlmostEqual(angle[2] / 5, round(angle[2] / 5), places=6)
+        w.key(Qt.Key.Key_R)
+        start = w.at(s.world_of(crate.id)[:3, 3])
+        w.drag(start, start + QPoint(50, 0))
+        w.settle()
+        scale = w.shell.properties.transform.scale.exact()
+        self.assertGreater(scale[0], 1.1)
+        np.testing.assert_allclose(scale, scale[0], atol=1e-9)
+        self.assertEqual(self.errors(), [])
+
+    def test_fields_and_components(self):
+        w, s = self.w, self.w.session
+        w.choose("Crate")
+        box = w.shell.properties.transform.position.boxes[1]
+        box.setFocus()
+        box.lineEdit().selectAll()
+        QTest.keyClicks(box, "1.2345")
+        w.key(Qt.Key.Key_Return, widget=box)
+        w.settle()
+        self.assertAlmostEqual(np.reshape(w.named("Crate").local, (4, 4))[1, 3], 1.234, delta=0.002)
+        self.assertEqual(len(s.documents.history.undo), 1)
+        name = w.shell.properties.name.name
+        name.setFocus()
+        name.selectAll()
+        QTest.keyClicks(name, "Heavy crate")
+        w.key(Qt.Key.Key_Return, widget=name)
+        w.settle()
+        w.named("Heavy crate")
+        w.shell.set_workspace("simulation")
+        w.shell.properties.body_.mass.setValue(7.5)
+        w.shell.properties.body_.friction.setValue(0.9)
+        w.settle()
+        body = w.named("Heavy crate").component.body
+        self.assertEqual((body.mass, body.friction, body.dynamic), (7.5, 0.9, True))
+        w.shell.properties.collider.choose("sphere")
+        w.settle()
+        self.assertEqual(w.named("Heavy crate").component.collider.type, "sphere")
+        # A body without a collider is refused with a reason.
+        w.shell.properties.collider.choose(None)
+        self.assertIn("needs a collider", w.notes[-1][1])
+        w.shell.set_workspace("scene")
+        section = w.shell.properties.material
+        old = section.rows[0][2]
+        other = next(m.id for m in s.info.materials if m.id != old)
+        parts = list(section.used[old])
+        section.assign(0, other)
+        w.settle()
+        self.assertEqual({s.object(o).material for o in parts}, {other})
+        self.assertEqual(self.errors(), [])
+
+    def test_hierarchy_and_assets(self):
+        w, s = self.w, self.w.session
+        out = w.shell.outliner
+        out.add("box")
+        w.settle()
+        box = w.named("Box")
+        self.assertEqual(s.selection, (box.id,))
+        self.assertIn(box.id, s.asset.buffers)
+        item = out.items[box.id]
+        w.front()
+        out.rename()
+        w.spin()
+        editor = QApplication.focusWidget()
+        editor.selectAll()
+        QTest.keyClicks(editor, "Part")
+        w.key(Qt.Key.Key_Return, widget=editor)
+        w.settle()
+        self.assertEqual(s.object(box.id).name, "Part")
+        world = s.world_of(box.id).copy()
+        crate = w.named("Crate")
+        s.select((box.id,))
+        out.move(crate.id)
+        w.settle()
+        self.assertEqual(s.object(box.id).parent, crate.id)
+        np.testing.assert_allclose(s.world_of(box.id), world, atol=1e-9)
+        s.select((crate.id,))
+        before = s.info.revision
+        out.move(box.id)
+        w.settle()
+        self.assertEqual(s.info.revision, before)
+        self.assertIn("own branch", w.notes[-1][1])
+        s.select((box.id,))
+        out.duplicate()
+        w.settle()
+        self.assertEqual(sum(o.name.startswith("Part") for o in s.info.objects), 2)
+        count = len(s.info.objects)
+        s.select((crate.id,))
+        w.trigger("delete")
+        w.settle()
+        self.assertNotIn(crate.id, [o.id for o in s.info.objects])
+        self.assertEqual(s.selection, ())
+        w.trigger("undo")
+        w.settle()
+        self.assertEqual(len(s.info.objects), count)
+        # Dropping an asset adds a copy where the pointer meets the ground.
+        spot = w.at((1.0, 0.3, 0.0))
+        data = QMimeData()
+        data.setData(MIME, b"assets/geometry/crate.sgeo")
+        w.view.dropEvent(QDropEvent(QPointF(spot), Qt.DropAction.CopyAction, data, LEFT, NONE, QEvent.Type.Drop))
+        w.settle()
+        added = s.object(s.selection[0])
+        self.assertEqual(added.source.name, "crate.sgeo")
+        np.testing.assert_allclose(s.world_of(added.id)[:3, 3], (1.0, 0.3, 0.0), atol=0.02)
+        out.search.show()
+        out.search.setText("bolts")
+        self.assertTrue(all(i.isHidden() != ("bolts" in i.text(0).lower()) or i.childCount()
+                            for i in out.items.values()))
+        self.assertIsNotNone(item)
+        self.assertEqual(self.errors(), [])
+
+    def test_save_reopen_recover(self):
+        w, s = self.w, self.w.session
+        root = s.project.root
+        w.choose("Crate")
+        out = w.shell.outliner
+        path = root / s.path
+        original = path.read_bytes()
+        w.shell.properties.name.name.setText("Saved crate")
+        w.shell.properties.name.name.setModified(True)
+        w.shell.properties.name.commit()
+        w.settle()
+        self.assertEqual(path.read_bytes(), original)
+        self.assertIn("Unsaved", w.shell.title.state.text())
+        w.trigger("save")
+        w.settle()
+        self.assertFalse(s.dirty)
+        saved = path.read_bytes()
+        self.assertNotEqual(saved, original)
+        w.shell.outliner.add("sphere")
+        w.settle()
+        self.assertTrue(s.dirty)
+        self.finish()  # closed without saving
+        self.assertEqual(path.read_bytes(), saved)
+        w = self.launch()
+        w.session.open_project(root)
+        w.until(lambda: w.session.asset is not None)
+        self.assertTrue(any("Recovered" in t for _, t in w.notes))
+        w.named("Sphere")
+        w.named("Saved crate")
+        self.assertTrue(w.session.dirty)
+        w.trigger("save")
+        w.settle()
+        self.assertFalse(w.session.dirty)
+        # A file that changed elsewhere is never replaced silently.
+        path.write_bytes(original[:-1] + bytes((original[-1] ^ 1,)))
+        w.shell.outliner.add("group")
+        w.settle()
+        w.trigger("save")
+        w.settle()
+        self.assertTrue(w.session.dirty)
+        self.assertTrue(self.errors())
+
+    def test_closing_with_changes(self):
+        w, s = self.w, self.w.session
+        w.shell.outliner.add("group")
+        w.settle()
+        for role, answer in ((QMessageBox.StandardButton.Cancel, False),):
+            def press(box, role=role):
+                box.button(role).click()
+                return 0
+
+            with mock.patch.object(QMessageBox, "exec", press), mock.patch.object(
+                QMessageBox, "clickedButton", lambda box, role=role: box.button(role)
+            ):
+                self.assertIs(w.shell.leave(), answer)
+        self.assertTrue(s.dirty)
+
+        def save(box):
+            return next(b for b in box.buttons() if b.text() == "Save")
+
+        with mock.patch.object(QMessageBox, "exec", lambda box: 0), mock.patch.object(
+            QMessageBox, "clickedButton", save
+        ):
+            self.assertTrue(w.shell.leave())
+        self.assertFalse(s.dirty)
+
+    def test_measure(self):
+        w = self.w
+        w.view.home()
+        w.spin()
+        w.shell.properties.spatial.measure.click()
+        a, b = w.at((-0.2, -0.2, 0.2)), w.at((0.2, -0.2, 0.2))
+        spots = [w.view.surface(p.x(), p.y()) for p in (a, b)]
+        for p in (a, b):
+            QTest.mouseClick(w.view, LEFT, NONE, p)
+        w.settle()
+        text = w.shell.properties.spatial.result.text()
+        self.assertAlmostEqual(float(text.split(" ")[0]), np.linalg.norm(np.subtract(*spots)), delta=6e-4)
+        self.assertIn("spatial", text.lower())
+
+    def test_worker_failure_and_cancel(self):
+        w, s = self.w, self.w.session
+        before = s.info
+        w.choose("Crate")
+        s.worker.process.kill()
+        w.until(lambda: "stopped" in w.shell.facts.text())
+        self.assertEqual(s.worker_state()[0], "error")
+        # The next operation starts the worker again, once. After that the operator decides.
+        w.shell.outliner.duplicate()
+        w.settle()
+        self.assertEqual((s.info.revision, self.errors()), (before.revision + 1, []))
+        before = s.info
+        s.worker.process.kill()
+        w.until(lambda: "stopped" in w.shell.facts.text())
+        w.shell.outliner.duplicate()
+        w.settle()
+        self.assertTrue(self.errors())
+        self.assertEqual(s.info.sha256, before.sha256)
+        w.trigger("restart")
+        w.settle()
+        self.assertEqual(s.worker_state(), ("on", "Spatial"))
+        w.shell.outliner.duplicate()
+        w.settle()
+        self.assertEqual(s.info.revision, before.revision + 1)
+        # Cancel while SLAI works. The document is either unchanged or fully updated.
+        known = {s.info.sha256}
+        w.shell.outliner.duplicate()
+        w.until(lambda: s.worker.busy.locked())
+        w.trigger("cancel")
+        w.settle(True)
+        w.until(lambda: s.pending == 0 and s.worker_state()[0] == "on")
+        self.assertIn(s.info.sha256, known | {s.documents.latest[0].reference.sha256})
+        self.assertEqual(s.info.sha256, s.handle_now().reference.sha256)
+        w.shell.outliner.duplicate()
+        w.settle()
+        self.assertEqual(s.info.sha256, s.handle_now().reference.sha256)
+
+
+@unittest.skipUnless(READY, "real SLAI worker is not configured")
+class Rigging(EditorCase):
+    files = ("rigs/robot_arm.sgeo",)
+
+    def setUp(self):
+        super().setUp()
+        self.w.shell.set_workspace("rigging")
+        self.w.view.frame(())
+        self.w.spin()
+
+    def track(self, name):
+        s = self.w.session
+        oid = self.w.named(name).id
+        return next(i for i, t in enumerate(s.clip.tracks) if t.object == oid)
+
+    def test_joint_pose_and_keys(self):
+        w, s = self.w, self.w.session
+        elbow = w.named("Elbow")
+        s.seek(1.0)
+        QTest.mouseClick(w.view, LEFT, NONE, w.at(s.world_of(elbow.id)[:3, 3]))
+        w.spin()
+        self.assertEqual(s.selection, (elbow.id,))
+        before = [k.value[0] for k in s.clip.tracks[self.track("Elbow")].keys]
+        start = w.handle("z", "rotate")
+        w.drag(start, start + QPoint(20, 40))
+        value = s.joint_value(elbow.id)
+        w.settle()
+        after = [k.value[0] for k in s.clip.tracks[self.track("Elbow")].keys]
+        self.assertGreater(abs(after[1] - before[1]), 0.05)
+        self.assertAlmostEqual(after[1], value, places=9)
+        self.assertEqual(before[:1] + before[2:], after[:1] + after[2:])
+        # The limit holds.
+        limit = w.shell.properties.limits.upper.boxes[2]
+        w.shell.properties.joint.pose(120)
+        limit.setValue(90)
+        self.assertIn("outside the new limits", w.notes[-1][1])
+        self.assertAlmostEqual(limit.value(), 135)
+        w.shell.properties.joint.pose(60)
+        limit.setValue(90)
+        w.settle()
+        joint = next(j for j in s.info.rig.joints if j.object == elbow.id)
+        self.assertAlmostEqual(np.degrees(joint.upper), 90, places=6)
+        self.assertLessEqual(s.joint_value(elbow.id), joint.upper + 1e-9)
+        # SLAI evaluates the same pose as the native player.
+        s.seek(1.4)
+        shown, _, _ = s.worlds()
+        reference = s.documents.evaluate(s.handle_now(), 1.4)
+        for i, obj in enumerate(s.info.objects):
+            np.testing.assert_allclose(shown[i], np.reshape(reference[obj.id][0], (4, 4)), atol=1e-9)
+        self.assertEqual(self.errors(), [])
+
+    def test_timeline(self):
+        w, s = self.w, self.w.session
+        t = w.shell.timeline.tracks
+        track = self.track("Elbow")
+        row = next(i for i, r in enumerate(t.rows()) if track in r[1])
+        y = 52 + 34 * row + 17
+        times = lambda: [k.time for k in s.clip.tracks[self.track("Elbow")].keys]  # noqa: E731
+        self.assertEqual(times(), [0, 1, 2, 4])
+        w.drag(QPoint(round(t.x_of(1.0)), y), QPoint(round(t.x_of(1.5)), y), widget=t)
+        w.settle()
+        self.assertEqual(times(), [0, 1.5, 2, 4])
+        self.assertEqual(len(s.documents.history.undo), 1)
+        QTest.mouseDClick(t, LEFT, NONE, QPoint(round(t.x_of(3.0)), y))
+        w.settle()
+        self.assertEqual(times(), [0, 1.5, 2, 3, 4])
+        QTest.mouseClick(t, LEFT, NONE, QPoint(round(t.x_of(3.0)), y))
+        w.key(Qt.Key.Key_Delete, widget=t)
+        w.settle()
+        self.assertEqual(times(), [0, 1.5, 2, 4])
+        w.trigger("undo")
+        w.settle()
+        self.assertEqual(times(), [0, 1.5, 2, 3, 4])
+        t.interpolate([self.track("Elbow")], "cubic")
+        w.settle()
+        self.assertEqual(s.clip.tracks[self.track("Elbow")].interpolation, "cubic")
+        # Scrub, then play in real time.
+        w.drag(QPoint(round(t.x_of(0.5)), 40), QPoint(round(t.x_of(2.0)), 40), widget=t)
+        self.assertEqual(s.time, 2.0)
+        w.key(Qt.Key.Key_Space)
+        began, at = time.monotonic(), s.time
+        w.spin(0.6)
+        self.assertAlmostEqual(s.time - at, time.monotonic() - began, delta=0.12)
+        w.key(Qt.Key.Key_Space)
+        self.assertIsNone(s.playing)
+        self.assertEqual(self.errors(), [])
+
+    def test_joints_and_clips(self):
+        w, s = self.w, self.w.session
+        w.choose("Wrist")
+        p = w.shell.properties
+        p.joint.choose("prismatic")
+        w.settle()
+        joint = next(j for j in s.info.rig.joints if j.object == w.named("Wrist").id)
+        self.assertEqual(joint.kind, "prismatic")
+        self.assertFalse(any(t.object == joint.object for c in s.info.rig.clips for t in c.tracks))
+        p.joint.change("Joint axis", axis=(1.0, 0.0, 0.0))
+        w.settle()
+        p.clip.create()
+        w.settle()
+        self.assertEqual((s.clip.name, s.clip.tracks), ("Clip", ()))
+        s.seek(1.0)
+        w.key(Qt.Key.Key_K)
+        w.settle()
+        s.seek(2.0)
+        p.joint.pose(0.05)
+        w.settle()
+        keys = s.clip.tracks[0].keys
+        self.assertEqual([k.time for k in keys], [1.0, 2.0])
+        self.assertAlmostEqual(keys[1].value[0] * s.unit, 0.05)
+        p.clip.change("Clip duration", duration=1.5)  # would cut a key
+        self.assertIn("outside the new range", w.notes[-1][1])
+        p.clip.remove()
+        w.settle()
+        self.assertEqual(len(s.info.rig.clips), 2)
+        p.joint.choose(None)
+        w.settle()
+        self.assertNotIn(joint.object, [j.object for j in s.info.rig.joints])
+        self.assertEqual(self.errors(), [])
+
+
+@unittest.skipUnless(READY, "real SLAI worker is not configured")
+class Preview(EditorCase):
+    files = ("environments/test_cell.sgeo",)
+
+    def test_scene_and_thumbnails(self):
+        w, s = self.w, self.w.session
+        image = w.view.grabFramebuffer()
+        self.assertGreater(image.width(), 800)
+        colours = {image.pixel(x, y) for x in range(0, image.width(), 40) for y in range(0, image.height(), 40)}
+        self.assertGreater(len(colours), 60)
+        self.assertTrue(list((w.base / "preferences" / "thumbnails").glob("*.png")))
+        QTest.mouseClick(w.view, LEFT, NONE, w.at(s.world_of(w.named("Crate").id)[:3, 3] + (0, 0, 0.2)))
+        w.spin()
+        self.assertEqual(s.selection, (w.named("Crate").id,))
+        w.key(Qt.Key.Key_O)
+        self.assertTrue(w.view.camera.ortho)
+        QTest.mouseClick(w.view, LEFT, NONE, w.at(s.world_of(w.named("Shoulder").id)[:3, 3]))
+        w.spin()
+        self.assertEqual(s.selection, (w.named("Robot Arm").id,))
+        for mode in ("Solid", "Wireframe", "Unlit", "Lit"):
+            w.trigger(f"mode_{mode}")
+            self.assertEqual(w.shell.shading.currentText(), mode)
+        times = []
+        for i in range(60):
+            w.view.camera = w.view.camera.orbit(0.05, 0)
+            w.view.grabFramebuffer()
+            times.append(w.view.frame_ms)
+        self.assertLess(np.median(times), 33)
+
+    def test_simulation(self):
+        w, s = self.w, self.w.session
+        w.shell.set_workspace("simulation")
+        w.choose("Crate")
+        source = (s.info, s.handle, s.project.manifest)
+        start = s.world_of(w.named("Crate").id)[:3, 3].copy()
+        w.trigger("run")
+        w.until(lambda: s.run_tick >= 30)
+        self.assertIn("running", w.shell.facts.text())
+        self.assertFalse(w.shell.properties.body_.mass.isEnabled())
+        w.trigger("pause")
+        tick = s.run_tick
+        w.trigger("step")
+        self.assertEqual(s.run_tick, tick + 1)
+        moved = s.world_of(w.named("Crate").id)[:3, 3]
+        self.assertGreater(np.linalg.norm(moved - start), 0.05)
+        self.assertFalse(w.shell.properties.transform.position.isEnabled())
+        self.assertIn("Paused", w.shell.banner.text())
+        s.scrub(0)
+        np.testing.assert_allclose(s.world_of(w.named("Crate").id)[:3, 3], start, atol=1e-9)
+        w.trigger("run")
+        w.until(lambda: s.playing is None, 20)
+        self.assertEqual(s.run.tick, 240)
+        self.assertIn("Finished", w.shell.banner.text())
+        self.assertTrue(any(kind == "contact.enter" for _, kind, *_ in s.run.events))
+        first = s.run.digest()
+        w.shell.docks["metrics"].raise_()
+        w.spin(0.1)
+        self.assertGreater(w.shell.metrics.table.topLevelItemCount(), 5)
+        self.assertEqual(w.shell.metrics.events.topLevelItemCount(), len(s.run.events))
+        w.trigger("reset")
+        self.assertEqual((s.run_tick, s.run.tick), (0, 0))
+        s.run.advance(240)
+        self.assertEqual(s.run.digest(), first)
+        w.shell.scenario.seed.setValue(43)
+        w.spin()
+        self.assertIsNone(s.run)
+        w.trigger("step")
+        s.run.advance(239)
+        self.assertNotEqual(s.run.digest(), first)
+        w.shell.scenario.change(scenario="rig-motion")
+        w.trigger("step")
+        s.run.advance(100)
+        s.scrub(100)
+        self.assertEqual((s.info, s.handle, s.project.manifest), source)
+        self.assertIn("Source unchanged", w.shell.facts.text())
+        w.trigger("stop") if w.shell.actions_["stop"].isEnabled() else None
+        self.assertIsNone(s.run)
+        self.assertEqual(self.errors(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

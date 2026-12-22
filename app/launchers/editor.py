@@ -8,15 +8,21 @@ from ...bootstrap import main as launch
 from ...utils.engine_errors import EngineError
 
 
-def compose(folder, link, options=None):
-    """Build the window on one preference folder. Returns (application, window)."""
+def require_toolkit():
+    """The editor packages are optional. Say so before anything else starts."""
     try:
         import moderngl  # noqa: F401
-        from PySide6.QtCore import QLocale
-        from PySide6.QtGui import QIcon, QSurfaceFormat
-        from PySide6.QtWidgets import QApplication
+        import PySide6.QtOpenGLWidgets  # noqa: F401
     except ImportError as exc:
         raise EngineError("capability", reason="editor_toolkit") from exc
+
+
+def compose(folder, link, options=None):
+    """Build the window on one preference folder. Returns (application, window)."""
+    from PySide6.QtCore import QLocale
+    from PySide6.QtGui import QIcon, QSurfaceFormat
+    from PySide6.QtWidgets import QApplication
+
     from ..panels.console import Feed
     from ..shell import theme
     from ..shell.editor_shell import Shell
@@ -58,6 +64,7 @@ def compose(folder, link, options=None):
 
 def start(worker_options, options):
     """Open the window and return its exit status."""
+    require_toolkit()
     from ..._logging.logger import LoggingSettings, configure_logging, get_logger, shutdown_logging
     from ...settings import load_settings
 

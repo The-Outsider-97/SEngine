@@ -229,7 +229,7 @@ class MaterialSection(Section):
         self.empty = note("This object has no surface.")
         self.form.addRow(self.empty)
         self.every = False
-        self.more = button("down", action=self.expand)
+        self.more = button("down", tip="Show or hide the smaller materials", action=self.expand)
         self.more.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.form.addRow(self.more)
 
@@ -265,7 +265,8 @@ class MaterialSection(Section):
         self.more.setIcon(theme.icon("up" if self.every else "down"))
         while len(self.rows) < len(order):
             chip = QToolButton()
-            chip.setIconSize(QSize(28, 28))
+            chip.setIconSize(QSize(24, 24))
+            chip.setStyleSheet("padding: 1px;")
             chip.setToolTip("Edit this material")
             chip.setAccessibleName("Edit material")
             combo = Choice("Material")
@@ -283,7 +284,7 @@ class MaterialSection(Section):
             key = order[i]
             self.rows[i] = (chip, combo, key)
             colour = materials[key].base_color if key in materials else (0.6, 0.62, 0.65)
-            chip.setIcon(QIcon(theme.swatch(colour, 28)))
+            chip.setIcon(QIcon(theme.swatch(colour, 24)))
             chip.setEnabled(session.editable and key in materials)
             combo.fill([("Default surface", None)] + [(m.name or "Unnamed", m.id) for m in session.info.materials], key)
             combo.setEnabled(session.editable)
@@ -625,9 +626,10 @@ class JointSection(Section):
             self.commit(label, rig_editor.change_joint(rig, self.panel.object.id, **values))
         except EngineError as exc:
             self.panel.session.noticed.emit("warning", f"{label}: {exc}")
-            self.refresh(self.panel.object)
+            self.panel.refresh()
 
     def choose(self, kind):
+        """Make the object a joint of this kind, or no joint."""
         session, obj = self.panel.session, self.panel.object
         rig, joint = edit_rig(session.info), self.joint()
         if kind == (joint.kind if joint else None):

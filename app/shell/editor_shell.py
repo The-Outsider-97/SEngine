@@ -32,6 +32,7 @@ from .dialogs import SHORTCUTS, ConnectionDialog, ProjectDialog
 
 log = logging.getLogger("sengine.editor")
 LAYOUT_VERSION = 1
+MIN_WIDTH = {"outliner": 200, "scenario": 200, "properties": 330, "timeline": 460, "replay": 400}
 FILTER = "SGEO documents (*.sgeo)"
 
 
@@ -312,6 +313,7 @@ class Shell(QMainWindow):
             plain = name in ("undo", "redo")
             item = self.tool(self.actions_[name], icon_only=plain)
             item.setProperty("framed", workspace.framed and not plain)
+            item.setProperty("labelled", not plain and name not in ("local", "world"))
             item.setMinimumHeight(32)
             row.addWidget(item)
             if name in ("local", "world"):
@@ -321,6 +323,18 @@ class Shell(QMainWindow):
                     row.addSpacing(-8 if workspace.framed else -2)
         row.addStretch()
         return bar
+
+    def _fit(self):
+        """Drop button labels while the command bar is narrower than they need."""
+        for bar in self.bars.values():
+            row = bar.layout()
+            wide = [w for w in bar.findChildren(QToolButton) if w.property("labelled")]
+            for style in (Qt.ToolButtonStyle.ToolButtonTextBesideIcon, Qt.ToolButtonStyle.ToolButtonIconOnly):
+                for w in wide:
+                    w.setToolButtonStyle(style)
+                row.invalidate()
+                if row.sizeHint().width() <= self.width():
+                    break
 
     def tool(self, action, icon_only=False):
         out = QToolButton()
@@ -484,6 +498,7 @@ class Shell(QMainWindow):
                      "diagnostics"):
             dock = QDockWidget(name.capitalize(), self)
             dock.setObjectName(name)
+            getattr(self, name).setMinimumWidth(MIN_WIDTH.get(name, 0))
             dock.setWidget(getattr(self, name))
             dock.setTitleBarWidget(DockTitle(dock))
             for signal in (dock.dockLocationChanged, dock.topLevelChanged, dock.visibilityChanged):
@@ -511,6 +526,11 @@ class Shell(QMainWindow):
         for dock in self.docks.values():
             dock.setFloating(False)
             self.removeDockWidget(dock)
+        for name, dock in self.docks.items():
+            if name not in workspace.panels:
+                # Saved layouts only stay exact when they know every panel, hidden ones too.
+                self.addDockWidget(LEFT, dock)
+                dock.hide()
         last = {}
         for name, (area, _title) in workspace.panels.items():
             dock = self.docks[name]
@@ -566,6 +586,9 @@ class Shell(QMainWindow):
         stored = self.prefs.layout(f"layout.{name}")
         if not (stored and self.restoreState(stored, LAYOUT_VERSION)):
             self.default_layout(workspace)
+        for key, dock in self.docks.items():
+            if key not in workspace.panels:
+                dock.hide()
         if name == "rigging" and self.viewport.tool == SCALE:
             self.actions_[SELECT].trigger()
         grid = self.prefs.get(f"grid.{name}", name == "rigging")
@@ -689,6 +712,7 @@ class Shell(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._fit()
         w, h, n = self.width(), self.height(), 5
         e = Qt.Edge
         for grip, edges in self.grips:

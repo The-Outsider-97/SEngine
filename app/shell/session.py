@@ -15,6 +15,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from ... import bootstrap
+from ..._native import NativeError
 from ...api.contracts.requests import Distance
 from ...api.endpoints.documents import Documents
 from ...commands.dispatcher import authorize
@@ -117,7 +118,7 @@ class Session(QObject):
         self.run = None
         self.run_tick = 0
         self.workspace = getattr(self, "workspace", "scene")
-        self._posing = None
+        self._posing = self._good = None
 
     # ---- Background work ----
 
@@ -597,8 +598,8 @@ class Session(QObject):
     def _player(self):
         """Cached evaluator for the shown document, clip and live overrides."""
         clip = self.clip if self.workspace == "rigging" else None
-        key = (id(self.info), clip.id if clip else None, tuple(self.overrides.items()))
-        if self._posing is None or self._posing[0] != key:
+        key = (self.info, clip, self.overrides)
+        if self._posing is None or any(a is not b for a, b in zip(self._posing[0], key)):
             locals = {k: tuple(np.asarray(v).flat) for k, v in self.overrides.items()}
             self._posing = (key, Player(self.info, clip=clip, locals=locals))
         return self._posing[1]
@@ -607,7 +608,14 @@ class Session(QObject):
         """Object world matrices in metres, visibility and joint values, as displayed."""
         if self.info is None:
             return np.zeros((0, 4, 4)), [], {}
-        return self._player().evaluate(self.time if self.workspace == "rigging" else 0.0, self.joints)
+        try:
+            self._good = self._player().evaluate(self.time if self.workspace == "rigging" else 0.0, self.joints)
+        except NativeError:
+            # An edit can predict a pose that SLAI is about to reject, such as a curve that
+            # overshoots a joint limit. Keep the last valid pose until the commit reports it.
+            if self._good is None or len(self._good[0]) != len(self.info.objects):
+                raise
+        return self._good
 
     def frames(self):
         """(draw matrices in compiled object order, hidden objects)."""

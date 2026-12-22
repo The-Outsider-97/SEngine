@@ -430,10 +430,17 @@ class RealWorker(unittest.TestCase):
             w.call(query())
 
     def test_unsupported_modes(self):
+        # The editor command needs its toolkit, so run it as if that were not installed.
+        hide = "import sys, runpy; sys.modules['PySide6'] = None; sys.argv = ['sengine', {!r}]; "
         for command in ("editor", "training"):
             r = subprocess.run(
-                [sys.executable, "-I", "-m", "slai_engine", command],
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    hide.format(command) + "runpy.run_module('slai_engine', run_name='__main__')",
+                ],
                 capture_output=True,
-                timeout=5,
+                timeout=15,
             )
             self.assertEqual(json.loads(r.stderr)["error"]["code"], "capability")

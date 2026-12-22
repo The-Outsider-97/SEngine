@@ -86,7 +86,7 @@ class Tracks(QWidget):
         return out
 
     def names(self):
-        return min(NAMES, max(130, self.width() // 4))
+        return min(NAMES, max(250, self.width() // 4))
 
     def span(self):
         return self.session.clip.duration if self.session.clip else 1.0
@@ -345,6 +345,13 @@ class Tracks(QWidget):
     def cancel(self):
         self.drag = None
         self.update()
+
+    def event(self, event):
+        # Window shortcuts such as Delete act on objects. With keys selected they belong here.
+        if event.type() == event.Type.ShortcutOverride and event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Home):
+            event.accept()
+            return True
+        return super().event(event)
 
     def keyPressEvent(self, event):
         key, session = event.key(), self.session
