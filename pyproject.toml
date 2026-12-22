@@ -10,6 +10,9 @@ readme = "README.md"
 requires-python = ">=3.10,<3.13"
 dependencies = ["numpy>=1.26,<3", "mujoco==3.3.7", "PyYAML>=6,<7", "pydantic>=2.10,<3"]
 
+[project.optional-dependencies]
+editor = ["PySide6-Essentials>=6.8,<7", "moderngl>=5.12,<6"]
+
 [project.scripts]
 sengine = "slai_engine.__main__:main"
 
@@ -43,6 +46,7 @@ packages = [
     "slai_engine.geometry",
     "slai_engine.integrations",
     "slai_engine.integrations.slai",
+    "slai_engine.library",
     "slai_engine.packaging",
     "slai_engine.projects",
     "slai_engine.rigging",
@@ -81,6 +85,7 @@ include-package-data = false
 "slai_engine.geometry" = "src/slai_engine/geometry"
 "slai_engine.integrations" = "src/slai_engine/integrations"
 "slai_engine.integrations.slai" = "src/slai_engine/integrations/slai"
+"slai_engine.library" = "library"
 "slai_engine.packaging" = "src/slai_engine/packaging"
 "slai_engine.projects" = "src/slai_engine/projects"
 "slai_engine.rigging" = "src/slai_engine/rigging"
@@ -93,3 +98,5 @@ include-package-data = false
 
 [tool.setuptools.package-data]
 "slai_engine.configs" = ["*.yaml", "slai.lock.json"]
+"slai_engine.editor" = ["resources/sengine.svg"]
+"slai_engine.library" = ["index.json", "*/*.sgeo"]

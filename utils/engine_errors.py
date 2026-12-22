@@ -87,6 +87,8 @@ REASONS = MappingProxyType({
     "body_mesh": Reason("validation", "The object has no mesh to fit. Set a box or sphere size."),
     "body_nested": Reason("validation", "An object carried by a moving body cannot have its own collider."),
     "body_scale": Reason("validation", "A collider cannot be mirrored, sheared or scaled by animation."),
+    "editor_toolkit": Reason("capability", "Install the editor extra: pip install sengine[editor]."),
+    "file_diverged": Reason("conflict", "The file changed outside SEngine since its last checkpoint."),
     "invalid_envelope": Reason("validation", "Invalid engine error envelope."),
 })
 

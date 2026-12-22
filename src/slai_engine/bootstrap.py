@@ -21,6 +21,15 @@ from .utils.model_loader import verify_models
 from .utils.temp_loader import load_template
 
 
+def make_worker(project, settings, root, python, state_dir, key, *, edit_documents=False):
+    """One worker per project, with private state outside the project by default."""
+    identity = {"root": str(project.root), "project": str(project.manifest.project)}
+    default = Path.home() / ".sengine" / "workers" / digest(canonical_bytes(identity))
+    return Worker(
+        project, settings, root, python, state_dir or default, key, edit_documents=edit_documents
+    )
+
+
 @contextmanager
 def application(*, root, python, state_dir, key, edit_documents=False, **options):
     with ExitStack() as stack:
@@ -37,25 +46,8 @@ def application(*, root, python, state_dir, key, edit_documents=False, **options
             raise EngineError("project")
         project = Project(options["project"])
         stack.callback(project.close)
-        worker = Worker(
-            project,
-            settings,
-            root,
-            python,
-            state_dir
-            or Path.home()
-            / ".sengine"
-            / "workers"
-            / digest(
-                canonical_bytes(
-                    {
-                        "root": str(project.root),
-                        "project": str(project.manifest.project),
-                    }
-                )
-            ),
-            key,
-            edit_documents=edit_documents,
+        worker = make_worker(
+            project, settings, root, python, state_dir, key, edit_documents=edit_documents
         )
         stack.callback(worker.stop)
         worker.start()
@@ -78,7 +70,11 @@ def runtime(command, options, worker_options, ticks=None):
             ).decode()
         )
         return 0
-    if command in {"editor", "training"}:
+    if command == "editor":
+        from .editor.launchers.editor import start
+
+        return start(worker_options, options)
+    if command == "training":
         raise EngineError("capability")
     if command == "version":
         print(canonical_bytes(dict(version=version("sengine"), protocol=1)).decode())
@@ -163,7 +159,7 @@ def run(argv=None):
     parser.add_argument(
         "command",
         nargs="?",
-        help="validate, version, schema, create, health, smoke, worker or player",
+        help="validate, version, schema, create, health, smoke, worker, player or editor",
     )
     for flag in ("slai-root", "worker-python", "state-dir", "key-file"):
         parser.add_argument("--" + flag, type=Path)

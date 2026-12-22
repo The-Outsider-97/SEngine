@@ -190,6 +190,7 @@ class Style:
 
     mode: str = LIT
     grid: bool = True
+    level: float = 0.0  # height of the grid
     selected: frozenset = frozenset()
     hidden: frozenset = frozenset()
     lines: tuple = ()  # (points (n, 2, 3), rgba)
@@ -464,7 +465,7 @@ class Renderer:
             origin = np.round(np.array(camera.target)[:2] / step / 10) * step * 10
             t = np.arange(-half, half + 1) * step
             reach = half * step
-            z = 0.0005 * camera.distance
+            z = style.level + 0.0005 * camera.distance
             rows = []
             for axis in (0, 1):
                 a, b = np.zeros((len(t), 3)), np.zeros((len(t), 3))
@@ -476,8 +477,11 @@ class Renderer:
             segments = np.concatenate(rows)
             colours = np.where(strong[:, None], (0.30, 0.36, 0.42, 0.55), (0.24, 0.29, 0.34, 0.28))
             self._segments(segments, colours, reach)
-        for segments, colour in style.lines:
-            self._segments(np.asarray(segments), np.tile(colour, (len(segments), 1)), 0.0)
+        if style.lines:
+            self.ctx.disable(moderngl.DEPTH_TEST)
+            for segments, colour in style.lines:
+                self._segments(np.asarray(segments), np.tile(colour, (len(segments), 1)), 0.0)
+            self.ctx.enable(moderngl.DEPTH_TEST)
 
     def _segments(self, segments, colours, fade):
         if not len(segments):
