@@ -82,7 +82,7 @@ jobs:
       - run: |
           "$EDITOR/python" -m unittest discover -s tests_py -v
       - run: |
-          "$EDITOR/sengine" schema | tr -d '\r' | diff - api/schemas/v1.json
+          "$EDITOR/sengine" schema | diff --strip-trailing-cr - api/schemas/v1.json
   native:
     strategy:
       matrix:
