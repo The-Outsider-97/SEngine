@@ -90,6 +90,7 @@ REASONS = MappingProxyType({
     "short_write": Reason("storage", "The complete output could not be staged. Check storage capacity."),
     "run_bodies": Reason("validation", "Give at least one object a rigid body or a collider."),
     "run_clip": Reason("validation", "Activate an animation clip with keys before running this scenario."),
+    "run_joints": Reason("validation", "Add a rig with a joint that moves a collider before running this scenario."),
     "run_length": Reason("capability", "Shorten the run or use a larger fixed step."),
     "body_shape": Reason("validation", "A rigid body needs a collider."),
     "body_mesh": Reason("validation", "The object has no mesh to fit. Set a box or sphere size."),

@@ -1,6 +1,6 @@
 """One recorded physics run of a compiled document. It never writes to the document."""
 
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from hashlib import sha256
 from time import perf_counter_ns
 
@@ -13,7 +13,9 @@ from ..rigging.animation import Player, clip_of
 from ..utils.engine_errors import EngineError
 from .solids import outline
 
-RECORD_LIMIT = 256 << 20
+RECORD_LIMIT = 256 << 20  # bytes of recorded poses and measurements
+EVENT_LIMIT = 100_000  # recorded contacts. Later ones are only counted
+TICK_BYTES = 480  # one tick beside its poses
 PUSH_SECONDS = 0.2
 PUSH = (10.0, 18.0)  # metres per second squared
 
@@ -66,9 +68,9 @@ class Run:
         self.unposed = np.linalg.inv(still) @ self.rest
         self._build(info, clip)
         self.total = settings.ticks
-        if self.total * max(1, len(self.parts)) * 128 > RECORD_LIMIT:
+        if self.total * (max(1, len(self.parts)) * 128 + TICK_BYTES) > RECORD_LIMIT:
             raise EngineError("capability", reason="run_length")
-        self.frames, self.stats, self.events = [], [], []
+        self.frames, self.stats, self.events, self.missed = [], [], [], 0
         self.reset()
 
     def _build(self, info, clip):
@@ -164,47 +166,62 @@ class Run:
     @property
     def tick(self):
         """Last simulated tick."""
-        return len(self.frames) - 1
+        return max(0, len(self.frames) - 1)
 
     @property
     def finished(self):
         return self.tick >= self.total
 
+    def _matrices(self, snapshot):
+        return snapshot.matrices().reshape(-1, 4, 4)
+
     def _record(self, snapshot, elapsed):
-        self.frames.append(snapshot.matrices().reshape(-1, 4, 4))
+        """Publish a tick. Readers on other threads see it complete or not at all."""
+        frame = self._matrices(snapshot)
+        frame.setflags(write=False)
+        self.trail.update(frame.tobytes())
         s = snapshot.stats
-        self.stats.append(Tick(s.contacts, s.depth, s.kinetic, s.potential, elapsed))
+        now = Tick(s.contacts, s.depth, s.kinetic, s.potential, elapsed)
+        self.stats.append(now)
+        self.peak = Tick(*map(max, zip(astuple(now), astuple(self.peak)))) if self.peak else now
+        self.busy += elapsed
         for e in snapshot.events:
-            self.events.append((e.tick, e.kind, self.names[e.a.slot], self.names[e.b.slot]))
+            if len(self.events) < EVENT_LIMIT:
+                self.events.append((e.tick, e.kind, self.names[e.a.slot], self.names[e.b.slot]))
+            else:
+                self.missed += 1
+        self.frames.append(frame)
 
     def reset(self):
         """Back to tick zero with the same seed, so the same run follows."""
         self.world.stop()
         self.world.start()
-        self.frames.clear()
-        self.stats.clear()
-        self.events.clear()
+        self.frames, self.stats, self.events, self.missed = [], [], [], 0
+        self.trail, self.peak, self.busy = sha256(), None, 0
         self._record(self.world.snapshot(), 0)
+
+    def _commands(self, tick):
+        """Forces, kinematic motions and joint drives of the next tick."""
+        forces = self.pushes if tick * self.settings.dt < PUSH_SECONDS else []
+        motions = []
+        if self.player.clip:
+            time = min((tick + 1) * self.settings.dt, self.player.duration)
+            pose = self.player.evaluate(time)[0] @ self.unposed
+            motions = [
+                native.Motion(h, tuple(_rigid(pose[row] @ offset).flat))
+                for h, part, row, offset in zip(self.handles, self.parts, self.rows, self.offsets)
+                if part.kinematic
+            ]
+        return forces, motions, []
 
     def advance(self, count=1):
         """Simulate up to `count` ticks. Returns how many ran."""
         done = 0
         while done < count and not self.finished:
             tick = self.tick
-            forces = self.pushes if tick * self.settings.dt < PUSH_SECONDS else []
-            motions = []
-            if self.player.clip:
-                time = min((tick + 1) * self.settings.dt, self.player.duration)
-                pose = self.player.evaluate(time)[0] @ self.unposed
-                motions = [
-                    native.Motion(h, tuple(_rigid(pose[row] @ offset).flat))
-                    for h, part, row, offset in zip(
-                        self.handles, self.parts, self.rows, self.offsets
-                    )
-                    if part.kinematic
-                ]
+            commands = self._commands(tick)
             began = perf_counter_ns()
-            snapshot = self.world.step(self.world.snapshot().stamp, 1, forces, motions)
+            snapshot = self.world.step(self.world.snapshot().stamp, 1, *commands)
             self._record(snapshot, perf_counter_ns() - began)
             done += 1
         return done
@@ -231,7 +248,7 @@ class Run:
 
     def digest(self):
         """Equal for equal trajectories, so a repeated run can be compared."""
-        return sha256(np.array(self.frames).tobytes()).hexdigest()
+        return self.trail.copy().hexdigest()
 
     def close(self):
         self.world.stop()

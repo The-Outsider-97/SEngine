@@ -1,7 +1,13 @@
 """Recorded runs of real compiled documents on the native runtime."""
 
 import os
+import queue
+import threading
+import time
+import tracemalloc
 import unittest
+from hashlib import sha256
+from unittest import mock
 from uuid import uuid4
 
 import numpy as np
@@ -12,7 +18,12 @@ from slai_engine.domain.contracts.rig import Clip, Joint, Keyframe, Rig, Track
 from slai_engine.domain.contracts.simulation import RunSettings
 from slai_engine.utils.engine_errors import EngineError
 
+from slai_engine.assets import library
+from slai_engine.rigging.animation import Player, clip_of
+from slai_engine.simulation.articulated import run_of
+from slai_engine.simulation.live import LiveRun
 from slai_engine.simulation.run import Run
+from slai_engine.simulation.solids import RAYS, directions, hull
 import test_documents
 
 
@@ -129,3 +140,97 @@ class Simulation(unittest.TestCase):
         with self.assertRaises(EngineError) as err:
             Run(d.compile(bare)[0], RunSettings())
         self.assertEqual(err.exception.reason, "run_bodies")
+
+    def test_limits(self):
+        """F10 and F12: what a run and a hull may use does not grow with the scene or the mesh."""
+        _, asset = self.scene()
+        run = Run(asset, RunSettings(duration=1.0))
+        with mock.patch("slai_engine.simulation.run.EVENT_LIMIT", 1):
+            run.advance(60)
+        self.assertEqual((len(run.events), run.missed > 0), (1, True))
+        self.assertEqual(run.digest(), sha256(np.array(run.frames).tobytes()).hexdigest())
+        with self.assertRaises(ValueError):
+            run.frames[0][0, 0, 0] = 1.0  # a published tick never changes
+        with mock.patch("slai_engine.simulation.run.RECORD_LIMIT", 1 << 16), self.assertRaises(EngineError) as err:
+            Run(asset, RunSettings(duration=100.0))
+        self.assertEqual(err.exception.reason, "run_length")
+        points = np.random.default_rng(0).standard_normal((300_000, 3))
+        points /= np.linalg.norm(points, axis=1)[:, None]
+        tracemalloc.start()
+        found = hull(points)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        self.assertLess(peak, 120 << 20)  # all products at once would need 590 MB
+        rays = directions(RAYS)
+        np.testing.assert_array_equal(found, np.unique(found, axis=0))
+        # The support in every tested direction is the one of the whole mesh.
+        np.testing.assert_allclose((found @ rays.T).max(0), np.max([(p @ rays.T).max(0) for p in np.array_split(
+            points, 50)], axis=0), atol=1e-12)
+
+    def test_owner_thread(self):
+        """F09: the native world lives on its own thread, and the caller never waits for ticks it did not ask for."""
+        _, asset = self.scene()
+        ready = queue.Queue()
+        live = LiveRun(asset, RunSettings(duration=2.0), lambda *a: ready.put(a))
+        self.addCleanup(live.close)
+        self.assertEqual(ready.get(timeout=20), (live, None))
+        self.assertNotEqual(live.thread.ident, threading.get_ident())
+        live.want(40)
+        end = time.monotonic() + 10
+        while live.tick < 40 and time.monotonic() < end:
+            time.sleep(0.005)
+        self.assertEqual(live.hold(), 40)
+        self.assertEqual(live.advance(1000), 80)
+        whole = Run(asset, RunSettings(duration=2.0))
+        whole.advance(1000)
+        self.assertEqual(live.digest(), whole.digest())
+        with self.assertRaises(AttributeError):
+            live.world  # the native world is not for other threads
+        live.reset()
+        self.assertEqual(live.tick, 0)
+        live.close()
+        self.assertTrue(live.join(10))
+        with self.assertRaises(EngineError):
+            live.advance()
+        failed = LiveRun(asset, RunSettings(scenario="rig-motion"), lambda *a: ready.put(a))
+        self.assertEqual(ready.get(timeout=20)[1].reason, "run_clip")
+        self.assertTrue(failed.join(10))
+
+
+@unittest.skipUnless(os.getenv("SLAI_WORKER_PYTHON"), "requires installed worker")
+class PhysicalJoints(unittest.TestCase):
+    """F07: the rig as a mechanism. A replay of the clip would reach its keys whatever the physics says."""
+
+    setUp = test_documents.DocumentsTest.setUp
+
+    def cell(self):
+        return self.d.compile(self.d.copy(library.read("environments/test_cell.sgeo"), "Cell", approved=True))[0]
+
+    def test_clip_and_gravity(self):
+        asset = self.cell()
+        names = {o.name: o.id for o in asset.info.objects}
+        settings = RunSettings(scenario="articulated", duration=2.0)
+        run = run_of(asset, settings)
+        run.advance(1000)
+        player = Player(asset.info, clip=clip_of(asset.info.rig))
+        wanted = player.evaluate(2.0)[2]
+        for joint in ("Shoulder", "Elbow", "Wrist"):
+            self.assertAlmostEqual(run.joint(run.tick, names[joint])[0], wanted[names[joint]], delta=0.06)
+        self.assertGreater(abs(run.joint(run.tick, names["Shoulder"])[2]), 50)  # it carries the arm
+        rest = {s.id: np.reshape(s.frame, (4, 4)) for s in asset.index.surfaces}
+        np.testing.assert_allclose(run.matrices(0)[run.order.index(names["Plinth"])], rest[names["Plinth"]], atol=1e-8)
+        for oid in run.order:
+            np.testing.assert_allclose(
+                run.matrices(0)[run.order.index(oid)], player.evaluate(0)[0][player.nodes[oid]] @ np.linalg.inv(
+                    Player(asset.info).evaluate(0)[0][player.nodes[oid]]) @ rest[oid], atol=1e-6)
+        limp = run_of(asset, settings.model_copy(update={"motors": "off"}))
+        limp.advance(1000)
+        height = [r.matrices(r.tick)[r.order.index(names["Palm"])][2, 3] for r in (run, limp)]
+        self.assertGreater(height[0], height[1] + 0.2)
+        again = run_of(asset, settings)
+        again.advance(1000)
+        self.assertEqual(again.digest(), run.digest())
+
+
+if __name__ == "__main__":
+    unittest.main()

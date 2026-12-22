@@ -31,7 +31,7 @@ from ...projects.project_manager import Project
 from ...rigging.animation import Player, clip_of
 from ...rigging.rig_editor import pose_joint
 from ...settings import load_settings
-from ...simulation.run import Run
+from ...simulation.live import LiveRun
 from ...utils.engine_errors import EngineError, classify
 from ...utils.engine_helpers import atomic_write, digest, project_path
 from .studio import Studio
@@ -89,6 +89,7 @@ class Session(QObject):
     noticed = Signal(str, str)  # level, text
     files = Signal()
     _finished = Signal(object)
+    _built = Signal(object, object)  # a run that is ready, or the reason why it is not
 
     def __init__(self, prefs, connection=Connection(), options=None):
         super().__init__()
@@ -96,6 +97,8 @@ class Session(QObject):
         self.options = options or {}
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sengine-editor")
         self._finished.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
+        self._built.connect(self._run_ready, Qt.ConnectionType.QueuedConnection)
+        self.building = self._then = None  # a run in preparation and what to do with it
         self.queue = []
         self.project = self.documents = None
         self.scope = object()  # replaced whenever a project opens or closes
@@ -135,6 +138,7 @@ class Session(QObject):
         self.run_tick = 0
         self.workspace = getattr(self, "workspace", "scene")
         self._posing = self._good = None
+        self.pace, self._pacing, self._edge = None, [0.0, 0.0], True
 
     # ---- Background work ----
 
@@ -795,15 +799,16 @@ class Session(QObject):
             if not count:
                 return
             self._debt -= count * self.run.settings.dt
-            try:
-                if self.run_tick < self.run.tick:  # replaying what is recorded
-                    self.run_tick = min(self.run.tick, self.run_tick + count)
-                else:
-                    self.run.advance(count)
-                    self.run_tick = self.run.tick
-            except Exception as exc:  # a native failure stops the preview, not the editor
-                self._run_failed(exc)
+            if self.run.error is not None:  # a native failure stops the preview, not the editor
+                self._run_failed(self.run.error)
                 return
+            # Shown time follows the clock. A scene that is too slow for it runs slower, it does not pile up.
+            wanted = min(self.run.total, self.run_tick + count)
+            self._edge = wanted >= self.run.tick  # not a replay of older ticks
+            self.run.want(max(wanted, self.run.tick))
+            shown = min(wanted, self.run.tick)
+            self._paced(elapsed, shown - self.run_tick)
+            self.run_tick = shown
             if self.run_tick >= self.run.total:
                 self.playing = None
                 self.clock.stop()
@@ -821,39 +826,63 @@ class Session(QObject):
         log.error("simulation: %s", error, exc_info=exc if error.code == "internal" else None)
         self.noticed.emit("error", f"Simulation: {error}")
 
-    def _prepare_run(self):
+    def _paced(self, seconds, ticks):
+        """Measured speed of the preview over about half a second. 1 is real time."""
+        self._pacing[0] += seconds
+        self._pacing[1] += ticks * self.run.settings.dt
+        if self._pacing[0] >= 0.5:
+            self.pace, self._pacing = self._pacing[1] / self._pacing[0], [0.0, 0.0]
+
+    def _prepare_run(self, then):
+        """Whether a run is there. Otherwise build one on its own thread and call `then` afterwards."""
         if self.run is not None:
             return True
         if self.asset is None or self.pending:
             self.noticed.emit("info", "Wait for the current edit to finish.")
             return False
-        try:
-            self.run = Run(self.asset, self.run_settings)
-        except Exception as exc:
-            self.run = None
-            self._run_failed(exc)
-            return False
-        self.run_tick = 0
+        self._then = then
+        if self.building is None:
+            self.building = LiveRun(self.asset, self.run_settings, self._built.emit)
+            self.playback.emit()
+        return False
+
+    def _run_ready(self, live, error):
+        if live is not self.building:  # cancelled meanwhile
+            live.close()
+            return
+        self.building, then, self._then = None, self._then, None
+        if error is not None:
+            self._run_failed(error)
+            return
+        self.run, self.run_tick = live, 0
         for part in self.run.parts:
             if part.shape == "convex" and len(self.asset.buffers[part.object][0]) > len(part.hull):
                 log.info("convex collider of %s uses %d support points",
                          self.object(part.object).name, len(part.hull))
-        return True
+        self.playback.emit()
+        self.posed.emit()
+        if then is not None:
+            then()
 
     def play_run(self):
-        if self._prepare_run():
+        if self._prepare_run(self.play_run):
             if self.run_tick >= self.run.total:
                 self.run_tick = 0
             self.playing = "run"
             self._start_clock()
 
     def pause(self):
+        if self.playing == "run" and self.run is not None and not self.run.error:
+            newest = self.run.hold()
+            if self._edge:
+                self.run_tick = newest
+        self._then = None
         self.playing = None
         self._start_clock()
         self.posed.emit()
 
     def step_run(self):
-        if not self._prepare_run():
+        if not self._prepare_run(self.step_run):
             return
         self.playing = None
         try:
@@ -888,6 +917,9 @@ class Session(QObject):
             self.play_run()
 
     def discard_run(self):
+        if self.building is not None:
+            self.building.close()
+            self.building = self._then = None
         if self.run is not None:
             self.run.close()
             self.run = None
