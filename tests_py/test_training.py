@@ -30,6 +30,7 @@ from slai_engine.settings import load_settings
 from slai_engine.training import environment_adapter
 from slai_engine.training.environment_adapter import Lanes, LearningJob
 from slai_engine.training.model_registry import compare, measured
+from slai_engine.utils import host
 from slai_engine.utils.engine_errors import EngineError
 from slai_engine.utils.engine_helpers import canonical_bytes, digest
 
@@ -51,7 +52,7 @@ def small(updates=4, lanes=8, every=2, episodes=6, parameters=BALL, **learner):
 class Bench:
     """One project with its lab."""
 
-    def __init__(self, base, name="p", training=True):
+    def __init__(self, base, name="p", training=True, state=None):
         self.base = Path(base).resolve()
         key = self.base / "governance.key"
         if not key.exists():
@@ -60,7 +61,7 @@ class Bench:
         root = self.base / name
         self.project = Project(root) if root.exists() else Project.create(root)
         settings = load_settings(project=root)
-        self.state = self.base / f"{name}-state"
+        self.state = self.base / (state or f"{name}-state")
         self.args = ["--slai-root", os.environ["SLAI_ROOT"], "--worker-python", os.environ["SLAI_WORKER_PYTHON"],
                      "--key-file", str(key), "--state-dir", str(self.state)]
         self.lab = Lab(self.project, lambda allowed: make_worker(
@@ -543,10 +544,38 @@ class Boundaries(unittest.TestCase):
     def test_cancel_while_starting(self):
         bench = self.bench()
         job = bench.lab.train(small(), "Early")
-        threading.Timer(1.0, bench.lab.close).start()
+        while bench.lab.process is None or bench.lab.process.process is None:
+            time.sleep(0.01)
+        child = bench.lab.process.process
+        first = threading.Thread(target=bench.lab.close)
+        first.start()
+        while not bench.lab.closed:
+            time.sleep(0.001)
+        self.assertTrue(bench.lab.close())  # a second caller may not return before the worker has gone
+        self.assertIsNotNone(child.poll())
+        first.join(30)
         self.assertTrue(job.join(30))
         self.assertIn(job.progress.state, ("failed", "stopped"))
         self.assertEqual(bench.lab.registry.policies(), [])
+
+    def test_the_default_state_folder_is_not_too_deep(self):
+        """SLAI's checkpoint paths once passed the 260 characters that Windows allows."""
+        name = "a" * 64 + "-lab"
+        bench = self.bench(state="b" * max(1, 130 - len(str(self.base)) - len(name)) + "/" + name)
+        bench.state.parent.mkdir()
+        job = bench.lab.train(small(1, 2, 0, 2), "Deep")
+        self.assertTrue(job.join(120))
+        self.assertEqual(job.progress.state, "finished", job.progress.message)
+        policy = bench.lab.policy(job.model, bench.lab.registry.policy(job.model).best.checkpoint.version)
+        policy.stop()
+
+    def test_the_worker_can_print_any_character(self):
+        """SLAI prints check marks. On Windows its output once used a code page without them."""
+        host.private_directory(self.base / "state")
+        code = "import sys; print('\\u2714'); raise SystemExit(sys.stdout.encoding != 'utf-8' or not sys.flags.isolated)"
+        done = subprocess.run([os.environ["SLAI_WORKER_PYTHON"], *host.ISOLATED, "-c", code],
+                              env=host.worker_environment(self.base / "state"), stdout=subprocess.DEVNULL)
+        self.assertEqual(done.returncode, 0)
 
     def test_a_full_disk_stops_the_job_without_a_half_record(self):
         bench = self.bench()

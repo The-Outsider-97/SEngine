@@ -5,6 +5,7 @@ module owns the job: who may use it, for how long, for which environment, and th
 reward belongs to the decision that caused it.
 """
 
+import logging
 import secrets
 from collections import Counter
 from pathlib import Path
@@ -12,9 +13,11 @@ from pathlib import Path
 from slai_engine.api.contracts.responses import Authorised, Choice, Decisions, LearnerState, Saved
 from slai_engine.domain.contracts.training import Checkpoint, PolicyRef, Update
 from slai_engine.simulation.tasks import TASKS
+from slai_engine.utils import host
 from slai_engine.utils.engine_errors import EngineError
 from slai_engine.utils.engine_helpers import canonical_bytes, digest
 
+log = logging.getLogger("sengine.worker")
 GRANT_SECONDS = 600
 KEEP = 64  # versions listed in one reply
 QUOTA = 256  # versions of one policy
@@ -97,6 +100,7 @@ class Learning:
             return answer
         code = str(answer.get("code"))
         job.rejected[code[:60]] += 1
+        log.error("LearningAgent %s: %s: %s", item["op"], code[:60], str(answer.get("message"))[:500])
         if code == "checkpoint_integrity" or item["op"] == "restore":
             raise EngineError("asset")
         raise EngineError("internal")  # validated before: the session is no longer trustworthy
@@ -167,7 +171,8 @@ class Learning:
         }[msg.body.op](msg)
 
     def folder(self, msg, model):
-        return Path.cwd() / "policies" / msg.scope.project.hex / model.hex
+        # SLAI writes up to 142 more characters below this folder.
+        return host.long_path(Path.cwd() / "policies" / msg.scope.project.hex / model.hex)
 
     def start(self, msg):
         body = msg.body

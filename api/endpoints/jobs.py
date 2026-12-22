@@ -28,6 +28,7 @@ class Lab:
         self.trainer = self.runner = self._worker = None
         self.closed = False
         self._lock = threading.Lock()
+        self._closing = threading.Lock()
 
     # ---- Worker ----
 
@@ -105,17 +106,24 @@ class Lab:
         return job
 
     def close(self, timeout=20):
-        """Stop jobs, then the worker. Unsaved learning is lost, saved versions stay."""
-        busy = [job for job in (self.trainer, self.runner) if job is not None and job.active]
-        for job in busy:
-            job.stop()
-        with self._lock:
+        """Stop jobs, then the worker. Unsaved learning is lost, saved versions stay.
+
+        A second caller waits for the first, so the worker is gone whenever this returns.
+        """
+        with self._closing:
             self.closed = True
-            worker, self._worker = self._worker, None
-        if worker is not None and busy:
-            worker.cancel()  # do not wait for the answer that a job is waiting for
-        done = all(job.join(timeout) for job in (self.trainer, self.runner) if job is not None)
-        if worker is not None:
-            worker.stop()
-        return done
+            busy = [job for job in (self.trainer, self.runner) if job is not None and job.active]
+            for job in busy:
+                job.stop()
+            starting = self._worker
+            if starting is not None and busy:
+                starting.cancel()  # do not wait for a start or an answer that a job is waiting for
+            with self._lock:
+                worker, self._worker = self._worker, None
+            if worker is not None and worker is not starting and busy:
+                worker.cancel()
+            done = all(job.join(timeout) for job in (self.trainer, self.runner) if job is not None)
+            if worker is not None:
+                worker.stop()
+            return done
 
