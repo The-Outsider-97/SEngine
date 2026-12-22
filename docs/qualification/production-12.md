@@ -18,6 +18,8 @@ Two of the three skipped tests ran separately and passed: the SPADRA assets (SPA
 
 **After the complete runs.** Started without arguments, the editor had no SLAI connection and could not open any model. The tests had always passed the connection along. Commit `1fe2bdc` finds the documented installation, asks for what is missing and keeps naming the cause when a worker cannot start. It adds two tests, so there are 282. The complete suite did not run again on it. On Linux the modules with a window, test_isolation, test_foundation, test_bridge and test_audit passed. On Windows test_bridge, test_isolation and the two classes for the start of the editor passed on the installed wheel (SHA-256 `ef795be4de6f168b…`), and models opened with the saved connection and without any.
 
+**Clips in tasks and the new look.** Commit `3fd3553` was tested on a clean Linux build with every module. Three tests ran out of time while three groups shared four cores, and passed alone. On Windows eight modules ran on `eb77253`, one commit earlier: 157 tests, 152 passed, 5 skipped, 0 failed. The other modules did not run there. Screens in this record show the older colours.
+
 **Not verified:** GitHub Actions cannot start jobs because the account is locked by a billing issue. macOS is not supported.
 
 Commands, with `SLAI_ROOT` and `SLAI_WORKER_PYTHON` set as in the [setup](../SLAI_INTEGRATION.md#linux-installation) and a display for the window tests:
@@ -115,3 +117,4 @@ The specification names the findings F01 to F45 by section. It gives no separate
 - Exact repetition holds on one build. Windows and Linux learn different policies from the same seed.
 - Held-out seeds are fixed. Someone who trains many policies and keeps the best held-out result has selected on them. The program never does.
 - On Windows a very long path to the worker data stops the worker while it loads a document. Keep that folder near the start of a drive or in the user folder.
+- Policies belong to the folder of their project on one computer. In a copied or moved project they are refused with "Invalid asset." Move them with an exported package.
