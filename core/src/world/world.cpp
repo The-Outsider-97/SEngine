@@ -27,8 +27,10 @@ void validate(const Scene &scene, Id world) {
             e.mass <= 1e5 && e.friction >= 0 && e.friction <= 10 &&
             e.restitution >= 0 && e.restitution <= 1 && e.camera_fov >= 0 &&
             e.camera_fov < 3.141593 && e.light_lumens >= 0 &&
-            e.light_lumens <= 1e9 && e.limit > 0 && e.limit <= 3.141593 &&
-            std::abs(e.angle) <= e.limit))
+            e.light_lumens <= 1e9 && e.limit <= (e.slide ? 1000 : 12.566371) &&
+            e.low() >= (e.slide ? -1000 : -12.566371) && e.low() < e.limit &&
+            e.angle >= e.low() && e.angle <= e.limit && e.damping >= 0 &&
+            e.damping <= 1e6))
         throw Error("component out of range");
       if (e.shape != "none" && e.shape != "box" && e.shape != "sphere" &&
           e.shape != "convex")
@@ -42,9 +44,9 @@ void validate(const Scene &scene, Id world) {
               throw Error("invalid vertex");
       } else if (!e.hull.empty())
         throw Error("unexpected vertices");
-      if (e.kinematic && (e.mass || e.hinge || e.parent))
+      if (e.kinematic && (e.mass || e.joint() || e.weld || e.parent))
         throw Error("kinematic body requires a massless root");
-      if (e.shape == "none" && (e.mass || e.trigger || e.hinge || e.kinematic))
+      if (e.shape == "none" && (e.mass || e.trigger || e.kinematic))
         throw Error("body requires collider");
       if (e.shape != "none") {
         for (auto x : e.size)
@@ -57,22 +59,32 @@ void validate(const Scene &scene, Id world) {
             (e.mass > 0 && e.mass < .001))
           throw Error("unsupported body");
       }
-      if (e.hinge && (!e.parent || !e.mass ||
-                      std::abs(mju_norm3(e.axis.data()) - 1) > 1e-8))
-        throw Error("invalid hinge");
-      if (e.angle && !e.hinge)
-        throw Error("angle requires a hinge");
-      if (e.mass && e.parent && !e.hinge)
+      if (e.joint() && ((e.hinge && e.slide) || (e.shape != "none" && !e.mass) ||
+                        std::abs(mju_norm3(e.axis.data()) - 1) > 1e-8))
+        throw Error("invalid joint");
+      if ((e.angle || e.damping || e.lower) && !e.joint())
+        throw Error("joint values require a joint");
+      if (e.weld && (!e.parent || !e.mass || e.joint()))
+        throw Error("invalid weld");
+      if (e.mass && e.parent && !e.joint() && !e.weld)
         throw Error("free body requires root");
       int depth = 0;
       for (auto p = e.parent; p;) {
         auto &a = lookup(scene, world, *p);
         if (++depth > 32)
           throw Error("cycle or hierarchy depth");
-        if (e.shape != "none" && (a.scale != 1 || (!e.mass && a.mass) || a.kinematic))
+        if (e.shape != "none" && (a.scale != 1 || (!e.mass && a.moves()) || a.kinematic))
           throw Error("invalid collider ancestry");
         p = a.parent;
       }
+    }
+  for (auto &slot : scene)
+    if (slot.entity) {
+      if (slot.entity->exclude.size() > 512)
+        throw Error("exclusion budget");
+      for (auto &other : slot.entity->exclude)
+        if (!ids.contains(other) || other == slot.entity->instance)
+          throw Error("invalid exclusion");
     }
 }
 Matrix local(const Entity &e) {

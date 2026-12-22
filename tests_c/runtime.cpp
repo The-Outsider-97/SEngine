@@ -149,8 +149,79 @@ void drives() {
   expect(r.step(r.snapshot().stamp, 240, {}, {}, {hold}).poses[1].angle != y.poses[1].angle);
   expect(std::abs(r.snapshot().poses[1].effort) <= .5);
 }
+void articulation() {
+  // A slide without a motor falls like a free body, then rests at its lower end.
+  Runtime r;
+  Entity rail, cart, lamp;
+  rail.instance = "rail";
+  cart.instance = "cart";
+  lamp.instance = "lamp";
+  cart.slide = true;
+  cart.axis = {0, 0, 1};
+  cart.lower = -.5;
+  cart.limit = 0;
+  lamp.shape = "box";
+  lamp.weld = true;
+  lamp.mass = 2;
+  lamp.position = {.4, 0, 0};
+  reject([&] { r.apply(r.snapshot().stamp, {{{}, lamp}}); }); // a weld needs a parent
+  auto free = cart;
+  free.slide = false;
+  reject([&] { r.apply(r.snapshot().stamp, {{{}, free}}); }); // a range needs a joint
+  auto both = cart;
+  both.hinge = true;
+  reject([&] { r.apply(r.snapshot().stamp, {{{}, both}}); });
+  reject([&] { r.apply(r.snapshot().stamp, {{{}, cart}}); }); // nothing to carry
+  // Handles of one batch are not known yet, so the carrier comes with a small mass first.
+  auto solid = cart;
+  solid.shape = "box";
+  solid.mass = 1;
+  auto h = r.apply(r.snapshot().stamp, {{{}, solid}})[0];
+  lamp.parent = h;
+  auto l = r.apply(r.snapshot().stamp, {{{}, lamp}})[0];
+  r.apply(r.snapshot().stamp, {{h, cart}});
+  r.start();
+  expect(near(r.snapshot().poses[0].inertia, 2, 1e-9));
+  auto s = r.step(r.snapshot().stamp, 12);
+  expect(near(s.poses[0].angle, -4.905 * .04, .005) && near(s.poses[0].rate, -9.81 * .2, 1e-6));
+  expect(near(s.poses[1].world[11], s.poses[0].angle) && near(s.poses[1].world[3], .4));
+  s = r.step(s.stamp, 240);
+  expect(near(s.poses[0].angle, -.5, .01));
+  // The servo carries the welded part, and only inside the range.
+  reject([&] { r.step(s.stamp, 1, {}, {}, {Drive{h, .1, 800, 80, 500}}); });
+  s = r.step(s.stamp, 240, {}, {}, {Drive{h, -.2, 800, 80, 500}});
+  expect(near(s.poses[0].angle, -.2, 1e-6) && near(s.poses[0].effort, 2 * 9.81, 1e-3));
+  // Passive damping: the speed under gravity tends to m g / d.
+  r.stop();
+  cart.damping = 40;
+  r.apply(r.snapshot().stamp, {{h, cart}});
+  r.start();
+  s = r.step(r.snapshot().stamp, 45);
+  expect(near(s.poses[0].rate, -2 * 9.81 / 40, 1e-3));
+  // Excluded pairs pass through each other, all others collide.
+  r.stop();
+  Entity shelf;
+  shelf.instance = "shelf";
+  shelf.shape = "box";
+  shelf.position = {.4, 0, -.3};
+  r.apply(r.snapshot().stamp, {{{}, shelf}});
+  r.start();
+  expect(near(r.step(r.snapshot().stamp, 240).poses[0].angle, -.1, .01));
+  r.stop();
+  lamp.exclude = {"nobody"};
+  reject([&] { r.apply(r.snapshot().stamp, {{l, lamp}}); });
+  lamp.exclude = {"shelf"};
+  r.apply(r.snapshot().stamp, {{l, lamp}});
+  r.start();
+  expect(near(r.step(r.snapshot().stamp, 240).poses[0].angle, -.5, .01));
+  // Copies keep the arrangement.
+  auto twin = r.fork();
+  expect(twin->step(twin->snapshot().stamp, 1).stats.contacts == 0);
+}
 int main() try {
+  std::cout.precision(9);
   drives();
+  articulation();
   rigs();
   kinematics();
   reject([] { Runtime bad({0, 0}); });

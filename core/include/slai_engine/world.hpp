@@ -42,10 +42,20 @@ struct Entity {
   std::vector<Vec> hull;
   Vec size{.1, .1, .1};
   double mass = 0, friction = .8, restitution = 0;
-  bool trigger = false, hinge = false, kinematic = false;
+  // A slide moves along `axis`, a hinge turns about it. A weld is a rigid part of
+  // its parent. A joint without a collider carries its welded children.
+  bool trigger = false, hinge = false, slide = false, weld = false,
+       kinematic = false;
   Vec anchor{}, axis{0, 1, 0};
-  // `angle` is the hinge value at tick 0, within plus or minus `limit`.
+  // Joint range in radians or metres. Without `lower` it is plus or minus `limit`.
+  // `angle` is the joint value at tick 0.
   double limit = 1, angle = 0;
+  std::optional<double> lower;
+  double damping = 0; // passive, N m s/rad or N s/m
+  std::vector<std::string> exclude; // instances that this body never touches
+  bool joint() const { return hinge || slide; }
+  bool moves() const { return mass || kinematic || joint(); }
+  double low() const { return lower ? *lower : -limit; }
 };
 struct Slot {
   Id generation = 1;
@@ -61,8 +71,9 @@ struct Pose {
   Entity component;
   Matrix local, world;
   Vec velocity{};
-  // Hinge value (rad), its rate (rad/s) and the drive torque of the last substep (N m).
-  double angle = 0, rate = 0, effort = 0;
+  // Joint value, its rate and the drive effort of the last substep, in rad and N m
+  // for a hinge, in m and N for a slide. `inertia` is what the joint moves at this pose.
+  double angle = 0, rate = 0, effort = 0, inertia = 0;
 };
 struct Event {
   std::string kind;
@@ -95,7 +106,7 @@ struct Motion {
   Handle body;
   Matrix world;
 };
-// Servo on a hinge, evaluated every substep. The torque cancels bias forces,
+// Servo on a joint, evaluated every substep. The effort cancels bias forces,
 // follows the target and never exceeds `torque`.
 struct Drive {
   Handle body;
