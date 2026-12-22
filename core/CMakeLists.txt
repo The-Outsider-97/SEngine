@@ -1,4 +1,5 @@
 add_library(sengine_core STATIC
+    src/animation/animation.cpp
     src/runtime/runtime.cpp
     src/serialization/serialization.cpp
     src/world/world.cpp

@@ -42,7 +42,7 @@ struct Entity {
   std::vector<Vec> hull;
   Vec size{.1, .1, .1};
   double mass = 0, friction = .8, restitution = 0;
-  bool trigger = false, hinge = false;
+  bool trigger = false, hinge = false, kinematic = false;
   Vec anchor{}, axis{0, 1, 0};
   double limit = 1;
 };
@@ -67,20 +67,33 @@ struct Event {
   Handle a, b;
   Id tick;
 };
+// Measured at the tick boundary. Depth is the deepest contact overlap in metres.
+struct Stats {
+  int contacts = 0;
+  double depth = 0, kinetic = 0, potential = 0;
+};
 struct Snapshot {
   Stamp stamp;
   std::vector<Pose> poses;
   std::vector<Event> events;
+  Stats stats{};
 };
 struct Config {
   double dt = 1. / 60;
   int substeps = 4;
   Id seed = 0;
+  Vec gravity{0, 0, -9.81};
 };
 struct Force {
   Handle body;
   Vec newtons;
 };
+// Rigid world pose for a kinematic body at the end of the next tick.
+struct Motion {
+  Handle body;
+  Matrix world;
+};
+inline constexpr Id slot_budget = 512;
 struct Hit {
   Handle body;
   double distance;

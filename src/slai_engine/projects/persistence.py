@@ -1,10 +1,11 @@
 """Append-only SGEO checkpoints. project.json is the sole commit point."""
 
-import os
+import logging
 from contextlib import contextmanager
 
 from ..domain.contracts.asset import ArtifactRef
 from ..domain.contracts.project import Handle, Manifest
+from ..utils import host
 from ..utils.engine_errors import EngineError
 from ..utils.engine_helpers import (
     MAX_BYTES,
@@ -14,23 +15,15 @@ from ..utils.engine_helpers import (
     project_path,
 )
 
+log = logging.getLogger("sengine.project")
+
 
 @contextmanager
 def locked(project):
-    import fcntl
-
-    fd = os.open(project.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        stat = os.fstat(fd)
-        if stat.st_uid != os.getuid() or stat.st_mode & 0o022:
+    with host.locked_directory(project.root) as info:
+        if not host.protected(project.root, info, private=False):
             raise EngineError("permission")
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise EngineError("conflict") from exc
         yield project.validate()
-    finally:
-        os.close(fd)
 
 
 def head(manifest, document):
@@ -39,6 +32,30 @@ def head(manifest, document):
         key=lambda h: h.reference.revision,
         default=None,
     )
+
+
+def compact(artifacts, keep=40, records=120, size=48 << 20):
+    """Drop the oldest superseded checkpoints before the project quota is reached.
+
+    The newest checkpoint of every document always stays.
+    """
+    total = sum(h.size for h in artifacts)
+    if len(artifacts) <= records and total <= size:
+        return artifacts
+    heads = {}
+    for h in artifacts:
+        known = heads.get(h.reference.artifact_id)
+        if known is None or h.reference.revision > known.reference.revision:
+            heads[h.reference.artifact_id] = h
+    current = set(heads.values())
+    kept = list(artifacts)
+    for h in sorted(artifacts, key=lambda h: h.revision):
+        if len(kept) <= keep or len(kept) <= records // 2 and total <= size // 2:
+            break
+        if h not in current:
+            kept.remove(h)
+            total -= h.size
+    return tuple(kept)
 
 
 def publish(project, previous, info, data):
@@ -62,18 +79,28 @@ def publish(project, previous, info, data):
             version=1,
             project=current.project,
             revision=h.revision,
-            artifacts=current.artifacts + (h,),
+            artifacts=compact(current.artifacts + (h,)),
         )
         raw = canonical_bytes(manifest.model_dump(mode="json"))
         if len(raw) > MAX_BYTES:
             raise EngineError("storage")
         root = project_path(project.root, "objects", file=True)
-        root.mkdir(mode=0o700, exist_ok=True)
+        host.private_directory(root, exist_ok=True)
         target = project_path(project.root, "objects/" + info.sha256, file=True)
         atomic_write(target, data)
         project.validate()
         atomic_write(project.root / "project.json", raw)
         project.manifest = manifest
+        used = {a.reference.sha256 for a in manifest.artifacts}
+        for old in {a.reference.sha256 for a in current.artifacts} - used:
+            # The manifest no longer names these bytes, so a failure only wastes space.
+            try:
+                project_path(project.root, "objects/" + old, file=True).unlink()
+            except (OSError, EngineError):
+                log.warning("superseded checkpoint could not be removed")
+        dropped = len(current.artifacts) + 1 - len(manifest.artifacts)
+        if dropped:
+            log.info("removed %d superseded checkpoints", dropped)
         return h
 
 
@@ -95,7 +122,7 @@ def save_as(project, handle, relative, expected):
             with regular_input(path, limit=16 << 20) as (stream, stat):
                 if (
                     stat.st_nlink != 1
-                    or stat.st_uid != os.getuid()
+                    or not host.owned(path, stat)
                     or digest(stream.read()) != expected
                 ):
                     raise EngineError("conflict")

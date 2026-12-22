@@ -1,12 +1,11 @@
 """Private subprocess entry. Never import SLAI from a project or launch directory."""
 
-import os
-import socket
 import subprocess
 import sys
 from pathlib import Path
 
 from slai_engine.utils.engine_errors import EngineError
+from slai_engine.utils.host import adopt
 
 from slai_engine.integrations.slai.capabilities import identity
 from slai_engine.settings import load_settings
@@ -23,14 +22,16 @@ def verify(root, hello):
         try:
             return subprocess.check_output(
                 ["git", "--no-replace-objects", "-C", str(root), *args],
-                timeout=5,
+                timeout=20,  # a cold disk needs several seconds for the whole checkout
                 text=True,
             ).strip()
+        except subprocess.TimeoutExpired as exc:
+            raise EngineError("timeout") from exc
         except subprocess.SubprocessError as exc:
             raise EngineError("version") from exc
 
     if (
-        git("rev-parse", "--show-toplevel") != str(root)
+        Path(git("rev-parse", "--show-toplevel")) != root
         or git("rev-parse", "HEAD") != lock.commit
         or git("remote", "get-url", "origin").removesuffix(".git") != lock.repository
     ):
@@ -57,12 +58,11 @@ def verify(root, hello):
 
 
 if __name__ == "__main__":
-    os.umask(0o077)
-    os.set_inheritable(int(sys.argv[3]), False)
-    with socket.socket(fileno=int(sys.argv[1])) as channel:
+    connection, storage = adopt(sys.argv[1], sys.argv[2])
+    with connection as channel:
         serve(
             channel,
-            lambda hello: verify(Path(sys.argv[2]), hello),
-            int(sys.argv[3]),
+            lambda hello: verify(Path(sys.argv[3]), hello),
+            storage,
             sys.argv[4] == "edit",
         )

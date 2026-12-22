@@ -13,6 +13,7 @@ from slai_engine.api.contracts.responses import (
 from slai_engine.api.transport.client import remaining
 from slai_engine.utils.engine_errors import EngineError
 from slai_engine.utils.engine_helpers import canonical_bytes, digest
+from slai_engine.utils.host import owner
 
 from .artifact_bridge import verify_points
 
@@ -133,7 +134,7 @@ class Services:
         core = self.gov.core
         tenant = str(msg.scope.project)
         token = core.identity.issue(
-            "sengine:uid:" + str(os.getuid()), tenant, ttl_seconds=60
+            "sengine:" + owner(), tenant, ttl_seconds=60
         )
         actor = core.identity.verify(token, expected_tenant=tenant)
         binding = {

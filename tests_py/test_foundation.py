@@ -18,6 +18,7 @@ from slai_engine.settings import Lock, load_settings
 from slai_engine.utils import config_loader as loader
 from slai_engine.utils import model_loader, temp_loader
 from slai_engine.utils.engine_errors import EngineError, classify, diagnostic_source, POLICY, REASONS
+from slai_engine.utils.host import settled
 from slai_engine.utils.engine_helpers import (
     MAX_BYTES, atomic_write, canonical_bytes, digest, parse, project_path, regular_input, read_bytes,
 )
@@ -123,7 +124,15 @@ class Foundation(unittest.TestCase):
         try:
             (self.root / "link").symlink_to(self.root.parent, target_is_directory=True)
         except OSError as exc:
-            self.skipTest(str(exc))
+            if os.name != "nt":
+                raise
+            import _winapi
+            _winapi.CreateJunction(str(self.root.parent), str(self.root / "link"))
+            with self.assertRaises(EngineError):
+                project_path(self.root, "link/escape")
+            with self.assertRaises(EngineError):
+                read_bytes(self.root / "link" / self.root.name / "host.yaml")
+            self.skipTest("junctions rejected, file symlinks need a Windows privilege: " + str(exc))
         with self.assertRaises(EngineError):
             project_path(self.root, "link/escape")
         self.write("engine: {units: mm}")
@@ -164,7 +173,8 @@ class Foundation(unittest.TestCase):
         contents = [bytes([i]) * 4096 for i in range(12)]
         def publish(data):
             atomic_write(self.user, data)
-            return self.user.read_bytes()
+            # A plain Windows reader can lose the open race. It must never see torn data.
+            return settled(self.user.read_bytes)
         with ThreadPoolExecutor(4) as pool:
             for data in pool.map(publish, contents):
                 self.assertIn(data, contents)

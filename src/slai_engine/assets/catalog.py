@@ -10,6 +10,7 @@ import numpy as np
 from .. import _native as native
 from ..domain.contracts.asset import DocumentInfo, Index
 from ..utils.engine_errors import EngineError
+from ..geometry.tessellation import euler
 from .compiler import decode, key
 
 
@@ -20,12 +21,14 @@ class Asset:
     textures: MappingProxyType
     meshes: MappingProxyType
     dependencies: MappingProxyType
+    buffers: MappingProxyType
 
     def instantiate(self, offsets=((0.0, 0.0, 0.0),)):
         """Stage a whole world. Only a successful build escapes to the caller."""
         if (
             not offsets
-            or len(offsets) * (len(self.meshes) + len(self.info.objects)) > 128
+            or len(offsets) * (len(self.meshes) + len(self.info.objects)) 
+            > native.SLOT_BUDGET
         ):
             raise EngineError("capability")
         world = native.Runtime(native.Config())
@@ -53,13 +56,15 @@ class Asset:
                     entity.asset = self.index.key
                     entity.instance = f"{instance}/{obj.id}"
                     entity.material = str(obj.material or "")
-                    origin = np.array(s.world_si[3:12:4])
+                    frame = np.reshape(s.frame, (4, 4))
                     if obj.parent:
                         entity.parent = ids[instance, obj.parent]
-                        origin -= surfaces[obj.parent].world_si[3:12:4]
-                    else:
-                        origin += offset
-                    entity.position = origin
+                        frame = (
+                            np.linalg.inv(np.reshape(surfaces[obj.parent].frame, (4, 4)))
+                            @ frame
+                        )
+                    entity.position = frame[:3, 3] + (0 if obj.parent else offset)
+                    entity.rotation = euler(frame[:3, :3])
                     if obj.id in self.meshes:
                         entity.mesh = self.meshes[obj.id]
                     edits.append(native.Edit(None, entity))
@@ -76,7 +81,8 @@ class Asset:
                 proxy.position = (lo + hi) / 2
                 proxy.size = np.maximum(0.001, (hi - lo) / 2)
                 proxies.append(native.Edit(None, proxy))
-            world.apply(world.snapshot().stamp, proxies)
+            if proxies:
+                world.apply(world.snapshot().stamp, proxies)
         return world, MappingProxyType(ids)
 
 
@@ -100,4 +106,5 @@ def register(info, blob, segments, commit):
         MappingProxyType(images),
         MappingProxyType(meshes),
         MappingProxyType(deps),
+        MappingProxyType(buffers),
     )

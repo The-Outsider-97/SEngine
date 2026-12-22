@@ -18,8 +18,9 @@ Physics::Physics(const Scene &s, Id world, Config c)
   xml.imbue(std::locale::classic());
   xml.precision(17);
   xml << "<mujoco><compiler angle='radian' usethread='false'/><size "
-         "memory='8M'/><option solver='Newton' iterations='50' timestep='"
-      << c.dt / c.substeps << "' gravity='0 0 -9.81'/><asset>";
+         "memory='32M'/><option solver='Newton' iterations='50' timestep='"
+      << c.dt / c.substeps << "' gravity='" << c.gravity
+      << "'><flag energy='enable'/></option><asset>";
   for (Id i = 0; i < s.size(); i++)
     if (s[i].entity && s[i].entity->shape == "convex") {
       xml << "<mesh name='" << name(i) << "' vertex='";
@@ -34,7 +35,8 @@ Physics::Physics(const Scene &s, Id world, Config c)
       if (s[i].entity && s[i].entity->parent == parent) {
         auto &e = *s[i].entity;
         xml << "<body name='" << name(i) << "' pos='" << e.position
-            << "' euler='" << e.rotation << "'>";
+            << "' euler='" << e.rotation
+            << (e.kinematic ? "' mocap='true'>" : "'>");
         if (e.hinge)
           xml << "<joint type='hinge' pos='" << e.anchor << "' axis='" << e.axis
               << "' limited='true' range='" << -e.limit << " " << e.limit
@@ -87,7 +89,8 @@ Physics::Physics(const Scene &s, Id world, Config c)
   mj_forward(model.get(), data.get());
 }
 void Physics::advance(const Scene &s, Id world,
-                      const std::vector<Force> &forces) {
+                      const std::vector<Force> &forces,
+                      const std::vector<Motion> &motions) {
   auto m = model.get();
   auto d = data.get();
   std::set<Handle> seen;
@@ -97,6 +100,28 @@ void Physics::advance(const Scene &s, Id world,
     for (double x : f.newtons)
       if (!(std::abs(x) <= 10000))
         throw Error("invalid force");
+  }
+  for (auto &v : motions) {
+    if (!lookup(s, world, v.body).kinematic || !seen.insert(v.body).second)
+      throw Error("invalid motion target");
+    double r[9], gram[9], q[4];
+    for (int i = 0; i < 3; i++) {
+      if (!(std::abs(v.world[4 * i + 3]) <= 1e5))
+        throw Error("invalid motion");
+      std::copy_n(&v.world[4 * i], 3, r + 3 * i);
+    }
+    mju_mulMatMatT(gram, r, r, 3, 3, 3);
+    double det = r[0] * (r[4] * r[8] - r[5] * r[7]) -
+                 r[1] * (r[3] * r[8] - r[5] * r[6]) +
+                 r[2] * (r[3] * r[7] - r[4] * r[6]);
+    for (int i = 0; i < 9; i++)
+      if (!(std::abs(gram[i] - (i % 4 == 0)) <= 1e-6) || det < 0)
+        throw Error("motion must be rigid");
+    int k = m->body_mocapid[bodies[v.body.slot]];
+    mju_mat2Quat(q, r);
+    mju_copy4(d->mocap_quat + 4 * k, q);
+    for (int i = 0; i < 3; i++)
+      d->mocap_pos[3 * k + i] = v.world[4 * i + 3];
   }
   mju_zero(d->xfrc_applied, 6 * m->nbody);
   for (auto &f : forces)
@@ -111,13 +136,18 @@ void Physics::advance(const Scene &s, Id world,
 Snapshot Physics::observe(const Scene &s, Stamp stamp) {
   auto m = model.get();
   auto d = data.get();
-  Snapshot out{stamp, {}, {}};
+  Snapshot out{stamp, {}, {}, {}};
+  out.stats.contacts = d->ncon;
+  for (int i = 0; i < d->ncon; i++)
+    out.stats.depth = std::max(out.stats.depth, -d->contact[i].dist);
+  out.stats.potential = d->energy[0];
+  out.stats.kinetic = d->energy[1];
   for (Id i = 0; i < s.size(); i++)
     if (s[i].entity) {
       auto &e = *s[i].entity;
       Pose p{{stamp.world, i, s[i].generation}, e, local(e), {}};
       int b = bodies[i];
-      if (e.mass) {
+      if (e.mass || e.kinematic) {
         double vel[6];
         mj_objectVelocity(m, d, mjOBJ_BODY, b, vel, 0);
         mju_copy3(p.velocity.data(), vel + 3);
@@ -136,7 +166,7 @@ Snapshot Physics::observe(const Scene &s, Stamp stamp) {
       p.world = p.local;
       for (auto parent = e.parent; parent;) {
         auto &a = *s[parent->slot].entity;
-        if (a.mass) {
+        if (a.mass || a.kinematic) {
           int k = bodies[parent->slot];
           Matrix mat{};
           mat[15] = 1;

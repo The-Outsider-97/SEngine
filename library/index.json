@@ -1,0 +1,26 @@
+{
+  "environments/ground.sgeo": {
+    "sha256": "f83cf692741412d364c4301ab7c02c061e56611d082f22357ae662d1825fcf3e",
+    "size": 285943
+  },
+  "environments/test_cell.sgeo": {
+    "sha256": "34a6f70d40ec4151fea36b2fb9aa135d33ef388eba40107359fd55666b4fac1f",
+    "size": 560079
+  },
+  "geometry/base.sgeo": {
+    "sha256": "d5d90d53e52581498fdf365d65e7340000c487068a6c5e8050be3043992fb1da",
+    "size": 13078
+  },
+  "geometry/crate.sgeo": {
+    "sha256": "06cabf0dede889c92d5366723efec36cb8d5c0bb3efb6ade7f335fd00fd80e20",
+    "size": 20408
+  },
+  "rigs/robot_arm.sgeo": {
+    "sha256": "5fbb0185ea7abd02badf28309eafef17d5efd7f9ce5930db1f5e8922d49c0336",
+    "size": 73842
+  },
+  "templates/empty.sgeo": {
+    "sha256": "0156adab4f94f53831ec0d99e0d0f620503f49ec0a7b16c581afba5767a81f48",
+    "size": 753
+  }
+}

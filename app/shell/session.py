@@ -1,0 +1,919 @@
+"""Editor application state. Widgets observe signals and call these methods only.
+
+Blocking work runs on one background thread, so document operations stay ordered. The
+native worlds used for playback stay on the interface thread that owns them.
+"""
+
+import logging
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import numpy as np
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+
+from ... import bootstrap
+from ..._native import NativeError
+from ...api.contracts.requests import Distance
+from ...api.endpoints.documents import Documents
+from ...commands.dispatcher import authorize
+from ...domain.contracts.asset import (
+    Animate, Assign, EditMaterial, Merge, Rename, Reparent, SetComponent, Source, Transform,
+)
+from ...domain.contracts.rig import Rig
+from ...domain.contracts.simulation import RunSettings
+from ...domain.contracts.world import metres
+from ...integrations.slai.client import State
+from ...projects.persistence import head
+from ...projects.project_manager import Project
+from ...rigging.animation import Player, clip_of
+from ...rigging.rig_editor import pose_joint
+from ...settings import load_settings
+from ...simulation.run import Run
+from ...utils.engine_errors import EngineError, classify
+from ...utils.engine_helpers import atomic_write, digest, project_path
+
+log = logging.getLogger("sengine.editor")
+
+
+@dataclass
+class Job:
+    label: str
+    work: object
+    done: object = None
+    failed: object = None
+    quiet: bool = False
+    result: object = None
+    error: object = None
+
+
+@dataclass(frozen=True)
+class Connection:
+    """Trusted deployment inputs chosen by the operator, never by a project."""
+
+    root: Path | None = None
+    python: Path | None = None
+    key: Path | None = None
+    state: Path | None = None
+
+    def missing(self):
+        """Why the worker cannot start, or None."""
+        if not self.root or not self.root.is_dir():
+            return "Choose the pinned SLAI checkout."
+        if not self.python or not self.python.is_file():
+            return "Choose the Python of the worker environment."
+        if not self.key or not self.key.is_file():
+            return "Choose or create a Governance key."
+        return None
+
+
+class Session(QObject):
+    opened = Signal()  # project opened or closed
+    changed = Signal()  # document content
+    posed = Signal()  # displayed matrices
+    selected = Signal()
+    jobs = Signal()
+    connection = Signal()  # worker state
+    history = Signal()
+    playback = Signal()  # run or clip transport
+    noticed = Signal(str, str)  # level, text
+    files = Signal()
+    _finished = Signal(object)
+
+    def __init__(self, prefs, connection=Connection(), options=None):
+        super().__init__()
+        self.prefs, self.link = prefs, connection
+        self.options = options or {}
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sengine-editor")
+        self._finished.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
+        self.queue = []
+        self.project = self.documents = self.worker = None
+        self.epoch = self.line_ = 0
+        self.run_settings = RunSettings()
+        self._clear()
+        self.clock = QTimer(self)
+        self.clock.setTimerType(Qt.TimerType.PreciseTimer)
+        self.clock.setInterval(8)
+        self.clock.timeout.connect(self._tick)
+        self.watch = QTimer(self)
+        self.watch.setInterval(1000)
+        self.watch.timeout.connect(self._watch)
+        self.watch.start()
+        self._last_state = None
+
+    def _clear(self):
+        self.handle = self.info = self.asset = self.path = self.saved = None
+        self.pending = 0
+        self.assets = {}
+        self.selection = ()
+        self.hidden = frozenset()
+        self.overrides = {}
+        self.joints = {}
+        self.clip_id = None
+        self.time = 0.0
+        self.playing = None  # None, "clip" or "run"
+        self.loop = True
+        self.run = None
+        self.run_tick = 0
+        self.workspace = getattr(self, "workspace", "scene")
+        self._posing = self._good = None
+
+    # ---- Background work ----
+
+    def submit(self, label, work, done=None, failed=None, quiet=False, stale=None):
+        job = Job(label, work, done, failed, quiet)
+        self.queue.append(job)
+        epoch = self.epoch
+
+        def execute():
+            try:
+                if epoch != self.epoch or stale is not None and stale():
+                    raise EngineError("cancel")
+                job.result = work()
+            except BaseException as exc:  # delivered to the interface, never dropped
+                job.error = classify(exc)
+            self._finished.emit(job)
+
+        self.pool.submit(execute)
+        self.jobs.emit()
+        return job
+
+    def _deliver(self, job):
+        if job in self.queue:
+            self.queue.remove(job)
+        if job.error is not None:
+            level = "info" if job.error.code == "cancel" else "error"
+            text = f"{job.label}: {job.error}"
+            log.log(logging.INFO if level == "info" else logging.ERROR, "%s", text)
+            if job.failed:
+                job.failed(job.error)
+            if not job.quiet:
+                self.noticed.emit(level, text)
+        elif job.done:
+            job.done(job.result)
+        self.jobs.emit()
+        self.connection.emit()
+
+    @property
+    def job(self):
+        """The visible operation in progress."""
+        return next((j for j in self.queue if not j.quiet), None)
+
+    def cancel(self):
+        """Stop the current operation. The worker session ends and a new one starts on demand."""
+        if not self.queue:
+            return
+        self.epoch += 1
+        if self.worker:
+            self.worker.cancel()
+            self.submit("Restart SLAI worker", self._renew, quiet=True)
+
+    def _watch(self):
+        state = self.worker_state()
+        if state != self._last_state:
+            self._last_state = state
+            self.connection.emit()
+
+    # ---- Worker ----
+
+    def worker_state(self):
+        """(level, text) for the status bar. Reports only observed state."""
+        if self.link.missing():
+            return "off", "not configured"
+        if self.worker is None:
+            return "off", "not started"
+        process = self.worker.process
+        if self.worker.state == State.READY and process and process.poll() is None:
+            return "on", "Spatial"
+        if self.worker.state == State.READY:
+            return "error", "stopped unexpectedly"
+        return {
+            State.STARTING: ("busy", "starting"),
+            State.STOPPING: ("busy", "stopping"),
+            State.DEGRADED: ("error", "Spatial unavailable"),
+            State.FAILED: ("error", "failed"),
+        }.get(self.worker.state, ("off", "not started"))
+
+    def _make_worker(self):
+        settings = load_settings(project=self.project.root, **self.options)
+        link = self.link
+        return bootstrap.make_worker(
+            self.project, settings, link.root, link.python, link.state, link.key, edit_documents=True
+        )
+
+    def _renew(self):
+        """Replace the worker after a failure or cancel. Undo history stays."""
+        if self.project is None:
+            return
+        old = self.worker
+        worker = self._make_worker()
+        if old is not None:
+            try:
+                old.stop()
+            except EngineError as exc:
+                log.warning("previous worker: %s", exc)
+        self.worker = self.documents.worker = worker
+        worker.start()
+
+    def restart_worker(self):
+        if self.project:
+            self.submit("Restart SLAI worker", self._renew,
+                        lambda _: self.noticed.emit("info", "SLAI worker is ready."))
+
+    def configure(self, link):
+        self.link = link
+        self.connection.emit()
+        if self.project and not link.missing():
+            self.submit("Start SLAI worker", self._renew, lambda _: self._resume_document())
+
+    def _resume_document(self):
+        if self.asset is None and self.prefs_document():
+            self.open_document(self.prefs_document())
+
+    # ---- Project ----
+
+    def create_project(self, root, template):
+        """`template` maps project-relative names to bytes. The first one opens."""
+
+        def work():
+            project = Project.create(root)
+            try:
+                for name, data in template.items():
+                    target = project_path(project.root, name)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    atomic_write(target, data)
+            finally:
+                project.close()
+
+        (first, *_) = template
+        self.submit("Create project", work, lambda _: self.open_project(root, first))
+
+    def open_project(self, root, document=None):
+        self.close_project()
+        root = Path(root)
+        try:
+            self.project = Project(root)
+            self.project.validate()
+            self.worker = self._make_worker()
+        except (EngineError, OSError) as exc:
+            self.project = None
+            self.noticed.emit("error", f"Open project: {classify(exc)}")
+            return False
+        self.documents = Documents(self.worker)
+        self.prefs.remember(self.project.root)
+        log.info("opened project %s", self.project.root)
+        self.run_settings = self.prefs.run_settings(self.project.manifest.project)
+        self.opened.emit()
+        self.files.emit()
+        if self.link.missing():
+            self.noticed.emit("warning", f"SLAI worker is not configured. {self.link.missing()}")
+            return True
+        self.submit("Start SLAI worker", self.documents._start)
+        document = document or self.prefs_document()
+        if document:
+            self.open_document(document)
+        return True
+
+    def prefs_document(self):
+        name = self.prefs.document(self.project.manifest.project)
+        if name and (self.project.root / name).is_file():
+            return name
+        scenes = self.sgeo_files()
+        return scenes[0] if len(scenes) == 1 else None
+
+    def close_project(self):
+        if self.project is None:
+            return
+        self.stop()
+        self.epoch += 1
+        documents, project = self.documents, self.project
+        if self.queue:
+            self.worker.cancel()
+        self.project = self.documents = self.worker = None
+        self._clear()
+
+        def work():
+            try:
+                documents.close()
+            finally:
+                project.close()
+
+        # A fresh epoch is captured here, so earlier queued work is skipped but this runs.
+        self.submit("Close project", work, quiet=True)
+        self.opened.emit()
+        self.changed.emit()
+        self.history.emit()
+
+    def shutdown(self):
+        """Close everything and wait for the worker process to exit."""
+        self.watch.stop()
+        self.close_project()
+        self.pool.shutdown(wait=True)
+
+    def sgeo_files(self):
+        if self.project is None:
+            return []
+        root = self.project.root
+        return sorted(
+            p.relative_to(root).as_posix()
+            for p in root.rglob("*.sgeo")
+            if p.is_file() and p.relative_to(root).parts[0] != "objects"
+        )
+
+    # ---- Document ----
+
+    @property
+    def dirty(self):
+        return self.info is not None and (self.pending > 0 or self.saved != self.info.sha256)
+
+    @property
+    def editable(self):
+        return self.asset is not None and self.playing != "run" and self.documents is not None
+
+    def _open(self, path, trust=True):
+        """Prefer the newest checkpoint of the same document over the file."""
+        documents = self.documents
+        data = documents.read(project_path(self.project.root, path, file=True))
+        info = documents.inspect_bytes(data)
+        latest = head(self.project.validate(), info.document)
+        recovered = False
+        if latest is None:
+            latest = documents.inspect_file(path, adopt=True)
+        elif latest.reference.sha256 != info.sha256:
+            known = {h.reference.sha256 for h in self.project.manifest.artifacts}
+            if trust and info.sha256 not in known and info.sha256 != self.prefs.saved(info.document):
+                raise EngineError("conflict", reason="file_diverged")
+            recovered = True
+        asset, _ = documents.compile(latest)
+        return path, latest, asset, info.sha256, recovered
+
+    def open_document(self, path, trust=True):
+        self.stop()
+
+        def done(result):
+            path, handle, asset, saved, recovered = result
+            keep = self.project
+            history_worker = self.documents
+            self._clear()
+            assert keep is self.project and history_worker is self.documents
+            self.path, self.handle, self.asset, self.saved = path, handle, asset, saved
+            self.info = asset.info
+            self._remember(asset)
+            self.clip_id = asset.info.rig.active if asset.info.rig else None
+            self.prefs.set_document(self.project.manifest.project, path)
+            self.changed.emit()
+            self.selected.emit()
+            self.history.emit()
+            self.playback.emit()
+            log.info("opened %s at revision %d", path, asset.info.revision)
+            if recovered:
+                self.noticed.emit("warning", "Recovered edits that were not saved to the file.")
+
+        def failed(error):
+            if error.reason == "file_diverged":
+                self.diverged.emit(path)
+
+        self.submit(f"Open {path}", lambda: self._open(path, trust), done, failed)
+
+    diverged = Signal(str)
+
+    def open_copy(self, source, name, path):
+        """Open bytes as a new document with its own identity, stored at `path`."""
+
+        def work():
+            handle = self.documents.copy(source, name, approved=True)
+            sha = self.documents.save(handle, path, approved=True)
+            asset, _ = self.documents.compile(handle)
+            return path, sha
+
+        self.submit(f"Create {path}", work, lambda r: (self.files.emit(), self.open_document(r[0])))
+
+    def _remember(self, asset):
+        self.assets.pop(asset.info.sha256, None)
+        self.assets[asset.info.sha256] = asset
+        while len(self.assets) > 24:
+            del self.assets[next(iter(self.assets))]
+
+    def _settle(self, result):
+        """A commit finished. Show its verified content once nothing newer is queued."""
+        self.pending = max(0, self.pending - 1)
+        self.handle, asset = result
+        self._remember(asset)
+        self.asset = asset
+        if not self.pending:
+            self._show(asset.info)
+        self.history.emit()
+
+    def _commit(self, label, work, done):
+        """Queue one publication. Later ones assume it, so a failure drops them too."""
+        line = self.line_
+        self.pending += 1
+        self.submit(label, work, done, self._revert, stale=lambda: line != self.line_)
+
+    def _revert(self, _error):
+        """Return to the last verified revision, or follow what was published anyway."""
+        if self.asset is None:
+            return
+        self.pending = 0
+        self.line_ += 1
+        self._show(self.asset.info)
+        self.history.emit()
+        try:
+            moved = self.handle_now() != self.handle
+        except EngineError as exc:
+            log.warning("project check after a failed edit: %s", exc)
+            return
+        if moved and self.path:
+            self.open_document(self.path)
+
+    def _show(self, info):
+        self.info = info
+        self.overrides, self.joints = {}, {}
+        ids = {o.id for o in info.objects}
+        kept = tuple(s for s in self.selection if s in ids)
+        clips = {c.id for c in info.rig.clips} if info.rig else set()
+        if self.clip_id not in clips:
+            self.clip_id = info.rig.active if info.rig else None
+        self._posing = None
+        self.changed.emit()
+        if kept != self.selection:
+            self.selection = kept
+            self.selected.emit()
+
+    def edit(self, label, changes, *, merge=None, select=None):
+        """Commit one operator action as one revision and one undo step."""
+        changes = tuple(changes)
+        if not changes:
+            return False
+        if not self.editable:
+            self.noticed.emit("warning", "Stop the running preview before editing.")
+            return False
+        if self.run is not None:
+            self.discard_run()
+        predicted = predict(self.info, changes)
+
+        def work():
+            handle = self.documents.edit(self.handle_now(), changes, approved=True, merge=merge)
+            return handle, self.documents.latest[1]
+
+        def done(result):
+            self._settle(result)
+            if select is not None:
+                self.select(select)
+
+        self._commit(label, work, done)
+        if predicted is not None:
+            self._show(predicted)
+        self.history.emit()
+        return True
+
+    def handle_now(self):
+        """Newest checkpoint when the queued commit actually runs."""
+        return head(self.project.validate(), self.handle.reference.artifact_id)
+
+    def _travel(self, label, stack_name, action):
+        stack = getattr(self.documents.history, stack_name) if self.documents else []
+        if not stack or not self.editable:
+            return
+        if self.run is not None:
+            self.discard_run()
+        target = stack[-1][1].reference.sha256 if not self.pending else None
+        self._commit(label, lambda: (action(approved=True), self.documents.latest[1]), self._settle)
+        if target in self.assets:
+            self.asset = self.assets[target]
+            self._show(self.asset.info)
+        self.history.emit()
+
+    def undo(self):
+        self._travel("Undo", "undo", self.documents.undo) if self.documents else None
+
+    def redo(self):
+        self._travel("Redo", "redo", self.documents.redo) if self.documents else None
+
+    def can(self, stack):
+        return bool(self.documents and getattr(self.documents.history, stack)) and self.editable
+
+    def save(self, path=None):
+        """Export the current checkpoint. An unexpected file on disk is never replaced."""
+        if self.info is None:
+            return
+        target = path or self.path
+        expected = self.saved if target == self.path else None
+
+        def work():
+            handle = self.handle_now()
+            return target, self.documents.save(handle, target, expected=expected, approved=True)
+
+        def done(result):
+            self.path, self.saved = result
+            self.prefs.set_document(self.project.manifest.project, self.path)
+            self.prefs.set_saved(self.info.document, self.saved)
+            log.info("saved %s", self.path)
+            self.noticed.emit("info", f"Saved {self.path}")
+            self.history.emit()
+            self.files.emit()
+
+        self.submit(f"Save {target}", work, done)
+
+    def place(self, data, name, position=(0.0, 0.0, 0.0), parent=None, label=None):
+        """Add a copy of an SGEO file to the scene. `position` is in metres."""
+        if self.info is None:
+            return
+        unit = metres(1, self.info.unit)
+        matrix = np.eye(4)
+        matrix[:3, 3] = np.array(position) / unit
+        key = uuid4()
+        change = Merge(
+            op="merge", id=key, name=Path(name).stem.replace("_", " ").capitalize(),
+            transform=tuple(map(float, matrix.flat)), source=Source(name=Path(name).name, sha256=digest(data)),
+        )
+        changes = [change] + ([Reparent(op="reparent", id=key, value=parent)] if parent else [])
+        self.edit(label or f"Import {Path(name).name}", changes, merge=data, select=(key,))
+
+    # ---- Selection ----
+
+    def select(self, ids, *, extend=False):
+        ids = tuple(ids)
+        if extend:
+            chosen = list(self.selection)
+            for oid in ids:
+                chosen.remove(oid) if oid in chosen else chosen.append(oid)
+            ids = tuple(chosen)
+        ids = tuple(dict.fromkeys(ids))
+        if ids != self.selection:
+            self.selection = ids
+            self.selected.emit()
+
+    def object(self, oid):
+        return next((o for o in self.info.objects if o.id == oid), None) if self.info else None
+
+    def children(self, oid):
+        return [o.id for o in self.info.objects if o.parent == oid]
+
+    def line(self, oid):
+        """The object and its ancestors, nearest first."""
+        parents = {o.id: o.parent for o in self.info.objects}
+        out = []
+        while oid is not None:
+            out.append(oid)
+            oid = parents[oid]
+        return out
+
+    def subtree(self, oids):
+        """The objects and everything below them."""
+        out, todo = [], list(oids)
+        while todo:
+            oid = todo.pop()
+            if oid not in out:
+                out.append(oid)
+                todo += self.children(oid)
+        return out
+
+    def roots(self, oids):
+        """Selected objects without a selected ancestor."""
+        chosen, parents = set(oids), {o.id: o.parent for o in self.info.objects}
+        out = []
+        for oid in oids:
+            above = parents.get(oid)
+            while above is not None and above not in chosen:
+                above = parents.get(above)
+            if above is None:
+                out.append(oid)
+        return out
+
+    def toggle_hidden(self, oids):
+        """View only. The document keeps every object."""
+        family = frozenset(self.subtree(oids))
+        self.hidden = self.hidden - family if family <= self.hidden else self.hidden | family
+        self.posed.emit()
+
+    # ---- Pose ----
+
+    @property
+    def clip(self):
+        return clip_of(self.info.rig, self.clip_id) if self.info and self.info.rig else None
+
+    def _player(self):
+        """Cached evaluator for the shown document, clip and live overrides."""
+        clip = self.clip if self.workspace == "rigging" else None
+        key = (self.info, clip, self.overrides)
+        if self._posing is None or any(a is not b for a, b in zip(self._posing[0], key)):
+            locals = {k: tuple(np.asarray(v).flat) for k, v in self.overrides.items()}
+            self._posing = (key, Player(self.info, clip=clip, locals=locals))
+        return self._posing[1]
+
+    def worlds(self):
+        """Object world matrices in metres, visibility and joint values, as displayed."""
+        if self.info is None:
+            return np.zeros((0, 4, 4)), [], {}
+        try:
+            self._good = self._player().evaluate(self.time if self.workspace == "rigging" else 0.0, self.joints)
+        except NativeError:
+            # An edit can predict a pose that SLAI is about to reject, such as a curve that
+            # overshoots a joint limit. Keep the last valid pose until the commit reports it.
+            if self._good is None or len(self._good[0]) != len(self.info.objects):
+                raise
+        return self._good
+
+    def frames(self):
+        """(draw matrices in compiled object order, hidden objects)."""
+        if self.asset is None:
+            return np.zeros((0, 4, 4)), frozenset()
+        if self.run is not None and self.workspace != "rigging":
+            return self.run.matrices(self.run_tick), self.hidden
+        surfaces = self.asset.index.surfaces
+        rest = np.array([s.frame for s in surfaces]).reshape(-1, 4, 4)
+        if self.info is self.asset.info and not self.overrides and self.workspace != "rigging":
+            return rest, self.hidden
+        still = np.array([s.world_si for s in surfaces]).reshape(-1, 4, 4)
+        world, visible, _ = self.worlds()
+        order = self._player().nodes
+        rows = [order.get(s.id) for s in surfaces]
+        out, gone = rest.copy(), set()
+        for i, row in enumerate(rows):
+            if row is None:
+                gone.add(surfaces[i].id)
+            else:
+                out[i] = world[row] @ np.linalg.inv(still[i]) @ rest[i]
+                if not visible[row]:
+                    gone.add(surfaces[i].id)
+        return out, self.hidden | gone
+
+    def world_of(self, oid):
+        """Displayed world matrix of one object, following a run."""
+        if self.run is not None and self.workspace != "rigging" and oid in self.run.order:
+            i = self.run.order.index(oid)
+            surface = self.asset.index.surfaces[i]
+            rest = np.reshape(surface.frame, (4, 4))
+            return self.run.matrices(self.run_tick)[i] @ np.linalg.inv(rest) @ np.reshape(surface.world_si, (4, 4))
+        player = self._player()
+        return self.worlds()[0][player.nodes[oid]] if oid in player.nodes else None
+
+    @property
+    def unit(self):
+        """Metres in one document unit."""
+        return metres(1, self.info.unit)
+
+    @property
+    def at_rest(self):
+        """Whether the authored transforms are what the view shows."""
+        return self.run is None or self.playing != "run" and self.run_tick == 0
+
+    def local_of(self, oid):
+        """Displayed local matrix in document units."""
+        obj = self.object(oid)
+        if self.workspace != "rigging" and not self.at_rest:
+            world = self.world_of(oid)
+            above = self.world_of(obj.parent) if obj.parent else np.eye(4)
+            local = np.linalg.inv(above) @ world
+            local[:3, 3] /= self.unit
+            return local
+        return np.reshape(self.overrides.get(oid, obj.local), (4, 4))
+
+    def joint_value(self, oid):
+        """Displayed joint value in radians or document units."""
+        return self.worlds()[2].get(oid, 0.0)
+
+    def set_joint(self, oid, value):
+        """Pose a joint: a key at the current time when it is animated, else its rest value."""
+        clip = self.clip if self.workspace == "rigging" else None
+        try:
+            rig = pose_joint(self.info.rig, clip, oid, self.time, value)
+        except EngineError as exc:
+            self.preview()
+            self.noticed.emit("warning", f"Pose joint: {exc}")
+            return False
+        done = self.edit("Pose joint", [Animate(op="animate", value=rig)])
+        if not done:
+            self.preview()
+        return done
+
+    def preview(self, overrides=None, joints=None):
+        """Show uncommitted local matrices (document units) or joint values."""
+        self.overrides = overrides or {}
+        self.joints = joints or {}
+        self.posed.emit()
+
+    # ---- Clip playback ----
+
+    def set_clip(self, identity):
+        self.clip_id = identity
+        self.time = min(self.time, self.clip.duration if self.clip else 0.0)
+        self.playback.emit()
+        self.posed.emit()
+
+    def seek(self, seconds):
+        duration = self.clip.duration if self.clip else 0.0
+        self.time = float(np.clip(seconds, 0.0, duration))
+        self.playback.emit()
+        self.posed.emit()
+
+    def play_clip(self, on=True):
+        if on and self.clip is None:
+            self.noticed.emit("warning", "Create or choose an animation clip first.")
+            return
+        if on and self.time >= self.clip.duration:
+            self.time = 0.0
+        self.playing = "clip" if on else None
+        self._start_clock()
+
+    def _start_clock(self):
+        self._stamp, self._debt = time.perf_counter(), 0.0
+        self.clock.start() if self.playing else self.clock.stop()
+        self.playback.emit()
+
+    def _tick(self):
+        now = time.perf_counter()
+        elapsed, self._stamp = min(0.1, now - self._stamp), now
+        if self.playing == "clip" and self.clip:
+            at, duration = self.time + elapsed, self.clip.duration
+            if at >= duration:
+                if self.loop:
+                    at %= duration
+                else:
+                    at, self.playing = duration, None
+                    self.clock.stop()
+            self.seek(at)
+        elif self.playing == "run" and self.run:
+            self._debt += elapsed
+            count = int(self._debt / self.run.settings.dt)
+            if not count:
+                return
+            self._debt -= count * self.run.settings.dt
+            try:
+                if self.run_tick < self.run.tick:  # replaying what is recorded
+                    self.run_tick = min(self.run.tick, self.run_tick + count)
+                else:
+                    self.run.advance(count)
+                    self.run_tick = self.run.tick
+            except Exception as exc:  # a native failure stops the preview, not the editor
+                self._run_failed(exc)
+                return
+            if self.run_tick >= self.run.total:
+                self.playing = None
+                self.clock.stop()
+                log.info("run finished: %d ticks, trajectory %s", self.run.tick, self.run.digest()[:12])
+            self.playback.emit()
+            self.posed.emit()
+        else:
+            self.clock.stop()
+
+    # ---- Physics preview ----
+
+    def _run_failed(self, exc):
+        error = classify(exc)
+        self.stop()
+        log.error("simulation: %s", error, exc_info=exc if error.code == "internal" else None)
+        self.noticed.emit("error", f"Simulation: {error}")
+
+    def _prepare_run(self):
+        if self.run is not None:
+            return True
+        if self.asset is None or self.pending:
+            self.noticed.emit("info", "Wait for the current edit to finish.")
+            return False
+        try:
+            self.run = Run(self.asset, self.run_settings)
+        except Exception as exc:
+            self.run = None
+            self._run_failed(exc)
+            return False
+        self.run_tick = 0
+        for part in self.run.parts:
+            if part.shape == "convex" and len(self.asset.buffers[part.object][0]) > len(part.hull):
+                log.info("convex collider of %s uses %d support points",
+                         self.object(part.object).name, len(part.hull))
+        return True
+
+    def play_run(self):
+        if self._prepare_run():
+            if self.run_tick >= self.run.total:
+                self.run_tick = 0
+            self.playing = "run"
+            self._start_clock()
+
+    def pause(self):
+        self.playing = None
+        self._start_clock()
+        self.posed.emit()
+
+    def step_run(self):
+        if not self._prepare_run():
+            return
+        self.playing = None
+        try:
+            if self.run_tick >= self.run.tick:
+                self.run.advance(1)
+            self.run_tick = min(self.run_tick + 1, self.run.tick)
+        except Exception as exc:
+            self._run_failed(exc)
+            return
+        self._start_clock()
+        self.posed.emit()
+
+    def scrub(self, tick):
+        """Show a recorded tick. The physics state does not move."""
+        if self.run:
+            self.playing = None
+            self.clock.stop()
+            self.run_tick = int(np.clip(tick, 0, self.run.tick))
+            self.playback.emit()
+            self.posed.emit()
+
+    def reset_run(self):
+        if self.run is None:
+            return
+        again = self.run_settings.reset == "restart"
+        self.playing = None
+        self.run.reset()
+        self.run_tick = 0
+        self._start_clock()
+        self.posed.emit()
+        if again:
+            self.play_run()
+
+    def discard_run(self):
+        if self.run is not None:
+            self.run.close()
+            self.run = None
+        self.run_tick = 0
+        self.playing = None
+        self._start_clock()
+        self.posed.emit()
+
+    def stop(self):
+        """Leave playback and show the authored scene."""
+        self.discard_run()
+
+    def configure_run(self, **values):
+        try:
+            settings = RunSettings.model_validate({**self.run_settings.model_dump(), **values})
+        except ValueError as exc:
+            raise EngineError("validation") from exc
+        if settings != self.run_settings:
+            self.discard_run()
+            self.run_settings = settings
+            if self.project:
+                self.prefs.set_run_settings(self.project.manifest.project, settings)
+            self.playback.emit()
+
+    # ---- SLAI requests ----
+
+    def measure(self, a, b, done):
+        """Distance between two points in metres, computed by SLAI's SpatialAgent."""
+        body = Distance(op="spatial.distance", source=tuple(map(float, a)), target=tuple(map(float, b)))
+
+        def work():
+            self.documents._start()
+            return self.worker.call(body)
+
+        self.submit("Measure distance", work, lambda r: done(r.distance, r.agent))
+
+
+def predict(info, changes):
+    """The next description, when it follows from the change alone. Verified content replaces it."""
+    objects = {o.id: o for o in info.objects}
+    materials, rig = {m.id: m for m in info.materials}, info.rig
+    for c in changes:
+        if isinstance(c, EditMaterial):
+            materials[c.value.id] = c.value
+        elif isinstance(c, Animate):
+            rig = c.value
+        elif c.__class__ in (Rename, Transform, SetComponent, Assign) and c.id in objects:
+            field = {Rename: "name", Transform: "local", SetComponent: "component", Assign: "material"}
+            objects[c.id] = objects[c.id].model_copy(update={field[c.__class__]: c.value})
+        else:
+            return None
+    return info.model_copy(
+        update=dict(objects=tuple(objects.values()), materials=tuple(materials.values()), rig=rig)
+    )
+
+
+def world_locals(info, worlds, targets):
+    """Local matrices in document units that place `targets` {id: world in metres}."""
+    unit = metres(1, info.unit)
+    nodes = {o.id: i for i, o in enumerate(info.objects)}
+    out = {}
+    for oid, world in targets.items():
+        parent = info.objects[nodes[oid]].parent
+        above = targets.get(parent, worlds[nodes[parent]]) if parent else np.eye(4)
+        local = np.linalg.inv(above) @ world
+        local[:3, 3] /= unit
+        out[oid] = local
+    return out
+
+
+def flat(matrix):
+    out = np.array(matrix, float)
+    out[3] = 0, 0, 0, 1
+    out[np.abs(out) < 1e-12] = 0.0
+    return tuple(map(float, out.flat))
+
+
+def edit_rig(info):
+    return info.rig or Rig()
+
+
+__all__ = ["Connection", "Session", "authorize", "edit_rig", "flat", "predict", "replace", "world_locals", "UUID"]

@@ -1,0 +1,89 @@
+# Desktop editor
+
+![Scene workspace](qualification/editor-06/scene.png)
+
+One window with Scene, Rigging and Simulation workspaces. They share one project, one selection, one undo history, one 3D view and one SLAI worker. Training, Game and Experiment stay disabled because this release has no services for them.
+
+## Install on Windows
+
+You need Windows 10 or 11 x64, CPython 3.12, Visual Studio 2022 C++ build tools, Git and a graphics driver with OpenGL 3.3. The editor and the SLAI worker use separate environments. Run from the SEngine folder. `$base` can be any folder outside a project.
+
+```powershell
+$base = "$HOME\.sengine\install"
+$env:SLAI_ROOT = "$base\SLAI"
+git clone --filter=blob:none --sparse --branch SLAI-v.2.5 https://github.com/The-Outsider-97/SLAI.git $env:SLAI_ROOT
+git -C $env:SLAI_ROOT checkout --detach ffc6e109d6c00e6747fe8d3c179e266a44be3d82
+git -C $env:SLAI_ROOT sparse-checkout set applications/tools src checkpointing logs
+py -3.12 -m venv "$base\editor"
+py -3.12 -m venv "$base\worker"
+& "$base\editor\Scripts\python" -m pip wheel --no-deps . -w "$base\dist"
+$wheel = (Get-ChildItem "$base\dist\sengine-*.whl").FullName
+& "$base\editor\Scripts\python" -m pip install "$wheel[editor]" pydantic==2.13.4 PyYAML==6.0.3
+& "$base\worker\Scripts\python" -m pip install $wheel -r requirements-worker.txt
+& "$base\editor\Scripts\sengine" editor
+```
+
+On Linux follow the [worker setup](SLAI_INTEGRATION.md) and add `[editor]` to the wheel in the editor environment.
+
+On first start open **SLAI connection**. Choose the SLAI folder, the Python of the worker environment and a Governance key file. **Create a new key** writes a private one. Keep the key with the worker state: Governance records depend on it. The same values can come from the command line:
+
+```powershell
+& "$base\editor\Scripts\sengine" editor --project C:\work\cell --slai-root $env:SLAI_ROOT --worker-python "$base\worker\Scripts\python.exe" --key-file "$HOME\.sengine\editor\governance.key"
+```
+
+## Projects and files
+
+- **New project** starts with the articulated test cell or an empty scene.
+- Every edit becomes a checkpoint in the project at once. **Save** writes the current checkpoint to its `.sgeo` file. After a crash or a close without saving, the project opens with the newest checkpoint and says so.
+- A file that changed outside SEngine is never replaced silently. The editor offers to open it as a new document or to continue from the checkpoint.
+- Older checkpoints are dropped when a project reaches 120 records or 48 MiB. The newest one of each document always stays.
+- **Import SGEO** adds a copy of a file to the open scene. You can also drag files from the Asset Browser into the view. **Open SGEO** opens a file from the project, or copies an outside file into `assets/`.
+
+## View
+
+| Input | Action |
+| --- | --- |
+| Right drag, Alt+drag, arrow keys | Orbit |
+| Middle drag, Shift+arrow keys | Pan |
+| Wheel, + and − | Zoom |
+| Click, Ctrl+click | Select, add to the selection |
+| Click again | Select a part inside the selected object |
+| Alt+click | Select exactly what is under the pointer |
+| Q W E R | Select, move, rotate, scale |
+| X | Local or world handles |
+| Ctrl while dragging | Snap to 5 cm, 5° or 0.1 |
+| Esc | Cancel a drag |
+| F, Home | Frame the selection, whole scene |
+| Space, period, comma | Play or pause, next, previous |
+| K | Add a key |
+| Ctrl+1, 2, 3 | Workspaces |
+| F11 | Large viewport |
+
+One drag is one edit and one undo step. **Help > Keyboard and mouse** lists every shortcut. Panels can be resized, tabbed, floated and hidden. Each workspace remembers its own layout. **View > Panels** shows them again and **View > Reset layout** restores the default.
+
+## Rigging
+
+The Rig Hierarchy lists joints and the parts between them. Any object can become a fixed, revolute or prismatic joint. Drag the blue ring to pose the selected joint. With a track in the current clip this sets a key at the current time, otherwise it changes the rest pose. Limits that would cut existing keys are refused.
+
+In the timeline, drag keys to retime them, double-click a row to add one, and right-click for interpolation. SLAI validates each change. Playback runs in the native engine and matches SLAI's own evaluation.
+
+## Simulation
+
+A run works on a copy. It never changes the document, and editing stays off while it runs.
+
+- **Rigid-body test** pushes every dynamic body once for 0.2 s. The seed sets direction and strength.
+- **Rig motion** plays the active clip while its parts push dynamic bodies.
+
+Every tick is recorded. Drag the replay marker to look back. **Run** continues from the last recorded tick. Metrics show recorded contacts, penetration, energy and step time, and a list of contact events. A run with the same seed, settings and document gives the same recording on the same installation. Recording stops at 256 MiB.
+
+An object without its own collider uses the box around its mesh in the rest pose. Collider outlines show what the solver uses.
+
+## SLAI worker
+
+The status bar shows the observed state of the worker process. If it stops, the next operation starts it once more. After a second failure use **Project > Restart SLAI worker**. **Cancel** ends the operation in progress. The document then keeps either its old or its complete new revision. Measure distance asks the governed Spatial agent for the result.
+
+## Files outside the project
+
+`~/.sengine/editor` holds preferences, thumbnails, the log and a key made in the dialog. `~/.sengine/workers` holds private worker state per project.
+
+Known limits are listed in the [qualification record](qualification/editor-06.md).

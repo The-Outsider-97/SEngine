@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import Field
 
-from ...domain.contracts.asset import Rename, Transform
+from ...domain.contracts.asset import Hash
 from ...domain.contracts.project import Handle
 from ...settings import Contract
 
@@ -54,10 +54,22 @@ class Rollout(Contract):
     )
 
 
+class Batch(Contract):
+    """Edit commands follow the documents in the transfer, outside the frame quota."""
+
+    size: int = Field(gt=0, le=8 * 1024**2)
+    sha256: Hash
+
+
 class Document(Contract):
-    op: Literal["sgeo.inspect", "sgeo.compile", "sgeo.edit"]
+    op: Literal[
+        "sgeo.inspect", "sgeo.compile", "sgeo.edit", "sgeo.evaluate", "sgeo.copy"
+    ]
     artifact: Handle
-    changes: tuple[Rename | Transform, ...] = Field(default=(), max_length=32)
+    other: Handle | None = None
+    batch: Batch | None = None
+    time: float | None = Field(default=None, ge=0, le=1e6)
+    name: str | None = Field(default=None, min_length=1, max_length=255)
     segments: int = Field(default=32, ge=8, le=128)
 
 

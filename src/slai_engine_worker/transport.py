@@ -14,7 +14,9 @@ from .agents import Services
 def serve(sock, verify, fd, editable):
     authenticate(sock)
     session = Session()
-    verified = {}
+    from .documents import Verified
+
+    verified = Verified()
     services = None
     try:
         while True:
@@ -29,8 +31,14 @@ def serve(sock, verify, fd, editable):
                     services = Services(msg.body)
                     services.start(msg)
                     if services.caps["spatial.distance"].status == "ready":
-                        for name in ("sgeo.inspect", "sgeo.compile", "sgeo.edit"):
-                            enabled = name != "sgeo.edit" or editable
+                        for name in (
+                            "sgeo.inspect",
+                            "sgeo.compile",
+                            "sgeo.evaluate",
+                            "sgeo.edit",
+                            "sgeo.copy",
+                        ):
+                            enabled = name not in ("sgeo.edit", "sgeo.copy") or editable
                             services.caps[name] = Capability(
                                 status="ready" if enabled else "unavailable",
                                 reason="local document session"

@@ -1,3 +1,3 @@
 # Resources
 
-Editor-owned icons, styles and other UI resources. No bundled resources have been supplied.
+`sengine.svg` is the application icon. Tool icons are line paths in [theme.py](../shell/theme.py).

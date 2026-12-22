@@ -1,4 +1,4 @@
-"""SEMA v1. Little endian, contiguous count-derived spans, no embedded paths."""
+"""SEMA v2. Little endian, contiguous count-derived spans, no embedded paths."""
 
 import json
 from struct import Struct
@@ -7,7 +7,7 @@ from uuid import UUID
 import numpy as np
 
 from ..domain.contracts.asset import Index, Surface, Texture
-from ..geometry.tessellation import evaluate, matrix, normals
+from ..geometry.tessellation import evaluate, matrix, normals, split
 from ..utils.engine_helpers import canonical_bytes, digest
 
 HEADER = Struct("<4sII")
@@ -23,7 +23,7 @@ def key(info, segments, commit):
                 info.revision,
                 info.sha256,
                 commit,
-                "SEMA1-f64-rhZ-m-flat-aabb-mujoco3.3.7",
+                "SEMA2-frame-f64-rhZ-m-flat-aabb-mujoco3.3.7",
                 segments,
                 segments // 2,
             ]
@@ -47,14 +47,17 @@ def compile_asset(doc, info, segments, identity):
             raise ValueError("image mismatch")
         textures.append(record)
         payload.extend(data)
+    worlds = doc.model.world_transforms()
     for obj in info.objects:
         oid = str(obj.id)
-        world = matrix(doc, oid)
+        world = matrix(worlds[oid], doc.unit)
+        frame, linear = split(world)
         material = doc.material_of(oid) or {}
         material.pop("metadata", None)
         args = dict(
             id=obj.id,
             world_si=tuple(world.flat),
+            frame=tuple(frame.flat),
             material_json=canonical_bytes(material).decode(),
         )
         if obj.kind == "group":
@@ -70,7 +73,7 @@ def compile_asset(doc, info, segments, identity):
                 )
             )
             continue
-        v, f, n, uv = evaluate(doc, oid, world, segments)
+        v, f, n, uv = evaluate(doc, oid, linear, segments)
         if material.get("textures") and not len(uv):
             raise ValueError("missing UV")
         lo, hi = v.min(0), v.max(0)
@@ -100,14 +103,14 @@ def compile_asset(doc, info, segments, identity):
     )
     if len(index) > 2 << 20 or len(index) + len(payload) + HEADER.size > LIMIT:
         raise ValueError("index quota")
-    return HEADER.pack(b"SEMA", 1, len(index)) + index + payload
+    return HEADER.pack(b"SEMA", 2, len(index)) + index + payload
 
 
 def decode(blob, info, identity):
     if type(blob) != bytes or not HEADER.size <= len(blob) <= LIMIT:
         raise ValueError("asset length")
     magic, version, size = HEADER.unpack_from(blob)
-    if magic != b"SEMA" or version != 1 or size > 2 << 20:
+    if magic != b"SEMA" or version != 2 or size > 2 << 20:
         raise ValueError("asset version")
     pos = HEADER.size
 

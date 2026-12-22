@@ -16,6 +16,8 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
+import psutil
+
 from slai_engine.api.contracts.requests import Control, Distance, Request, Scope
 from slai_engine.api.contracts.responses import Response, Stopped
 from slai_engine.api.transport.client import receive, send
@@ -28,6 +30,16 @@ from slai_engine.utils.engine_helpers import digest
 from slai_engine.integrations.slai.client import State, Worker
 from slai_engine.projects.project_manager import Project
 from slai_engine.settings import load_settings
+
+
+def open_handles():
+    if os.name == "nt":
+        return psutil.Process().num_handles()
+    return len(os.listdir("/proc/self/fd"))
+
+
+def suspend(pid):
+    psutil.Process(pid).suspend()
 
 
 def query():
@@ -154,7 +166,6 @@ class Contracts(unittest.TestCase):
                         receive(b, time.monotonic_ns() + 10**9)
                     self.assertEqual(fault.exception.code, "transport")
 
-    @unittest.skipUnless(sys.platform == "linux", "Linux credentials")
     def test_wrong_peer_and_stale_response(self):
         a, b = socket.socketpair()
         with a, b:
@@ -171,8 +182,8 @@ class Contracts(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    os.getenv("SLAI_WORKER_PYTHON") and sys.platform == "linux",
-    "set SLAI_WORKER_PYTHON and SLAI_ROOT on Linux",
+    os.getenv("SLAI_WORKER_PYTHON"),
+    "set SLAI_WORKER_PYTHON and SLAI_ROOT",
 )
 class RealWorker(unittest.TestCase):
     def setUp(self):
@@ -196,7 +207,11 @@ class RealWorker(unittest.TestCase):
 
     def test_governed_request_denial_shutdown(self):
         w = self.w
-        count = len(os.listdir("/proc/self/fd"))
+        if os.name == "nt":
+            # Socket and security libraries open permanent handles on first use.
+            w.start()
+            w.stop()
+        count = open_handles()
         self.assertIs(w.start(), w.start())
         self.assertEqual(w.state, State.READY, w.report)
         self.assertIn("spatial", w.report.registered)
@@ -211,10 +226,12 @@ class RealWorker(unittest.TestCase):
             self.assertEqual(exc.exception.code, "permission")
         self.assertEqual(w.call(Control(op="health")).pid, proc.pid)
         self.assertEqual(set(os.listdir(self.p.root)), {"sengine.yaml", "project.json"})
-        self.assertFalse({"src", "PyQt5", "PySide6"} & sys.modules.keys())
+        self.assertNotIn("src", sys.modules)
         w.stop()
         w.stop()
         self.assertEqual(proc.returncode, 0)
+        del proc  # A finished Popen still owns process handles on Windows.
+        self.assertEqual(open_handles(), count)
         ledger = w.directory / "data/governance/decisions.db"
         with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as db:
             rows = db.execute(
@@ -222,7 +239,33 @@ class RealWorker(unittest.TestCase):
                 (accepted,),
             ).fetchall()
         self.assertEqual(rows, [("ALLOW", self.policy)])
-        self.assertEqual(len(os.listdir("/proc/self/fd")), count)
+
+    def test_worker_use_loads_no_toolkit(self):
+        # A fresh interpreter, because other tests in this process may load Qt.
+        code = """
+import sys
+from pathlib import Path
+from slai_engine.api.contracts.requests import Control
+from slai_engine.integrations.slai.client import Worker
+from slai_engine.projects.project_manager import Project
+from slai_engine.settings import load_settings
+base, root, python = map(Path, sys.argv[1:])
+project = Project.create(base / "fresh")
+worker = Worker(project, load_settings(project=project.root), root, python, base / "fresh-state", base / "key")
+try:
+    worker.start()
+    assert worker.call(Control(op="health")).pid == worker.process.pid
+finally:
+    worker.stop()
+loaded = {"src", "PyQt5", "PySide6"} & sys.modules.keys()
+assert not loaded, loaded
+"""
+        done = subprocess.run(
+            [sys.executable, "-c", code, str(self.base),
+             os.environ["SLAI_ROOT"], os.environ["SLAI_WORKER_PYTHON"]],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_simulation(self):
         from slai_engine.api.endpoints.world import DropSession
@@ -311,7 +354,7 @@ class RealWorker(unittest.TestCase):
             w.timeout = 30
             w.start()
             proc = w.process
-            os.kill(proc.pid, signal.SIGSTOP)
+            suspend(proc.pid)
             w.timeout = 2 if cancel else 0.15
             timer = threading.Timer(0.1, w.cancel)
             if cancel:
@@ -346,16 +389,25 @@ class RealWorker(unittest.TestCase):
         self.assertEqual(result["result"]["distance"], 5.0)
         self.assertEqual(result["denied"]["error"]["code"], "permission")
         with subprocess.Popen(
-            [*cli, "worker", *args], cwd=self.base, stdout=subprocess.PIPE
+            [*cli, "worker", *args],
+            cwd=self.base,
+            stdout=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         ) as parent:
-            import select
-
-            self.assertTrue(select.select([parent.stdout], [], [], 40)[0])
-            pid = json.loads(parent.stdout.readline())["pid"]
-            parent.terminate()
+            watchdog = threading.Timer(40, parent.kill)
+            watchdog.start()
+            try:
+                line = parent.stdout.readline()
+            finally:
+                watchdog.cancel()
+            self.assertTrue(line)
+            pid = json.loads(line)["pid"]
+            if os.name == "nt":
+                parent.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                parent.terminate()
             self.assertEqual(parent.wait(timeout=6), 130)
-            with self.assertRaises(ProcessLookupError):
-                os.kill(pid, 0)
+            self.assertFalse(psutil.pid_exists(pid))
 
     def test_artifact_request_and_substitution(self):
         raw = b'{"source":[1.0,2.0,3.0],"target":[3.0,5.0,9.0]}'
@@ -405,10 +457,17 @@ class RealWorker(unittest.TestCase):
             w.call(query())
 
     def test_unsupported_modes(self):
+        # The editor command needs its toolkit, so run it as if that were not installed.
+        hide = "import sys, runpy; sys.modules['PySide6'] = None; sys.argv = ['sengine', {!r}]; "
         for command in ("editor", "training"):
             r = subprocess.run(
-                [sys.executable, "-I", "-m", "slai_engine", command],
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    hide.format(command) + "runpy.run_module('slai_engine', run_name='__main__')",
+                ],
                 capture_output=True,
-                timeout=5,
+                timeout=15,
             )
             self.assertEqual(json.loads(r.stderr)["error"]["code"], "capability")

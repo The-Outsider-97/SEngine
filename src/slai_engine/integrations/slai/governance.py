@@ -1,25 +1,23 @@
 """Trusted deployment inputs. Project files cannot choose a key or interpreter."""
 
-import os
 import sys
 from pathlib import Path
 
+from ...utils import host
 from ...utils.engine_errors import EngineError
 from ...utils.engine_helpers import regular_input
 
 
 def environment(state: Path, key: Path | None):
-    if sys.platform != "linux":
+    if sys.platform not in ("linux", "win32"):
         raise EngineError("version")
     if not state.is_absolute() or state.resolve() != state:
         raise EngineError("permission")
-    state.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = state.stat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+    host.private_directory(state, parents=True, exist_ok=True)
+    if not host.protected(state, state.stat()):
         raise EngineError("permission")
     env = {
-        "PATH": os.defpath,
-        "HOME": str(state),
+        **host.worker_environment(state),
         "OPENBLAS_NUM_THREADS": "1",
         "OMP_NUM_THREADS": "1",
         "HF_HUB_OFFLINE": "1",
@@ -29,8 +27,7 @@ def environment(state: Path, key: Path | None):
             raise EngineError("authority")
         with regular_input(key, limit=4096) as (stream, info):
             if (
-                info.st_uid != os.getuid()
-                or info.st_mode & 0o077
+                not host.protected(key, info)
                 or info.st_nlink != 1
                 or len(stream.read().strip()) < 32
             ):

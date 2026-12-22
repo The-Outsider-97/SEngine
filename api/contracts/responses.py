@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter
 
-from ...domain.contracts.asset import DocumentInfo, Hash
+from ...domain.contracts.asset import Changes, DocumentInfo, Hash
 from ...settings import Contract
 from ...utils.engine_helpers import digest
 from ..events.event_types import Event
@@ -43,8 +43,14 @@ class Prediction(Contract):
 
 
 class DocumentResult(Contract):
-    op: Literal["sgeo.inspect", "sgeo.compile", "sgeo.edit"]
-    info: DocumentInfo
+    """Sizes of the consecutive transfer spans: source, description, payload."""
+
+    op: Literal[
+        "sgeo.inspect", "sgeo.compile", "sgeo.edit", "sgeo.evaluate", "sgeo.copy"
+    ]
+    source_hash: Hash
+    info_size: int = Field(gt=0, le=4 * 1024**2)
+    info_hash: Hash
     source_size: int = Field(gt=0, le=16 * 1024**2)
     compiled_size: int = Field(ge=0, le=64 * 1024**2)
     compiled_hash: Hash
@@ -86,9 +92,13 @@ WIRE = TypeAdapter(Annotated[Request | Event | Response, Field(discriminator="ki
 
 
 def schema_bytes():
-    return json.dumps(
-        WIRE.json_schema(), sort_keys=True, separators=(",", ":")
-    ).encode()
+    """Frames, plus the edit batch and description that travel in the transfer file."""
+    schema = WIRE.json_schema()
+    schema["x-transfer"] = {
+        "batch": Changes.json_schema(),
+        "description": DocumentInfo.model_json_schema(),
+    }
+    return json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
 
 
 def fingerprint():

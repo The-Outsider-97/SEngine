@@ -2,7 +2,6 @@
 
 import logging
 import os
-import signal
 import socket
 import subprocess
 import sys
@@ -16,12 +15,15 @@ from ...api.contracts.requests import Control, Distance, Request, Rollout, Scope
 from ...api.contracts.responses import Failure, Health
 from ...api.events.event_types import Event
 from ...api.transport.client import receive, send
+from ...utils import host
 from ...utils.engine_errors import EngineError
 from ...utils.engine_helpers import canonical_bytes
 from .capabilities import identity
 from .governance import environment
 
 log = logging.getLogger("sengine.worker")
+
+EXIT_SECONDS = 10
 
 
 class State(str, Enum):
@@ -55,7 +57,7 @@ class Worker:
         self.directory = state_dir
         self.key = key
         self.state = State.STOPPED
-        self.process = self.channel = self.report = None
+        self.child = self.process = self.channel = self.report = None
         self.busy = threading.Lock()
         self.cancelled = threading.Event()
         self.restarts = 0
@@ -131,12 +133,15 @@ class Worker:
                 if (
                     self.process.poll() is None
                     and not self.cancelled.is_set()
-                    and self.scope.revision == manifest.revision
+                    and self.scope.revision <= manifest.revision
                 ):
+                    # The project only validates at revisions this process published.
+                    self.scope = self.scope.model_copy(
+                        update={"revision": manifest.revision}
+                    )
                     return self.report
-                changed = self.scope.revision != manifest.revision
                 self._dispose()
-                self.state = State.STOPPED if changed else State.FAILED
+                self.state = State.FAILED
             if self.state == State.FAILED:
                 if self.restarts >= 1:
                     raise EngineError("capability")
@@ -174,29 +179,16 @@ class Worker:
             ):
                 raise EngineError("permission")
             env = environment(self.directory, self.key)
-            self.transfer = os.memfd_create("sengine-asset")
-            self.channel, child = socket.socketpair()
-            with child:
-                self.process = subprocess.Popen(
-                    [
-                        str(self.python),
-                        "-I",
-                        "-B",
-                        "-m",
-                        "slai_engine_worker.bootstrap",
-                        str(child.fileno()),
-                        str(self.root),
-                        str(self.transfer),
-                        "edit" if self.edit_documents else "read",
-                    ],
-                    cwd=self.directory,
-                    env=env,
-                    pass_fds=(child.fileno(), self.transfer),
-                    start_new_session=True,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+            self.transfer = host.transfer_file(self.directory)
+            self.child = host.Child(
+                self.python,
+                "slai_engine_worker.bootstrap",
+                [str(self.root), "edit" if self.edit_documents else "read"],
+                cwd=self.directory,
+                env=env,
+                transfer=self.transfer,
+            )
+            self.channel, self.process = self.child.channel, self.child.process
             if self.cancelled.is_set():
                 raise EngineError("cancel")
             self.report = self._exchange(self.hello, self.timeout)
@@ -262,15 +254,9 @@ class Worker:
         if self.channel:
             self.channel.close()
             self.channel = None
-        if self.process:
-            proc = self.process
-            if proc.poll() is None:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            proc.wait(timeout=2)
-            self.process = None
+        if self.child:
+            self.child.kill()
+            self.child = self.process = None
         self.report = None
 
     def stop(self):
@@ -287,7 +273,11 @@ class Worker:
             ):
                 self._exchange(Control(op="stop"), min(2, self.timeout))
                 try:
-                    status = self.process.wait(timeout=2)
+                    # The reply is in. Only interpreter shutdown is left, slow on a cold machine.
+                    began = time.monotonic()
+                    status = self.process.wait(timeout=EXIT_SECONDS)
+                    if time.monotonic() - began > 1:
+                        log.warning("worker exit took %.1f s", time.monotonic() - began)
                 except subprocess.TimeoutExpired as exc:
                     raise EngineError("timeout") from exc
                 if status != 0:

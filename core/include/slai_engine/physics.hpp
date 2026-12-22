@@ -19,7 +19,8 @@ class Physics {
 public:
   Physics(const Scene &, Id, Config);
   Snapshot observe(const Scene &, Stamp);
-  void advance(const Scene &, Id, const std::vector<Force> &);
+  void advance(const Scene &, Id, const std::vector<Force> &,
+               const std::vector<Motion> &);
   std::optional<Hit> ray(Vec, Vec) const;
   int render_probe() const;
 };

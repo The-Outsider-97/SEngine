@@ -12,6 +12,7 @@ import secrets
 import yaml
 
 from .engine_errors import EngineError, classify
+from .host import settled
 
 MAX_BYTES = 65536
 MAX_DEPTH = 12
@@ -209,8 +210,13 @@ def _entry(path, parent):
     return path.name if parent is not None else path
 
 
-def _version(info):
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+def _version(info, *, handle=False):
+    # On Windows a path reports creation time as st_ctime, but a handle reports change time.
+    # Compare creation time across the two and change time between handle reads.
+    changed = info.st_ctime_ns
+    if os.name == "nt" and not handle:
+        changed = getattr(info, "st_birthtime_ns", changed)
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, changed)
 
 
 @contextmanager
@@ -230,7 +236,7 @@ def regular_input(path: Path, *, limit=MAX_BYTES):
                 raise EngineError("configuration", "read", reason="non_regular")
             if before.st_size > limit:
                 raise EngineError("configuration", "read", reason="oversize")
-            with open(name, "rb", opener=lambda n, _: os.open(n, flags, dir_fd=parent)) as stream:
+            with settled(lambda: open(name, "rb", opener=lambda n, _: os.open(n, flags, dir_fd=parent))) as stream:
                 opened = os.fstat(stream.fileno())
                 if _version(before) != _version(opened) or not stat.S_ISREG(opened.st_mode):
                     raise EngineError("conflict", "read", reason="changed")
@@ -239,7 +245,7 @@ def regular_input(path: Path, *, limit=MAX_BYTES):
                     final = path.lstat()
                 except FileNotFoundError as exc:
                     raise EngineError("conflict", "read", reason="changed") from exc
-                if (_version(os.fstat(stream.fileno())) != _version(opened)
+                if (_version(os.fstat(stream.fileno()), handle=True) != _version(opened, handle=True)
                         or _version(final) != _version(opened)):
                     raise EngineError("conflict", "read", reason="changed")
     except OSError as exc:
@@ -308,7 +314,7 @@ def _publish(path, parent, data, protected):
         if (not os.path.samestat(staged, current) or current.st_size != len(data)
                 or (parent is not None and not os.path.samestat(os.fstat(parent), path.parent.stat()))):
             raise EngineError("conflict", "write", reason="changed")
-        os.replace(temp, _entry(path, parent), src_dir_fd=parent, dst_dir_fd=parent)
+        settled(lambda: os.replace(temp, _entry(path, parent), src_dir_fd=parent, dst_dir_fd=parent))
     except BaseException as failure:
         # Cleanup must not hide an interruption, a full disk or a failed rename.
         try:

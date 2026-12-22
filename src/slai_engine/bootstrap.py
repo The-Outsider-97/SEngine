@@ -21,6 +21,15 @@ from .utils.model_loader import verify_models
 from .utils.temp_loader import load_template
 
 
+def make_worker(project, settings, root, python, state_dir, key, *, edit_documents=False):
+    """One worker per project, with private state outside the project by default."""
+    identity = {"root": str(project.root), "project": str(project.manifest.project)}
+    default = Path.home() / ".sengine" / "workers" / digest(canonical_bytes(identity))
+    return Worker(
+        project, settings, root, python, state_dir or default, key, edit_documents=edit_documents
+    )
+
+
 @contextmanager
 def application(*, root, python, state_dir, key, edit_documents=False, **options):
     with ExitStack() as stack:
@@ -37,25 +46,8 @@ def application(*, root, python, state_dir, key, edit_documents=False, **options
             raise EngineError("project")
         project = Project(options["project"])
         stack.callback(project.close)
-        worker = Worker(
-            project,
-            settings,
-            root,
-            python,
-            state_dir
-            or Path.home()
-            / ".sengine"
-            / "workers"
-            / digest(
-                canonical_bytes(
-                    {
-                        "root": str(project.root),
-                        "project": str(project.manifest.project),
-                    }
-                )
-            ),
-            key,
-            edit_documents=edit_documents,
+        worker = make_worker(
+            project, settings, root, python, state_dir, key, edit_documents=edit_documents
         )
         stack.callback(worker.stop)
         worker.start()
@@ -78,7 +70,11 @@ def runtime(command, options, worker_options, ticks=None):
             ).decode()
         )
         return 0
-    if command in {"editor", "training"}:
+    if command == "editor":
+        from .editor.launchers.editor import start
+
+        return start(worker_options, options)
+    if command == "training":
         raise EngineError("capability")
     if command == "version":
         print(canonical_bytes(dict(version=version("sengine"), protocol=1)).decode())
@@ -124,12 +120,14 @@ def runtime(command, options, worker_options, ticks=None):
         if command == "worker" and report["ok"]:
             print(canonical_bytes(report).decode(), flush=True)
             while True:
-                try:
-                    worker.process.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    worker.call(Control(op="health"))
-                else:
+                # Windows runs signal handlers only between waits, so keep each one short.
+                for _ in range(60):
+                    try:
+                        worker.process.wait(timeout=0.25)
+                    except subprocess.TimeoutExpired:
+                        continue
                     raise EngineError("transport")
+                worker.call(Control(op="health"))
     print(canonical_bytes(report).decode())
     return 0 if report["ok"] else 3
 
@@ -141,11 +139,14 @@ def main(argv=None):
     def cancel(*_):
         raise KeyboardInterrupt
 
-    previous = signal.signal(signal.SIGTERM, cancel)
+    # Windows cannot deliver SIGTERM, so a console supervisor sends Ctrl+Break instead.
+    names = [getattr(signal, n) for n in ("SIGTERM", "SIGBREAK") if hasattr(signal, n)]
+    previous = {name: signal.signal(name, cancel) for name in names}
     try:
         return run(argv)
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for name, handler in previous.items():
+            signal.signal(name, handler)
 
 
 class Parser(argparse.ArgumentParser):
@@ -158,7 +159,7 @@ def run(argv=None):
     parser.add_argument(
         "command",
         nargs="?",
-        help="validate, version, schema, create, health, smoke, worker or player",
+        help="validate, version, schema, create, health, smoke, worker, player or editor",
     )
     for flag in ("slai-root", "worker-python", "state-dir", "key-file"):
         parser.add_argument("--" + flag, type=Path)
