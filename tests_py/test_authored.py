@@ -27,6 +27,7 @@ from slai_engine.domain.contracts.training import FIXED_SEEDS, Budget, TrainingS
 from slai_engine.games.play_session import Play
 from slai_engine.projects.environments import Environments, assemble, draft
 from slai_engine.rigging.animation import Player
+from slai_engine.rigging.kinematics import chain, reach
 from slai_engine.simulation.authored import register
 from slai_engine.simulation.recording import record
 from slai_engine.simulation.scene import build, compile_scene, matrix
@@ -148,6 +149,31 @@ class Scenes(SceneCase):
                     drawn = expected[row] @ np.linalg.inv(still[row]) @ frames[mount.object]
                     found = poses[handles[mount.part].slot] @ matrix(mount.position, mount.rotation)
                     np.testing.assert_allclose(found, drawn, atol=1e-6, err_msg=mount.name)
+
+    def test_inverse_kinematics(self):
+        """Every point that some pose reaches is found again, inside the limits."""
+        info, palm = self.cell.info, self.arm["Palm"]
+        player, joints = Player(info), chain(info, info.rig, self.arm["Palm"])
+        self.assertEqual([j.object for j in joints], [self.arm[n] for n in ("Wrist", "Elbow", "Shoulder")])
+        rest = player.evaluate(0)[2]
+        rng = np.random.default_rng(3)
+        missed = 0
+        for _ in range(40):
+            pose = {j.object: rng.uniform(j.lower, j.upper) for j in joints}
+            point = player.evaluate(0, pose)[0][player.nodes[palm]][:3, 3]
+            found, miss = reach(player, 0, rest, joints, palm, point)
+            here = player.evaluate(0, found)[0][player.nodes[palm]][:3, 3]
+            self.assertAlmostEqual(float(np.linalg.norm(here - point)), miss, places=9)
+            self.assertTrue(all(j.lower <= found[j.object] <= j.upper for j in joints))
+            missed += miss > 0.002
+        self.assertLessEqual(missed, 2)
+        # Out of reach: the arm stretches towards the point.
+        far = np.array((9.0, 0.0, 1.0))
+        found, miss = reach(player, 0, rest, joints, palm, far)
+        shoulder = player.evaluate(0)[0][player.nodes[self.arm["Shoulder"]]][:3, 3]
+        here = player.evaluate(0, found)[0][player.nodes[palm]][:3, 3]
+        self.assertGreater(here[0], shoulder[0] + 0.5)
+        self.assertGreater(miss, 7)
 
     def test_what_a_scene_cannot_do(self):
         ids = self.ids
@@ -357,6 +383,7 @@ class CommandLine(test_documents.DocumentsTest):
 
     test_buffers_cache_and_native = test_transaction = test_hostile_and_versions = None
     test_cancel_stale = test_spadra = test_dependency_and_expansion = test_incremental = None
+    test_undo_survives_a_restart = None
 
     def test_environment(self):
         handle, ids = cart_pole(self.d)

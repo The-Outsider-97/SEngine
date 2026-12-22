@@ -591,6 +591,40 @@ class Rigging(EditorCase):
             np.testing.assert_allclose(shown[i], np.reshape(reference[obj.id][0], (4, 4)), atol=1e-9)
         self.assertEqual(self.errors(), [])
 
+    def test_reach_poses_the_whole_arm(self):
+        w, s = self.w, self.w.session
+        palm = w.named("Palm")
+        s.seek(1.0)
+        w.choose("Palm")
+        joints = [s.object(j.object).name for j in s.chain(palm.id)]
+        self.assertEqual(joints[:2], ["Wrist", "Elbow"])
+        frame = s.object(palm.id).local
+        start = s.world_of(palm.id)[:3, 3].copy()
+        w.view.set_tool("select")
+        w.trigger("reach")
+        self.assertTrue(w.view.reaching)
+        handle = w.handle("x", "move")
+        undo = len(s.documents.history.undo)
+        w.drag(handle, handle + QPoint(-30, 12))
+        shown = s.world_of(palm.id)[:3, 3].copy()
+        w.settle()
+        self.assertGreater(np.linalg.norm(shown - start), 0.03)
+        np.testing.assert_allclose(s.world_of(palm.id)[:3, 3], shown, atol=1e-6)
+        self.assertEqual(s.object(palm.id).local, frame, "the part itself was not moved")
+        self.assertEqual(len(s.documents.history.undo), undo + 1, "one drag is one step")
+        # The same by numbers, and a point that no pose reaches.
+        w.shell.properties.reach.at.boxes[2].setValue(float(shown[2]) + 0.05)
+        w.settle()
+        self.assertAlmostEqual(s.world_of(palm.id)[2, 3], round(float(shown[2]) + 0.05, 3), places=3)
+        w.shell.properties.reach.at.boxes[2].setValue(9.0)
+        w.settle()
+        self.assertIn("closest pose", w.notes[-1][1])
+        for j in s.info.rig.joints:
+            self.assertTrue(j.lower - 1e-9 <= s.joint_value(j.object) <= j.upper + 1e-9)
+        w.trigger("reach")
+        self.assertFalse(w.view.reaching)
+        self.assertEqual(self.errors(), [])
+
     def test_timeline(self):
         w, s = self.w, self.w.session
         t = w.shell.timeline.tracks

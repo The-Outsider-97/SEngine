@@ -79,6 +79,7 @@ class Viewport(QOpenGLWidget):
         self.colliders = True
         self.isolate = True  # rigging shows the rig without its surroundings
         self.bones = True
+        self.reaching = False  # rigging: the move handle poses the joints above an object
         self.renderer = None
         self.info = {}
         self.error = None
@@ -445,6 +446,11 @@ class Viewport(QOpenGLWidget):
         self.tool_changed.emit(tool)
         self.refresh()
 
+    def set_reaching(self, on):
+        """Whether the move handle poses the joints above an object instead of moving the object itself."""
+        self.reaching = bool(on)
+        self.refresh()
+
     def set_space(self, space):
         self.space = space
         self.tool_changed.emit(self.tool)
@@ -468,7 +474,7 @@ class Viewport(QOpenGLWidget):
         main = self.gizmo()
         if main is None:
             return []
-        if self.tool == SELECT and self.session.workspace == "rigging":
+        if self.tool == SELECT and self.session.workspace == "rigging" and main.mode != MOVE:
             world = self.session.world_of(self.session.selection[-1])
             axes = rigid_axes(world) if self.space == "local" else np.eye(3)
             return [Gizmo(MOVE, world[:3, 3].copy(), axes, reach=64), main]
@@ -496,6 +502,8 @@ class Viewport(QOpenGLWidget):
         origin = world[:3, 3].copy()
         mode, names = self.tool, AXES
         joint = self._joint(oid)
+        if session.workspace == "rigging" and self.reaching and mode == SELECT and session.chain(oid):
+            return Gizmo(MOVE, origin, axes)
         if session.workspace == "rigging" and mode in (SELECT, ROTATE) and joint is not None:
             # A joint turns only around its own axis.
             if joint.kind != "revolute":
@@ -638,7 +646,11 @@ class Viewport(QOpenGLWidget):
         joint = self._joint(session.selection[-1])
         turning = session.workspace == "rigging" and gizmo.mode == ROTATE and joint is not None and joint.kind == "revolute"
         self.drag = dict(gizmo=gizmo, handle=handle, start=at, now=at, text="", moved=False)
-        if turning:
+        chain = session.chain(session.selection[-1]) if self.reaching and session.workspace == "rigging" \
+            and gizmo.mode == MOVE else ()
+        if chain:
+            self.drag.update(chain=session.selection[-1], point=gizmo.origin.copy(), result=None)
+        elif turning:
             value = session.worlds()[2][joint.object]
             self.drag.update(joint=joint, value=value, result=value)
         else:
@@ -662,6 +674,13 @@ class Viewport(QOpenGLWidget):
             drag["result"] = float(np.clip(drag["value"] + angle, joint.lower, joint.upper))
             drag["text"] = f"{np.degrees(drag['result']):.1f}°"
             session.preview(joints={joint.object: drag["result"]})
+            return
+        if "chain" in drag:
+            point = drag["point"] + delta[:3, 3]
+            session.joints = {}
+            drag["result"], miss = session.reach(drag["chain"], point)
+            drag["text"] = "Reached" if miss < 0.001 else f"{miss * 1000:.0f} mm short"
+            session.preview(joints=drag["result"])
             return
         targets = {oid: delta @ world for oid, world in drag["targets"].items()}
         drag["result"] = world_locals(session.info, drag["worlds"], targets)
@@ -792,6 +811,10 @@ class Viewport(QOpenGLWidget):
         session = self.session
         if "joint" in drag:
             session.set_joint(drag["joint"].object, drag["result"])
+            return
+        if "chain" in drag:
+            if not drag["result"] or not session.set_joints("Reach", drag["result"]):
+                session.preview()
             return
         changes = [Transform(op="transform", id=oid, value=flat(m)) for oid, m in (drag["result"] or {}).items()]
         word = {MOVE: "Move", ROTATE: "Rotate", SCALE: "Scale"}[drag["gizmo"].mode]

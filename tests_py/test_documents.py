@@ -18,6 +18,7 @@ from slai_engine.domain.contracts.asset import EditMaterial, Rename, Transform
 from slai_engine.utils.engine_errors import EngineError
 
 from slai_engine.assets.compiler import decode
+from slai_engine.commands.dispatcher import commit
 from slai_engine.integrations.slai.client import Worker
 from slai_engine.projects import persistence
 from slai_engine.projects.project_manager import Project
@@ -199,6 +200,42 @@ class DocumentsTest(unittest.TestCase):
             for oid, buffers in full.buffers.items():
                 for a, b in zip(edited.buffers[oid], buffers):
                     self.assertEqual(np.asarray(a).tobytes(), np.asarray(b).tobytes())
+
+    def test_undo_survives_a_restart(self):
+        d = self.d
+        h = first = d.inspect_file("model.sgeo", adopt=True)
+        panel = next(o for o in d.inspect(h).objects if o.name == "panel")
+        for name in ("one", "two", "three"):
+            h = d.edit(h, (Rename(op="rename", id=panel.id, value=name),), approved=True)
+        d.undo(approved=True)
+        document = h.reference.artifact_id
+        d.close()
+
+        def again():
+            session = Documents(Worker(self.p, *self.args, edit_documents=True))
+            self.addCleanup(session.close)
+            session.show(document)
+            return session
+
+        def name(session, handle):
+            return next(o for o in session.inspect(handle).objects if o.id == panel.id).name
+
+        d = again()
+        self.assertEqual((len(d.history.undo), len(d.history.redo)), (2, 1))
+        self.assertEqual(name(d, d.redo(approved=True)), "three")
+        for expected in ("two", "one", "panel"):
+            now = d.undo(approved=True)
+            self.assertEqual(name(d, now), expected)
+        self.assertFalse(d.history.undo)
+        d.close()
+        # A checkpoint that this journal does not know ends it, rather than undoing the wrong thing.
+        other = Documents(Worker(self.p, *self.args, edit_documents=True))
+        other._start()
+        commit(other.worker, now, (Rename(op="rename", id=panel.id, value="x"),), True)
+        other.close()
+        d = again()
+        self.assertEqual((d.history.undo, d.history.redo), ([], []))
+        self.assertNotEqual(first, now)
 
     def test_hostile_and_versions(self):
         d = self.d

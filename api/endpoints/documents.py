@@ -1,20 +1,24 @@
 """Host-side document session. No caller path is sent to SLAI."""
 
 import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Lock
 from uuid import UUID, uuid4
 
 from ...assets.catalog import register
 from ...commands.dispatcher import authorize, commit, restore
-from ...commands.transactions import History
+from ...commands.transactions import History, Journal
 from ...domain.contracts.asset import ArtifactRef
 from ...domain.contracts.project import Handle
 from ...geometry.document_client import exchange
 from ...projects.persistence import head, publish, save_as
+from ...projects.records import Records
 from ...utils.engine_errors import EngineError
 from ...utils.engine_helpers import digest, project_path, regular_input
 from ..contracts.requests import Document
+
+log = logging.getLogger("sengine.documents")
 
 
 class Documents:
@@ -27,6 +31,7 @@ class Documents:
         self.closed = False
         self.histories, self.shown, self.edited = {}, None, None
         self.latest = (None, None)
+        self.journals = Records(self.project.root, "history", Journal)
 
     @property
     def history(self):
@@ -34,7 +39,27 @@ class Documents:
         return self.history_of(self.shown or self.edited)
 
     def history_of(self, document):
-        return self.histories.setdefault(document, History())
+        """Undo and redo of one document. They continue where the last session ended."""
+        if document not in self.histories:
+            self.histories[document] = self._resumed(document)
+        return self.histories[document]
+
+    def _resumed(self, document):
+        if document is None or document.hex not in self.journals.names():
+            return History()
+        artifacts = self.project.manifest.artifacts
+        try:
+            return History.resume(self.journals.load(document.hex), artifacts, head(self.project.manifest, document))
+        except EngineError as exc:
+            log.warning("the undo history of a document cannot be used: %s", exc)
+            return History()
+
+    def _keep(self, document):
+        """The edit itself is already safe. Without its journal only a later session loses the undo steps."""
+        try:
+            self.journals.save(document.hex, self.histories[document].journal(document))
+        except (EngineError, OSError) as exc:
+            log.warning("the undo history was not saved: %s", exc)
 
     def show(self, document):
         """The operator looks at this document. Queued edits of another one do not change that."""
@@ -180,6 +205,7 @@ class Documents:
         self.latest = result
         self.edited = result[0].reference.artifact_id
         self.history_of(self.edited).prune(self.project.manifest.artifacts)
+        self._keep(self.edited)
         return result[0]
 
     def edit(self, handle, changes, *, approved=False, merge=None):
@@ -187,10 +213,11 @@ class Documents:
         authorize(self.worker, approved)
         self._start()
         other = self._stage(merge) if merge is not None else None
+        history = self.history_of(handle.reference.artifact_id)
         result = commit(
             self.worker, handle, tuple(changes), approved, other=other, other_data=merge
         )
-        self.history_of(handle.reference.artifact_id).record(handle, result[0])
+        history.record(handle, result[0])
         return self._committed(result)
 
     def _restore(self, stack, approved, document):

@@ -28,6 +28,7 @@ from ...domain.contracts.world import metres
 from ...integrations.slai.client import State
 from ...projects.persistence import head
 from ...projects.project_manager import Project
+from ...rigging import kinematics
 from ...rigging.animation import Player, clip_of
 from ...rigging.rig_editor import pose_joint
 from ...settings import load_settings
@@ -743,6 +744,32 @@ class Session(QObject):
             self.noticed.emit("warning", f"Pose joint: {exc}")
             return False
         done = self.edit("Pose joint", [Animate(op="animate", value=rig)])
+        if not done:
+            self.preview()
+        return done
+
+    def chain(self, oid):
+        """Joints that can bring an object somewhere, nearest first."""
+        return kinematics.chain(self.info, self.info.rig, oid) if self.info else ()
+
+    def reach(self, oid, point):
+        """(joint values, miss in metres) that bring an object to a point of the world. Nothing is shown yet."""
+        return kinematics.reach(self._player(), self.time, self.worlds()[2], self.chain(oid), oid, point)
+
+    def set_joints(self, label, values):
+        """Pose several joints in one step, like `set_joint`."""
+        clip = self.clip if self.workspace == "rigging" else None
+        self.joints = {}  # compare with what the document says, not with the preview
+        shown, rig = self.worlds()[2], self.info.rig
+        try:
+            for oid, value in values.items():
+                if abs(shown.get(oid, np.inf) - value) > 1e-9:
+                    rig = pose_joint(rig, clip_of(rig, clip.id) if clip else None, oid, self.time, value)
+        except EngineError as exc:
+            self.preview()
+            self.noticed.emit("warning", f"{label}: {exc}")
+            return False
+        done = rig != self.info.rig and self.edit(label, [Animate(op="animate", value=rig)])
         if not done:
             self.preview()
         return done

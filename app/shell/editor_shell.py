@@ -217,6 +217,8 @@ class Shell(QMainWindow):
         for name, tip in (("local", "Handles follow the object"), ("world", "Handles follow the world axes")):
             group.addAction(add(name, name.capitalize(), lambda name=name: v.set_space(name), None, None, tip, True))
         self.actions_["local"].setChecked(True)
+        add("reach", "Reach", lambda: v.set_reaching(self.actions_["reach"].isChecked()), "I", "rig",
+            "Move an object and let the joints above it follow", True)
         add("space", "Switch local and world", self.switch_space, "X")
         add("play", "Play", self.toggle_play, "Space", "play", "Preview physics. The document does not change.")
         add("run", "Run", self.start_run, "F5", "play", "Run or resume the scenario")

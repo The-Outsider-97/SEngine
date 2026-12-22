@@ -25,7 +25,7 @@ WORKSPACE = Rigging(
     },
     sizes=(294, 424, 212),
     side_columns=frozenset({RIGHT}),
-    commands=("open", "save", None, "undo", "redo", None, "select", "move", "rotate", None,
+    commands=("open", "save", None, "undo", "redo", None, "select", "move", "rotate", "reach", None,
               "local", "world", None, "frame"),
     header="title",
 )
