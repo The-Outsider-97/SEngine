@@ -11,7 +11,7 @@ from test_training import LEARNS
 if test_studio.test_editor.TOOLKIT:
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QMessageBox, QScrollArea
+    from PySide6.QtWidgets import QFileDialog, QMessageBox, QScrollArea
 
     from slai_engine.domain.contracts.asset import Remove
     from slai_engine.domain.contracts.environment import task_key
@@ -182,6 +182,23 @@ class Editing(AuthoringCase):
         self.assertEqual(now.view.outcome, "won")
         self.assertEqual(self.errors(), [])
 
+    def test_a_project_opens_as_a_game(self):
+        """`sengine editor --project … --play NAME` ends in a running round that a person controls."""
+        w = self.w
+        name = self.make()
+        title = w.studio.bench.rows[name].name
+        root = w.session.project.root
+        w.session.close_project()
+        w.settle(True)
+        self.assertTrue(w.session.open_project(root))
+        w.shell.play_environment(title)
+        w.until(lambda: w.studio.round is not None and w.studio.round.view is not None)
+        self.assertEqual((w.shell.workspace.name, w.studio.round.driver, w.studio.task), ("game", "player", name))
+        self.assertTrue(w.shell.stage.view.hasFocus())
+        w.shell.play_environment("Something else")
+        self.assertIn("Play", w.shell.notice.text())
+        self.assertEqual(self.errors(), [])
+
     def test_scene_edits_reach_the_task(self):
         w, s = self.w, self.w.studio
         name = self.make()
@@ -259,6 +276,66 @@ class Learning(AuthoringCase):
         s.choose(old)
         self.assertEqual([p.model for p in s.usable()], [policy.model])
         self.assertEqual(self.errors(), [])
+
+    def test_repeat_move_and_clean_up(self):
+        """Independent runs are summarised, and what they produce travels through files."""
+        w, s = self.w, self.w.studio
+        self.make()
+        self.click(w.shell.lesson.allow)
+        w.until(lambda: s.allowed)
+        for name, value in (("updates", 2), ("lanes", 8), ("evaluate_every", 1), ("evaluation_episodes", 4)):
+            self.number(w.shell.lesson.boxes["budget", name], value)
+        self.number(w.shell.lesson.repeats, 2)
+        w.trigger("train")
+        w.until(lambda: s.series.result, 100)
+        w.until(lambda: len(s.usable()) == 2)
+        self.assertIn("2 runs from different seeds", w.shell.learning.line.text())
+        self.assertEqual({p.latest.spec.learner.seed for p in s.usable()}, {1, 2})
+        self.shot("repeats")
+        policy = w.shell.policies.policy
+        out = w.base / "policy.json"
+        with mock.patch.object(QFileDialog, "getSaveFileName", return_value=(str(out), "")):
+            w.trigger("export")
+        w.until(out.exists)
+        with mock.patch.object(QFileDialog, "getOpenFileName", return_value=(str(out), "")):
+            w.trigger("bring")
+        w.until(lambda: len(s.usable()) == 3)
+        new = next(p for p in s.usable() if p.latest.origin)
+        self.assertEqual(new.latest.origin.model, policy.model)
+        self.assertTrue(any("8 of 8 episodes repeated exactly" in t for _, t in w.notes), w.notes)
+        # Old versions go, the best and the newest stay.
+        w.shell.policies.which.chosen.emit(policy.model)
+        versions = len(policy.versions)
+        self.assertGreater(versions, 1)
+        with mock.patch("slai_engine.editor.panels.training.KEEP", 1), \
+                mock.patch.object(QMessageBox, "exec"), \
+                mock.patch.object(QMessageBox, "clickedButton", lambda box: next(
+                    b for b in box.buttons() if b.text() == "Delete")):
+            w.shell.policies._buttons()
+            self.click(w.shell.policies.clean)
+            w.until(lambda: any(t.startswith(("Deleted", "No version")) for _, t in w.notes))
+        w.spin(0.3)
+        left = next(p for p in s.policies if p.model == policy.model)
+        self.assertIn(policy.best.checkpoint.version, [v.checkpoint.version for v in left.versions])
+        self.assertLessEqual(len(left.versions), 2)
+        # The same with an experiment.
+        self.workspace("experiment")
+        self.number(w.shell.trial.episodes, 4)
+        w.trigger("trial")
+        w.until(lambda: s.experiments, 60)
+        table, package = w.base / "numbers.csv", w.base / "evidence.json"
+        for path in (table, package):
+            with mock.patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")):
+                w.trigger("export")
+            w.until(path.exists)
+        self.assertEqual(len(table.read_text().splitlines()), 1 + s.experiments[0].episodes)
+        self.click(w.shell.findings.again)
+        w.until(lambda: "repeated exactly" in w.shell.findings.verdict.text())
+        self.assertEqual(self.errors(), [])
+        with mock.patch.object(QFileDialog, "getOpenFileName", return_value=(str(package), "")):
+            w.trigger("bring")  # it is in the project already
+        w.until(self.errors)
+        self.assertIn("Import", self.errors()[0])
 
 
 if __name__ == "__main__":

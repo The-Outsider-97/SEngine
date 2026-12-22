@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...domain.contracts.training import Budget, Learner
-from ...training.model_registry import compare, measured
+from ...training.model_registry import REPEATS, compare, measured
 from .charts import COLOURS, Lines, Series
 from .environment import EnvironmentPanel
 from .fields import Choice, Number, Section, note
@@ -69,6 +69,9 @@ class TrainingSetup(QWidget):
                 widget.edited.connect(lambda v, p=part, n=name: self.change(p, n, v))
                 self.boxes[part, name] = widget
                 job.row(label, widget)
+        self.repeats = Number("Repeats", 1, REPEATS, 0, 1, True)
+        self.repeats.setToolTip("Train again from the next seeds, to see how much the result depends on luck")
+        job.row("Repeats", self.repeats)
         self.job = job
         box.addWidget(job)
         self.why = note()
@@ -82,6 +85,7 @@ class TrainingSetup(QWidget):
 
     def _from(self, value):
         self.start = value
+        self.repeats.setEnabled(value is None)
 
     def change(self, part, name, value):
         kind = {"budget": Budget, "learner": Learner}[part]
@@ -112,12 +116,14 @@ class TrainingSetup(QWidget):
         if self.start not in [v for _, v in items]:
             self.start = None
         self.start_from.fill(items, self.start)
+        self.repeats.setEnabled(self.start is None)
         reason = studio.why_not() or (None if studio.allowed else "Allow training to start a job.")
         self.why.setText(reason or "")
         self.why.setVisible(bool(reason))
 
     def begin(self):
-        return self.studio.train(self.name.text().strip() or "Policy", self.start)
+        repeats = int(self.repeats.value()) if self.start is None else 1
+        return self.studio.train(self.name.text().strip() or "Policy", self.start, repeats)
 
 
 class Learning(QWidget):
@@ -163,7 +169,12 @@ class Learning(QWidget):
     def _job(self, trainer):
         now = trainer.progress
         budget = trainer.spec.budget
-        parts = [now.state.capitalize(), f"update {len(now.points)} of {budget.updates}",
+        series = self.studio.series
+        if series is not None and series.result:
+            self.line.setText(series.result)
+            self._draw(now.points, now.evaluations)
+            return
+        parts = [*([f"Run {len(series.models)} of {series.count}"] if series is not None else []), now.state.capitalize(), f"update {len(now.points)} of {budget.updates}",
                  f"{now.decisions:,} decisions executed", f"{now.rejected} rejected", f"{now.seconds:.0f} s"]
         if now.message:
             parts.append(now.message)

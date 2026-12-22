@@ -24,7 +24,7 @@ from ...integrations.slai.client import State
 from ...settings import load_settings
 from ...simulation.recording import Recording, goal_line, poses, record, solids
 from ...simulation.tasks import environment_of, task_type
-from ...training.model_registry import Registry
+from ...training.model_registry import Registry, across
 from ...utils.engine_errors import EngineError, classify
 from .workbench import KEPT, Workbench
 
@@ -49,6 +49,17 @@ class View:
     outcome: str | None
     blocked: bool = False
     played: object = None
+
+
+@dataclass
+class Series:
+    """Training jobs that differ only in the seed of the learner."""
+
+    name: str
+    spec: object
+    count: int
+    models: list
+    result: str = ""
 
 
 class Round(QObject):
@@ -286,6 +297,7 @@ class Studio(QObject):
         self.allowed = False
         self._seen = {}
         self._order = 0
+        self.series = None  # training jobs that repeat each other from different seeds
 
     # ---- Project ----
 
@@ -527,11 +539,46 @@ class Studio(QObject):
     def runner(self):
         return self.lab.runner if self.lab else None
 
-    def train(self, name, start=None):
-        """Start learning from zero, or continue a saved version `(model, version)`."""
+    def train(self, name, start=None, repeats=1):
+        """Start learning from zero, or continue a saved version `(model, version)`.
+
+        With `repeats` the same job runs again from the next seeds, and the spread is reported at the end.
+        """
+        job = self._train(name, start)
+        self.series = Series(name, self.trainer.spec, repeats, [job.model]) if job and repeats > 1 else None
+        return job
+
+    def _next(self):
+        """The job of a series ended. Start the next one, or say what all of them measured."""
+        series = self.series
+        if series is None:  # the project closed meanwhile
+            return
+        if self.lab.busy():  # the ended job is still letting go of the worker
+            QTimer.singleShot(50, self._next)
+            return
+        if self.trainer.progress.state != "finished" or self.trainer.model != series.models[-1]:
+            self.series = None  # stopped by the operator or by a failure
+            return
+        if len(series.models) == series.count:
+            def done(found):
+                series.result = str(found)
+                self.session.noticed.emit("info", series.result)
+                self.trained.emit()
+
+            registry = self.lab.registry
+            self._work("Repeats", lambda: across([registry.policy(m) for m in series.models]), done)
+            return
+        learner = series.spec.learner.model_copy(update={"seed": series.spec.learner.seed + len(series.models)})
+        job = self._train(f"{series.name}, seed {learner.seed}", spec=series.spec.model_copy(update={"learner": learner}))
+        if job is None:
+            self.series = None
+        else:
+            series.models.append(job.model)
+
+    def _train(self, name, start=None, spec=None):
         if self.current is None:
             return None
-        spec = self.taught.model_copy(update={"parameters": self.current})
+        spec = spec or self.taught.model_copy(update={"parameters": self.current})
         model, version = start or (None, None)
         job = self.guard("Training", lambda: (self._hold(), self.lab.train(
             spec, name, model=model, version=version, changed=self._poker("train")))[1])
@@ -569,6 +616,8 @@ class Studio(QObject):
                 if marks[1] and (seen is None or not seen[1]):
                     level = "error" if now.state == "failed" else "info"
                     self.session.noticed.emit(level, f"Training {now.state.replace('-', ' ')}. {now.message}".strip())
+                    if self.series is not None:
+                        QTimer.singleShot(0, self._next)
             if now.shown and now.shown != self._seen.get("shown"):
                 self._seen["shown"] = now.shown
                 step, split, seed, actions = now.shown

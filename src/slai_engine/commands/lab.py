@@ -19,7 +19,7 @@ from ..projects.persistence import head
 from ..projects.project_manager import Project
 from ..settings import load_settings
 from ..training.dataset import baseline, judge, repeat
-from ..training.model_registry import Registry, measured
+from ..training.model_registry import REPEATS, Registry, across, measured
 from ..utils.engine_errors import EngineError
 from ..utils.engine_helpers import canonical_bytes, read_bytes
 
@@ -75,6 +75,7 @@ def parser():
         if name == "train":
             sub.add_argument("--enable-training", action="store_true", help="allow training for this command")
             sub.add_argument("--name", default="Policy")
+            sub.add_argument("--repeats", type=int, default=1, help="train again from the next seeds and report the spread")
             sub.add_argument("--updates", type=int)
             sub.add_argument("--lanes", type=int)
             sub.add_argument("--minutes", type=float)
@@ -203,33 +204,52 @@ def train(args):
         spec = TrainingSpec.model_validate({
             **spec.model_dump(), "learner": {**spec.learner.model_dump(), "seed": args.seed},
             "budget": Budget.model_validate({**spec.budget.model_dump(), **changes}).model_dump()})
-        job = service.train(spec, args.name, model=saved.model if saved else None,
-                            version=saved.checkpoint.version if saved else None)
-        seen = [0, 0]
-
-        def news():
-            now = job.progress
-            for p in now.points[seen[0]:]:
-                say(event="update", **p.__dict__)
-            for step, e in now.evaluations[seen[1]:]:
-                say(event="evaluation", step=step, **evaluation(e))
-            seen[:] = len(now.points), len(now.evaluations)
-
-        try:
-            while not job.join(0.5):
-                news()
-        except KeyboardInterrupt:
-            job.stop()  # keeps what was learned. A second interrupt ends at once.
-            job.join()
-        news()
-        now = job.progress
-        if now.state == "failed":
-            reason = service.why("learning.train")
-            say(event="failed", message=now.message, **({"reason": reason} if reason else {}))
-            raise EngineError("capability" if reason else "internal")
-        say(event="result", state=now.state, model=str(job.model), version=now.best, seconds=now.seconds,
-            updates=len(now.points), decisions=now.decisions, rejected=now.rejected, policy=now.policy.model_dump())
+        if not 1 <= args.repeats <= REPEATS or args.repeats > 1 and saved is not None:
+            raise EngineError("validation")
+        done = []
+        for i in range(args.repeats):
+            learner = spec.learner.model_copy(update={"seed": args.seed + i})
+            job = follow(service, spec.model_copy(update={"learner": learner}),
+                         args.name if args.repeats == 1 else f"{args.name}, seed {args.seed + i}", saved)
+            if job.progress.state != "finished":
+                break
+            done.append(service.registry.policy(job.model))
+        if len(done) > 1:
+            found = across(done)
+            say(event="repeated", runs=len(done), versions=list(found.versions), held_out_success=found.success,
+                held_out_reward=found.reward)
     return 0
+
+
+def follow(service, spec, name, saved=None):
+    """Run one training job and report what it measures."""
+    job = service.train(spec, name, model=saved.model if saved else None,
+                        version=saved.checkpoint.version if saved else None)
+    seen = [0, 0]
+
+    def news():
+        now = job.progress
+        for p in now.points[seen[0]:]:
+            say(event="update", **p.__dict__)
+        for step, e in now.evaluations[seen[1]:]:
+            say(event="evaluation", step=step, **evaluation(e))
+        seen[:] = len(now.points), len(now.evaluations)
+
+    try:
+        while not job.join(0.5):
+            news()
+    except KeyboardInterrupt:
+        job.stop()  # keeps what was learned. A second interrupt ends at once.
+        job.join()
+    news()
+    now = job.progress
+    if now.state == "failed":
+        reason = service.why("learning.train")
+        say(event="failed", message=now.message, **({"reason": reason} if reason else {}))
+        raise EngineError("capability" if reason else "internal")
+    say(event="result", state=now.state, model=str(job.model), version=now.best, seconds=now.seconds,
+        updates=len(now.points), decisions=now.decisions, rejected=now.rejected, policy=now.policy.model_dump())
+    return job
 
 
 def experiment(args):

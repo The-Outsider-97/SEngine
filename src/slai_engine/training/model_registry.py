@@ -1,6 +1,7 @@
 """Policy versions of a project: evidence, comparison and selection."""
 
 import logging
+import math
 from dataclasses import dataclass
 
 from ..domain.contracts.environment import scenario_hash
@@ -163,3 +164,41 @@ def compare(left, right):
             out[split] = {"success": b.success - a.success, "reward": b.reward - a.reward,
                           "distance": b.distance - a.distance, "episodes": len(a.scores)}
     return out
+
+
+# Two-sided 95 % points of Student's t for 1 to 9 degrees of freedom.
+STUDENT = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262)
+REPEATS = len(STUDENT) + 1  # most independent runs of one question
+
+
+@dataclass(frozen=True)
+class Repeats:
+    """The same training from different seeds. One lucky run says little, the spread says how much."""
+
+    versions: tuple  # the best version of each run, chosen on the fixed seeds
+    success: tuple  # (mean, low, high) over the runs on held-out seeds
+    reward: tuple
+
+    def __str__(self):
+        (s, a, b), (r, c, d) = self.success, self.reward
+        return (f"{len(self.versions)} runs from different seeds, held-out: {s:.0%} success ({max(0, a):.0%} to "
+                f"{min(1, b):.0%}), reward {r:.2f} ({c:.2f} to {d:.2f}), 95 % intervals of the mean")
+
+
+def spread(values):
+    n, mean = len(values), sum(values) / len(values)
+    half = STUDENT[n - 2] * math.sqrt(sum((v - mean) ** 2 for v in values) / (n - 1) / n)
+    return mean, mean - half, mean + half
+
+
+def across(policies):
+    """Summarise runs that differ in nothing but the seed of the learner."""
+    best = [p.best for p in policies]
+    if not 2 <= len(best) <= REPEATS or None in best:
+        raise EngineError("validation")
+    asked = [(v.scenario, v.spec.budget, v.spec.learner.model_copy(update={"seed": 0}), protocol(v, "held-out")) for v in best]
+    if any(a != asked[0] for a in asked) or asked[0][3] is None or len({v.spec.learner.seed for v in best}) != len(best):
+        raise EngineError("validation")
+    held = [measured(v, "policy", "held-out") for v in best]
+    return Repeats(tuple(v.checkpoint.version for v in best), spread([e.success for e in held]),
+                   spread([e.reward for e in held]))

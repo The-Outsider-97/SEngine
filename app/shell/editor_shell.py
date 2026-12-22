@@ -1007,7 +1007,8 @@ class Shell(QMainWindow):
         self.set_workspace("game")
 
         def begin(ready=name):
-            if ready == name and studio.task in (name, *(c.key for c in frozen)):
+            # A scene that is still opening can ask for another preparation. Its signal follows.
+            if ready == name and studio.task in (name, *(c.key for c in frozen)) and studio.unplayable() is None:
                 bench.prepared.disconnect(begin)
                 self.match.play_yourself()
                 self.start_round()
