@@ -23,6 +23,8 @@ from .governance import environment
 
 log = logging.getLogger("sengine.worker")
 
+EXIT_SECONDS = 10
+
 
 class State(str, Enum):
     STOPPED = "stopped"
@@ -271,7 +273,11 @@ class Worker:
             ):
                 self._exchange(Control(op="stop"), min(2, self.timeout))
                 try:
-                    status = self.process.wait(timeout=2)
+                    # The reply is in. Only interpreter shutdown is left, slow on a cold machine.
+                    began = time.monotonic()
+                    status = self.process.wait(timeout=EXIT_SECONDS)
+                    if time.monotonic() - began > 1:
+                        log.warning("worker exit took %.1f s", time.monotonic() - began)
                 except subprocess.TimeoutExpired as exc:
                     raise EngineError("timeout") from exc
                 if status != 0:

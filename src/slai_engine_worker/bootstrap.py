@@ -22,9 +22,11 @@ def verify(root, hello):
         try:
             return subprocess.check_output(
                 ["git", "--no-replace-objects", "-C", str(root), *args],
-                timeout=5,
+                timeout=20,  # a cold disk needs several seconds for the whole checkout
                 text=True,
             ).strip()
+        except subprocess.TimeoutExpired as exc:
+            raise EngineError("timeout") from exc
         except subprocess.SubprocessError as exc:
             raise EngineError("version") from exc
 
