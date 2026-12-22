@@ -12,11 +12,14 @@ from test_training import BALL, LEARNS, Bench, LabCase, small
 from slai_engine.api.contracts.requests import LearningStore, Open
 from slai_engine.api.endpoints import jobs
 from slai_engine.domain.contracts.environment import DropParameters, ReachParameters, scenario_hash
-from slai_engine.domain.contracts.experiment import ExperimentSpec
+from slai_engine.domain.contracts.behavior import Played
+from slai_engine.domain.contracts.experiment import Axis, Experiment, ExperimentSpec, Group, PolicyVersion
 from slai_engine.domain.contracts.training import (
     MANUAL_SAVES, Checkpoint, Evaluation, PolicyRef, Score, TrainingSpec, VersionRecord,
 )
+from slai_engine.experiments.evidence import Evidence
 from slai_engine.experiments.protocol import wilson
+from slai_engine.games.game_project import GameProject
 from slai_engine.games.play_session import Advice, Play
 from slai_engine.integrations.slai import client
 from slai_engine.simulation.tasks import environment_of, make
@@ -97,6 +100,61 @@ class Selection(unittest.TestCase):
         path = self.registry.records(self.model).path(version)
         path.with_name("s00000009-" + "a" * 12 + ".json").write_bytes(path.read_bytes())
         self.assertEqual(self.registry.policy(self.model).damaged, ("s00000009-" + "a" * 12,))
+
+
+class LargestRecords(unittest.TestCase):
+    """The longest results that the limits permit can be written and read back whole."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    @staticmethod
+    def score(i):
+        return Score(seed=2**31 - 1 - i, outcome="stopped-by-the-operator", success=False, reward=-1234.5678901234567 - i,
+                     decisions=200, distance=0.12345678901234567, digest=digest(b"%d" % i), trajectory=digest(b"t%d" % i))
+
+    def test_experiment(self):
+        axis = Axis(name="payload", values=tuple(0.1 + 0.05 * i for i in range(24)))
+        parameters = ReachParameters()
+        spec = ExperimentSpec(kind="sweep", parameters=parameters, controllers=("policy", "reference", "random"), axis=axis,
+                              policy=PolicyVersion(model=uuid4(), version="s00000001-" + "0" * 12, parameter_hash="0" * 64),
+                              episodes=69)
+        groups = tuple(Group(
+            label="p" * 80, controller=c, provider="SimulationAgent", parameters=spec.vary("payload", v), scenario="0" * 64,
+            scores=tuple(self.score(i) for i in range(69)), success=0.123456789012345678, interval=(-1 / 3, 1 / 3),
+            reward=-1 / 3, distance=1 / 3, success_interval=(1 / 7, 1 / 3), tracks=("v" * 200,) * 69, verified=69)
+            for v in axis.values for c in spec.controllers)
+        whole = Experiment(
+            id=uuid4(), name="n" * 80, project=uuid4(), project_revision=1, slai="0" * 40, engine="e" * 40, created="c" * 40,
+            spec=spec, groups=groups, replay=(31,) * 200, verified=True, seconds=1.0, schema_hash="0" * 64,
+            sengine="s" * 40, build=dataset.build())
+        self.assertEqual(whole.episodes, 4968)
+        evidence = Evidence(self.root)
+        evidence.save(whole)
+        self.assertEqual(evidence.all(), ([whole], []))
+
+    def test_policy_version(self):
+        small_ = record(1)
+        rows = tuple(self.score(i) for i in range(500))
+        evaluations = tuple(small_.evaluations[0].model_copy(update={"scores": rows, "verified": 500}) for _ in range(8))
+        whole = VersionRecord.model_validate(small_.model_copy(update={"evaluations": evaluations, "name": "n" * 80}).__dict__)
+        registry = Registry(self.root)
+        registry.save(whole)
+        self.assertEqual(registry.load(whole.model, whole.checkpoint.version), whole)
+
+    def test_two_hundred_rounds(self):
+        project = uuid4()
+        game = GameProject(self.root, project)
+        played = Played(driver="player", parameters=ReachParameters(), actions=(31,) * 200, advised=200, score=self.score(0),
+                        ended="e" * 40)
+        game.game = game.game.model_copy(update={"rounds": (played,) * 199})
+        game.add(played)
+        self.assertEqual(len(GameProject(self.root, project).game.rounds), 200)
+        game.add(played.model_copy(update={"advised": 0}))  # the oldest one leaves
+        kept = GameProject(self.root, project).game.rounds
+        self.assertEqual((len(kept), kept[-1].advised), (200, 0))
 
 
 class Repeating(unittest.TestCase):
