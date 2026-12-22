@@ -11,6 +11,8 @@ class Runtime {
   const std::thread::id owner = std::this_thread::get_id();
   Config cfg;
   Scene scene;
+  // The compiled scene at tick 0, and the state that runs from it.
+  std::shared_ptr<const Physics> fresh;
   std::unique_ptr<Physics> backend;
   Snapshot latest;
   std::atomic<bool> cancelled = false;
@@ -20,6 +22,7 @@ class Runtime {
   void check() const;
   void require(Stamp) const;
   void install(Scene, Stamp);
+  void begin(Stamp);
 
 public:
   explicit Runtime(Config = {});

@@ -7,8 +7,7 @@
 namespace se {
 using Pairs = std::set<std::tuple<bool, Handle, Handle>>;
 class Physics {
-  std::unique_ptr<mjModel, decltype(&mj_deleteModel)> model{nullptr,
-                                                            mj_deleteModel};
+  std::shared_ptr<const mjModel> model; // never changes, so copies share it
   std::unique_ptr<mjData, decltype(&mj_deleteData)> data{nullptr,
                                                          mj_deleteData};
   std::vector<int> bodies;
@@ -18,7 +17,8 @@ class Physics {
 
 public:
   Physics(const Scene &, Id, Config);
-  // The complete solver state of another world, under a new world id.
+  // The complete solver state of another world, under a new world id. The solids are
+  // not compiled again.
   Physics(const Physics &, Id);
   Snapshot observe(const Scene &, Stamp);
   void advance(const Scene &, Id, const std::vector<Force> &,

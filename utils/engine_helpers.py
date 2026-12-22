@@ -87,6 +87,14 @@ def canonical_bytes(data) -> bytes:
     return json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
+def record_bytes(record, limit) -> bytes:
+    """A validated record in the same canonical form. Its type bounds the shape, `limit` the bytes."""
+    data = json.dumps(record.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    if len(data) > limit:
+        raise EngineError("configuration", reason="oversize")
+    return data
+
+
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 

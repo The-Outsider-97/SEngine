@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from ..utils.engine_errors import EngineError
-from ..utils.engine_helpers import atomic_write, canonical_bytes, digest, project_path, regular_input
+from ..utils.engine_helpers import atomic_write, digest, project_path, record_bytes, regular_input
 from ..utils.host import private_directory, settled
 
 LIMIT = 4 * 1024**2
@@ -13,7 +13,7 @@ NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
 
 def sealed(record):
     """The bytes of a record behind its digest."""
-    body = canonical_bytes(record.model_dump(mode="json"))
+    body = record_bytes(record, LIMIT)
     return b'{"sha256":"' + digest(body).encode() + b'","record":' + body + b"}\n"
 
 
@@ -48,7 +48,7 @@ class Records:
         path = self.path(name)
         data = sealed(record)
         if len(data) > LIMIT:
-            raise EngineError("storage", reason="oversize")
+            raise EngineError("configuration", reason="oversize")
         for parent in reversed([p for p in path.parents if p.is_relative_to(self.root) and p != self.root]):
             private_directory(parent, exist_ok=True)
         atomic_write(path, data)

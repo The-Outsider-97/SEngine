@@ -73,7 +73,7 @@ struct Pose {
   Vec velocity{};
   // Joint value, its rate and the drive effort of the last substep, in rad and N m
   // for a hinge, in m and N for a slide. `inertia` is what the joint moves at this pose.
-  double angle = 0, rate = 0, effort = 0, inertia = 0;
+  double angle = 0, rate = 0, effort = 0, inertia = 0; // read as one row by Python
 };
 struct Event {
   std::string kind;

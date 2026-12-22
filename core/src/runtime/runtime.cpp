@@ -30,11 +30,15 @@ void Runtime::require(Stamp v) const {
 }
 void Runtime::install(Scene s, Stamp v) {
   validate(s, v.world);
-  auto candidate = std::make_unique<Physics>(s, v.world, cfg);
-  auto snap = candidate->observe(s, v);
+  auto candidate = std::make_shared<const Physics>(s, v.world, cfg);
   scene = std::move(s);
-  backend = std::move(candidate);
-  latest = std::move(snap);
+  fresh = std::move(candidate);
+  begin(v);
+}
+// Back to tick 0 of the present scene without compiling it again.
+void Runtime::begin(Stamp v) {
+  backend = std::make_unique<Physics>(*fresh, v.world);
+  latest = backend->observe(scene, v);
   cancelled = false;
   running = false;
   debt = 0;
@@ -81,7 +85,9 @@ std::unique_ptr<Runtime> Runtime::clone() const {
   for (auto &slot : s)
     if (slot.entity && slot.entity->parent)
       slot.entity->parent->world = v.world;
-  copy->install(std::move(s), v);
+  copy->scene = std::move(s);
+  copy->fresh = std::make_shared<const Physics>(*fresh, v.world);
+  copy->begin(v);
   return copy;
 }
 std::unique_ptr<Runtime> Runtime::fork() const {
@@ -94,6 +100,7 @@ std::unique_ptr<Runtime> Runtime::fork() const {
   for (auto &slot : copy->scene)
     if (slot.entity && slot.entity->parent)
       slot.entity->parent->world = world;
+  copy->fresh = std::make_shared<const Physics>(*fresh, world);
   copy->backend = std::make_unique<Physics>(*backend, world);
   copy->latest = latest;
   copy->latest.stamp.world = world;
@@ -113,12 +120,12 @@ void Runtime::start() {
 }
 void Runtime::reset() {
   check();
-  install(scene, {latest.stamp.world, unique(), 0, latest.stamp.revision});
+  begin({latest.stamp.world, unique(), 0, latest.stamp.revision});
 }
 void Runtime::stop() {
   check();
   if (latest.stamp.run)
-    install(scene, {latest.stamp.world, 0, 0, latest.stamp.revision});
+    begin({latest.stamp.world, 0, 0, latest.stamp.revision});
 }
 void Runtime::resume() {
   check();

@@ -147,7 +147,7 @@ class Task:
         """Exact fingerprint of the dynamic state, for replay checks."""
         h = sha256(np.asarray(self.snap.matrices(), "<f8").tobytes())
         h.update(np.asarray(self.snap.velocities(), "<f8").tobytes())
-        h.update(np.array([(p.angle, p.rate) for p in self.snap.poses], "<f8").tobytes())
+        h.update(np.asarray(self.snap.joints()[:, :2], "<f8").tobytes())
         return h.hexdigest()
 
     def follow(self, action, reward, features):
@@ -453,14 +453,23 @@ class Drop(Task):
 TASKS = {t.environment.id: t for t in (Reach, Drop)}
 
 
+def task_type(parameters):
+    """The class that simulates these parameters: a built-in task or a registered environment."""
+    if parameters.task == "authored":
+        from .authored import task_class
+
+        return task_class(parameters)
+    return TASKS[parameters.task]
+
+
 def environment_of(parameters):
     """What a policy for these parameters observes and may do."""
-    return TASKS[parameters.task].environment
+    return task_type(parameters).environment
 
 
 def make(parameters):
-    """The registered task that owns these parameters."""
-    return TASKS[parameters.task](parameters)
+    """The task that owns these parameters."""
+    return task_type(parameters)(parameters)
 
 
 def replay(parameters, seed, actions):

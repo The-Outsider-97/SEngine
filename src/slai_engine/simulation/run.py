@@ -7,11 +7,11 @@ from time import perf_counter_ns
 import numpy as np
 
 from .. import _native as native
-from ..domain.contracts.asset import Collider
 from ..domain.contracts.simulation import RunSettings
 from ..geometry.tessellation import euler
 from ..rigging.animation import Player, clip_of
 from ..utils.engine_errors import EngineError
+from .solids import outline
 
 RECORD_LIMIT = 256 << 20
 PUSH_SECONDS = 0.2
@@ -38,45 +38,6 @@ class Tick:
     kinetic: float
     potential: float
     step_ns: int
-
-
-def outline(asset, obj):
-    """The collider an object will use, or None. Raises when it cannot be built."""
-    component = obj.component
-    if component is None or component.body is None and component.collider is None:
-        return None
-    collider = component.collider or Collider(type="box")
-    if collider.type == "none":
-        if component.body is not None:
-            raise EngineError("validation", reason="body_shape")
-        return None
-    points = asset.buffers[obj.id][0] if obj.id in asset.buffers else None
-    if points is None and (collider.size is None or collider.type == "convex"):
-        raise EngineError("validation", reason="body_mesh")
-    lo, hi = (points.min(0), points.max(0)) if points is not None else (np.zeros(3),) * 2
-    center = np.array(collider.center) if collider.center else (lo + hi) / 2
-    size = np.array(collider.size) if collider.size else np.maximum(hi - lo, 0.002)
-    if collider.type == "sphere":
-        size = np.full(3, size.max())
-    hull = None
-    if collider.type == "convex":
-        hull = _hull(points)
-        center = np.zeros(3)
-    return collider.type, center, size, hull
-
-
-def _hull(points):
-    """Extreme points in evenly spread directions. Exact when the mesh is small."""
-    points = np.unique(points, axis=0)
-    if len(points) <= 256:
-        return points
-    n = np.arange(240) + 0.5
-    polar, turn = np.arccos(1 - 2 * n / 240), np.pi * (1 + 5**0.5) * n
-    rays = np.stack(
-        (np.cos(turn) * np.sin(polar), np.sin(turn) * np.sin(polar), np.cos(polar)), 1
-    )
-    rays = np.concatenate((rays, np.eye(3), -np.eye(3)))
-    return points[np.unique((points @ rays.T).argmax(0))]
 
 
 def _rigid(matrix):

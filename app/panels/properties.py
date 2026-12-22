@@ -14,7 +14,7 @@ from ...domain.contracts.asset import (
 )
 from ...geometry.placement import compose, decompose
 from ...rigging import rig_editor
-from ...simulation.run import outline
+from ...simulation.solids import outline
 from ...utils.engine_errors import EngineError
 from ..shell import theme
 from ..shell.session import edit_rig, flat

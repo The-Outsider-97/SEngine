@@ -9,7 +9,7 @@ from .asset import Hash, Record
 
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_.-]{0,39}$")]
 Seed = Annotated[int, Field(ge=0, le=2**31 - 1)]
-TaskId = Literal["arm-reach", "drop-target"]
+TaskId = Annotated[str, Field(pattern=r"^(arm-reach|drop-target|authored-[0-9a-f]{16})$")]
 
 
 class Term(Record):
@@ -23,11 +23,11 @@ class Term(Record):
 
 class Action(Record):
     name: Name
-    label: str = Field(min_length=1, max_length=40)
+    label: str = Field(min_length=1, max_length=60)
 
 
 class Environment(Record):
-    """Identity of a registered native model. Everything here changes the fingerprint."""
+    """Identity of a native model. Everything here changes the fingerprint, except `limits`."""
 
     id: TaskId
     version: int = Field(ge=1)
@@ -41,11 +41,19 @@ class Environment(Record):
     reward: tuple[Name, ...]
     outcomes: tuple[Name, ...]
     limits: str = Field(max_length=600)
+    origin: Hash | None = None  # the compiled environment behind a user-defined task
+
+    def plain(self, **options):
+        """Without `origin` for a built-in task, whose fingerprints are older than that field."""
+        out = self.model_dump(mode="json", **options)
+        if self.origin is None:
+            del out["origin"]
+        return out
 
     @property
     def schema(self):
         """Fingerprint a policy depends on: ordered features, scales, actions and timing."""
-        return digest(canonical_bytes(self.model_dump(mode="json", exclude={"limits"})))
+        return digest(canonical_bytes(self.plain(exclude={"limits"})))
 
 
 class ReachParameters(Record):
@@ -70,12 +78,33 @@ class DropParameters(Record):
     gravity: float = Field(default=9.81, ge=1, le=30)
 
 
-Parameters = Annotated[ReachParameters | DropParameters, Field(discriminator="task")]
+class AuthoredParameters(Record):
+    """Tunable physics and rules of a user-defined environment. The factors are relative to its scene."""
+
+    task: Literal["authored"] = "authored"
+    environment: Hash
+    horizon: int = Field(default=80, ge=5, le=200)
+    tolerance: float = Field(default=0.05, ge=0.001, le=10)
+    gravity: float = Field(default=9.81, ge=0, le=30)
+    mass: float = Field(default=1.0, ge=0.1, le=10)
+    friction: float = Field(default=1.0, ge=0, le=5)
+    strength: float = Field(default=1.0, ge=0.05, le=3)  # of motors and thrusters
+    noise: float = Field(default=0.0, ge=0, le=0.2)  # of every sensor, as a part of its scale
+    latency: int = Field(default=0, ge=0, le=3)  # decisions between an action and its effect
+    spread: float = Field(default=1.0, ge=0, le=2)  # of the random start
+
+
+Parameters = Annotated[ReachParameters | DropParameters | AuthoredParameters, Field(discriminator="task")]
+
+
+def task_key(parameters):
+    """The one name of the task that parameters belong to."""
+    return f"authored-{parameters.environment[:16]}" if parameters.task == "authored" else parameters.task
 
 
 def scenario_hash(environment, parameters):
     """Identity of one environment with one set of parameters."""
-    return digest(canonical_bytes({"environment": environment.model_dump(mode="json"),
+    return digest(canonical_bytes({"environment": environment.plain(),
                                    "parameters": parameters.model_dump(mode="json")}))
 
 
@@ -104,5 +133,5 @@ class Result(Record):
     outcome: Name | None = None
 
 
-__all__ = ["Action", "DropParameters", "Environment", "Hash", "Instant", "Observed", "Parameters",
-           "ReachParameters", "Result", "Seed", "TaskId", "Term", "scenario_hash"]
+__all__ = ["Action", "AuthoredParameters", "DropParameters", "Environment", "Hash", "Instant", "Observed", "Parameters",
+           "ReachParameters", "Result", "Seed", "TaskId", "Term", "scenario_hash", "task_key"]

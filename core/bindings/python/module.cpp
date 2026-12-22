@@ -154,6 +154,9 @@ PYBIND11_MODULE(_native, m) {
       .def("velocities", [](const Snapshot &v) {
         return table(v.poses.size(), 3, [&](size_t i) { return v.poses[i].velocity.data(); });
       })
+      .def("joints", [](const Snapshot &v) { // angle, rate, effort, inertia
+        return table(v.poses.size(), 4, [&](size_t i) { return &v.poses[i].angle; });
+      })
       .def_property_readonly("stamp", [](const Snapshot &v) { return v.stamp; })
       .def_property_readonly("poses", [](const Snapshot &v) { return v.poses; })
       .def_property_readonly("events",

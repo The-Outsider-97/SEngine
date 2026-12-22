@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QWidget
 
 from ...domain.contracts.asset import Transform
 from ...geometry.placement import rigid_axes
-from ...simulation.run import outline
+from ...simulation.solids import outline
 from ...utils.engine_errors import EngineError
 from ..shell import theme
 from ..shell.session import flat, world_locals

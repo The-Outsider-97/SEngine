@@ -88,7 +88,8 @@ Physics::Physics(const Scene &s, Id world, Config c)
       mj_deleteSpec);
   if (!spec)
     throw Error(err);
-  model.reset(mj_compile(spec.get(), nullptr));
+  model.reset(mj_compile(spec.get(), nullptr),
+              [](const mjModel *m) { mj_deleteModel(const_cast<mjModel *>(m)); });
   if (!model)
     throw Error(mjs_getError(spec.get()));
   data.reset(mj_makeData(model.get()));
@@ -114,10 +115,8 @@ Physics::Physics(const Scene &s, Id world, Config c)
   mj_forward(model.get(), data.get());
 }
 Physics::Physics(const Physics &other, Id world)
-    : bodies(other.bodies), geoms(other.geoms), cfg(other.cfg) {
-  model.reset(mj_copyModel(nullptr, other.model.get()));
-  if (!model)
-    throw Error("physics allocation");
+    : model(other.model), bodies(other.bodies), geoms(other.geoms),
+      cfg(other.cfg) {
   data.reset(mj_makeData(model.get()));
   if (!data)
     throw Error("physics allocation");
