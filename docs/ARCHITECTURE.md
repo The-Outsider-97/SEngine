@@ -4,7 +4,18 @@ The design separates editable SGEO documents, C++ native execution, Python appli
 
 The editor and application API call application services, which validate domain contracts and then use either native core bindings or the isolated SLAI worker. Domain contracts must not import UI, native or SLAI implementation modules. The worker must resolve the upstream checkout separately to avoid importing another project's generic `src` package.
 
-Initial choices: Python 3.11, C++20 and CMake; PySide6, pybind11, bgfx and Jolt are proposed candidates, not installed or qualified by this scaffold. Keep one rendering/physics implementation and no engine-specific agents. The Python foundation and [Linux diagnostic worker](SLAI_INTEGRATION.md) are operational.
+Choices in use: Python 3.10 to 3.12, C++20 and CMake, pybind11 and MuJoCo ([decision 003](adr/003-native.md)), PySide6 and moderngl for the editor ([decision 006](adr/006-editor.md)). Keep one rendering/physics implementation and no engine-specific agents.
+
+| Layer | Owns |
+| --- | --- |
+| [Shell](../app/shell/editor_shell.py), [panels](../app/panels), [workspaces](../app/workspaces) | Widgets, commands and layout |
+| [Session](../app/shell/session.py) | Selection, time, pending edits, the current run and the worker thread |
+| [Viewport](../app/viewport/viewport_host.py), [renderer](../app/viewport/renderer.py) | Drawing, picking and gestures |
+| [Documents](../api/endpoints/documents.py), [rig edits](../src/slai_engine/rigging/rig_editor.py), [runs](../src/slai_engine/simulation/run.py) | Application services without a toolkit |
+| [Worker](../src/slai_engine_worker) | SGEO authority and SLAI agents |
+| [Native runtime](../core) | Physics and rig evaluation |
+
+[host.py](../utils/host.py) holds every difference between Linux and Windows for private files, locks and the worker process.
 
 ## Phase 01 contract and bootstrap handoff
 
@@ -63,9 +74,9 @@ Checked [SLAI main at 8b14b87](https://github.com/The-Outsider-97/SLAI/commit/8b
 | --- | --- | --- |
 | [Application tools 1.0.0](https://github.com/The-Outsider-97/SLAI/blob/ffc6e109d6c00e6747fe8d3c179e266a44be3d82/applications/tools/errors.py) | AppError, classify_oserror, standard library | Direct inheritance and storage classification |
 | [Simulation facade](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/src/agents/simulation/utils/config_loader.py) and [repository](https://github.com/The-Outsider-97/SLAI/blob/ffc6e109d6c00e6747fe8d3c179e266a44be3d82/src/utils/configuration.py) | ConfigBinding, ConfigRepository, ConfigCacheInfo, PyYAML | Same six public functions and defaults. Inject a bounded reader because the base loader opens unbounded YAML. Import as slai_engine._configuration to isolate src |
-| [Storage](https://github.com/The-Outsider-97/SLAI/blob/ffc6e109d6c00e6747fe8d3c179e266a44be3d82/applications/tools/storage.py) | atomic_write, standard library | Its in-place fallback can truncate an existing file. Require strict replacement locally |
+| [Storage](https://github.com/The-Outsider-97/SLAI/blob/ffc6e109d6c00e6747fe8d3c179e266a44be3d82/applications/tools/storage.py) | atomic_write, standard library | Its in-place fallback can truncate an existing file. Require strict replacement locally. The editor uses its preference store |
 | [Validation](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/applications/tools/validation.py) and [SGEO schema](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/src/utils/spatial_formats/schemas/sgeo.json) | Request scalars and geometry documents | Use SLAI's Pydantic dependency for frozen settings. No geometry loading |
-| [Logging](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/logs/logger.py) | get_logger and PrettyPrinter, process logging setup | Reserve for worker. Local command uses standard logging |
+| [Logging](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/logs/logger.py) | get_logger and PrettyPrinter, process logging setup | Staged for the editor log. Local commands use standard logging |
 | [Tuning](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/src/tuning/__init__.py) | Re-exports tuner and artifacts | No training imports during validation |
 | [HTTP security](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/applications/tools/server/http.py) and [communication artifacts](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/src/communication/communication_artifacts.py) | Token checks and authorized SLDC references require service context | Defer to integration. No server, worker or parallel audit trail |
 

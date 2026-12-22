@@ -1,5 +1,7 @@
 # Run the pinned diagnostic worker
 
+For Windows use the [editor installation](EDITOR.md#install-on-windows). It creates the same two environments.
+
 ## Linux installation
 
 Use CPython 3.12 and Git. Run these commands from SEngine. This creates a separate, disposable qualification workspace. Keep its absolute path for subsequent sessions. Use a dedicated checkout with the HTTPS origin shown below.
@@ -60,4 +62,4 @@ Linux x86_64, CPython 3.12.16 in separate editor and worker virtual environments
 
 The installed smoke command ran outside the checkout in /tmp. Request 877e9b47-1619-4f68-8892-5e4ada34ac59 returned SpatialAgent Euclidean distance 5.0 for [0,0,0] to [3,4,0]. The same request had one ALLOW record in data/governance/decisions.db under policy slai-gov-2a82109feb6ada6d. The engine rejected learning.train as permission (d780510d-3bd6-4f0e-ab9d-35e6aebd65fd) before upstream dispatch. [Health evidence](qualification/linux-smoke.json) omits the host interpreter path.
 
-Tests also cover a second distance (7.0), artifact substitution, invalid revisions, malformed frames, stale replies, replay, absent key, version mismatches, timeout, cancellation, killed child, restart limit, signal shutdown and descriptor counts. This run covers Linux only. Windows and macOS IPC remain disabled. No upstream full-suite or remote CI result is implied.
+Tests also cover a second distance (7.0), artifact substitution, invalid revisions, malformed frames, stale replies, replay, absent key, version mismatches, timeout, cancellation, killed child, restart limit, signal shutdown and descriptor counts. This run covers Linux only. Windows IPC was added and tested later, see the [editor qualification](qualification/editor-06.md). macOS IPC remains disabled. No upstream full-suite or remote CI result is implied.

@@ -4,8 +4,8 @@
     "size": 285943
   },
   "environments/test_cell.sgeo": {
-    "sha256": "b9235f0cae30effb6179b2d1e4c271809fba35b5d5c729bf0bdb5388e5c37054",
-    "size": 560077
+    "sha256": "34a6f70d40ec4151fea36b2fb9aa135d33ef388eba40107359fd55666b4fac1f",
+    "size": 560079
   },
   "geometry/base.sgeo": {
     "sha256": "d5d90d53e52581498fdf365d65e7340000c487068a6c5e8050be3043992fb1da",

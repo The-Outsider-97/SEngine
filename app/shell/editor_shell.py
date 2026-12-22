@@ -32,7 +32,7 @@ from .dialogs import SHORTCUTS, ConnectionDialog, ProjectDialog
 
 log = logging.getLogger("sengine.editor")
 LAYOUT_VERSION = 1
-MIN_WIDTH = {"outliner": 200, "scenario": 200, "properties": 330, "timeline": 460, "replay": 400}
+MIN_WIDTH = {"outliner": 200, "scenario": 200, "properties": 356, "timeline": 460, "replay": 400}
 FILTER = "SGEO documents (*.sgeo)"
 
 
@@ -370,20 +370,19 @@ class Shell(QMainWindow):
         tools.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         row = QHBoxLayout(tools)
         row.setContentsMargins(12, 0, 12, 0)
-        row.setSpacing(8)
+        row.setSpacing(6)
         for name in (SELECT, MOVE, ROTATE, SCALE, None, "colliders", "grid", None):
             if name is None:
-                row.addSpacing(10)
                 row.addWidget(rule())
-                row.addSpacing(10)
             else:
                 item = self.tool(self.actions_[name], True)
                 item.setMinimumSize(38, 34)
                 row.addWidget(item)
         self.lens = [self._lens()]
-        self.lens[0].setFixedWidth(132)
-        row.addWidget(self.lens[0])
-        row.addStretch()
+        self.lens[0].setMinimumWidth(90)
+        self.lens[0].setMaximumWidth(132)
+        row.addWidget(self.lens[0], 1)
+        row.addStretch(1)
         row.addWidget(self.tool(self.actions_["large"], True))
         more = button("down", tip="View options", action=lambda: self.view_menu.exec(
             more.mapToGlobal(QPoint(0, more.height()))))

@@ -546,7 +546,7 @@ def test_cell(files):
     root = a.add("Test Cell")
     workshop(a, root)
     # Camera and light look along their local -Z.
-    eye, target = np.array((1.18, -3.05, 1.62)), np.array((0.44, 0.3, 0.78))
+    eye, target = np.array((1.26, -3.4, 1.72)), np.array((0.44, 0.2, 0.66))
     back = (eye - target) / np.linalg.norm(eye - target)
     right = np.cross((0, 0, 1), back)
     right /= np.linalg.norm(right)

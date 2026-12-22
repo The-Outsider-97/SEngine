@@ -4,11 +4,13 @@
 
 Common simulation and execution platform for the broader SLAI ecosystem
 
-**Phase 02 includes installed project services and a Linux worker for governed SLAI Spatial distance queries.** See [setup and qualification](docs/SLAI_INTEGRATION.md), [API](docs/API.md) and [security boundaries](docs/SECURITY.md). Phase 03 adds the [C++20 headless runtime, Python player and governed simulation](docs/NATIVE_RUNTIME.md). Phase 04 adds [static SGEO compilation and revisioned editing](docs/SGEO_INTEGRATION.md) through the [installed Python API](docs/API.md#static-sgeo-documents). The graphical editor and training remain unavailable.
+**Phase 02 includes installed project services and a Linux worker for governed SLAI Spatial distance queries.** See [setup and qualification](docs/SLAI_INTEGRATION.md), [API](docs/API.md) and [security boundaries](docs/SECURITY.md). Phase 03 adds the [C++20 headless runtime, Python player and governed simulation](docs/NATIVE_RUNTIME.md). Phase 04 adds [static SGEO compilation and revisioned editing](docs/SGEO_INTEGRATION.md) through the [installed Python API](docs/API.md#static-sgeo-documents). Phase 06 adds the [desktop editor](docs/EDITOR.md) with Scene, Rigging and Simulation workspaces, on Windows as well as Linux. Training remains unavailable.
+
+![Editor](docs/qualification/editor-06/scene.png)
 
 ## Install and validate
 
-Use a C++20 compiler and Python 3.10–3.12. Linux x86-64 with CPython 3.12 is the tested environment. The build reads three verified modules from the [pinned SLAI checkout](configs/slai.lock.json). It does not fetch code. Inside `SLAI/applications/SEngine` the build finds SLAI automatically. For separate checkouts set `SLAI_ROOT` to the absolute SLAI directory. In PowerShell use `$env:SLAI_ROOT = "G:\GAIA\AI\SLAI"`.
+Use a C++20 compiler and Python 3.10–3.12. Windows 11 x64 and Linux x86-64 with CPython 3.12 are the tested environments. The build reads six verified modules from the [pinned SLAI checkout](configs/slai.lock.json). It does not fetch code. Inside `SLAI/applications/SEngine` the build finds SLAI automatically. For separate checkouts set `SLAI_ROOT` to the absolute SLAI directory. In PowerShell use `$env:SLAI_ROOT = "G:\GAIA\AI\SLAI"`.
 
 ```sh
 python -m pip install .
@@ -16,6 +18,8 @@ python -m slai_engine validate
 python -m slai_engine player --ticks 24
 python -m unittest discover -s tests_py -v
 ```
+
+To start the desktop editor, follow the [editor guide](docs/EDITOR.md).
 
 The installed wheel includes all defaults and runs independently of the checkout. Use a regular installation. Editable mode does not stage build-time modules. See [settings, exit codes, upstream reuse and qualification](docs/ARCHITECTURE.md) and [.env.example](.env.example). Export variables explicitly.
 
