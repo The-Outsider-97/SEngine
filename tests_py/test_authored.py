@@ -128,6 +128,25 @@ class Scenes(SceneCase):
         self.assertEqual((crate.mass, crate.friction), (2.0, 0.5))
         self.assertEqual(scene, compile_scene(self.cell))
 
+    def test_a_joint_that_comes_before_other_solids(self):
+        """The native engine makes bodies level by level. What touches at rest is still told apart correctly."""
+        ids = {n: uuid4() for n in ("Hinge", "Plate", "Lamp")}
+        box = Component(collider=Collider(type="box"))
+        d = self.d
+        handle = d.edit(d.copy(library.read("templates/empty.sgeo"), "Order", approved=True), [
+            Add(op="add", id=ids["Hinge"], name="Hinge", shape="group", transform=at(z=1.0),
+                component=Component(collider=Collider(type="box", size=(0.2, 0.2, 0.2)))),
+            Add(op="add", id=ids["Plate"], name="Plate", shape="box", size=(1.0, 1.0, 0.1), transform=at(z=0.88),
+                component=box),
+            Add(op="add", id=ids["Lamp"], name="Lamp", shape="box", size=(0.2, 0.2, 0.2), transform=at(x=5.0),
+                component=box),
+            Animate(op="animate", value=Rig(joints=(
+                Joint(object=ids["Hinge"], kind="revolute", axis=(0.0, 1.0, 0.0), lower=-1.0, upper=1.0),))),
+        ], approved=True)
+        parts = compile_scene(d.compile(handle)[0]).parts
+        self.assertEqual([p.name for p in parts], ["hinge", "hinge-body", "plate", "lamp"])
+        self.assertEqual([[parts[k].name for k in p.apart] for p in parts], [[], ["plate"], [], []])
+
     def test_native_joints_move_like_the_rig(self):
         """The same joint values give the same pose in the rig and in the physics engine, for every object."""
         rng = np.random.default_rng(5)

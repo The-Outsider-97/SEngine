@@ -217,10 +217,10 @@ class _Compiler:
 
     def separate(self):
         """Parts of a mechanism that touch while it rests may touch. They would lock it otherwise."""
-        world = build(self.parts)[0]
+        world, handles, _ = build(self.parts)
         world.start()
         snap = world.snapshot()
-        slots = {h.slot: i for i, h in enumerate(snap.ids())}
+        slots = {h.slot: i for i, h in enumerate(handles)}  # native bodies are made level by level, not in this order
         apart = {}
         free = 0
         for event in snap.events:
