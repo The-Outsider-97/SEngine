@@ -22,7 +22,7 @@ After these corrections all training, worker and window tests were repeated on W
 
 **Linux.** The suites ran in up to three processes at once. Three tests need another system or environment and are skipped in the standard run. Two of them ran separately and passed: the SPADRA assets (SPADRA `39fb5b1`) and the worker without PyTorch. The third checks a process rule that exists only on Windows.
 
-One test failed in the first full run. It limits the median frame time of software drawing to 250 ms and measured 272 ms while SLAI's own suites used the same four cores. It passed when repeated alone on the unchanged build. Then a drawing error was found in the screenshots: a light in line with the camera left four black pixels on a floor. It is fixed. The new test failed before the fix and passes after it. After that fix the drawing tests ran again, not the whole suite. After the Windows corrections, all tests that start a worker ran again, except the editor module. In that run four parts failed on time limits and one had no display, directly after the container had restarted. All five passed when repeated.
+One test failed in the first full run. It limits the median frame time of software drawing to 250 ms and measured 272 ms while SLAI's own suites used the same four cores. It passed when repeated alone on the unchanged build. Then a drawing error was found in the screenshots: a light in line with the camera left four black pixels on a floor. It is fixed. The new test failed before the fix and passes after it. After that fix the drawing tests ran again, not the whole suite. After the Windows corrections, all tests that start a worker or a window ran again. In that run four parts failed on time limits and one had no display, directly after the container had restarted. One playback test measured a clock difference of 0.18 s instead of at most 0.12 s while three windows were drawn in software at once. All of them passed when repeated, the playback test three times alone.
 
 SLAI's own suites at the pinned commit, with torchvision, librosa and its other optional packages installed:
 
@@ -82,7 +82,7 @@ The hashes differ between the systems. A policy hash is reproducible on one inst
 | 5 kg | 90 % | 90 % | 0 % |
 | 10 kg | 80 % | 60 % | 0 % |
 
-This is the Linux run. On Windows the policy reached 90 % at every payload and the reference 85, 100, 90 and 60 %. 240 episodes took 26.7 s and 27.4 s. The 95 % intervals of the rewards overlap at every payload, so no ranking of policy against reference follows from it. On both systems `sengine reproduce` repeated the recorded experiments and a played round with identical final states.
+This is the Linux run. On Windows the policy reached 90 % at every payload and the reference 85, 100, 90 and 60 %. 240 episodes took 26.7 s and 27.4 s. On Linux the 95 % intervals of the rewards overlap at every payload, so no ranking of policy against reference follows from it. On both systems `sengine reproduce` repeated the recorded experiments and a played round with identical final states.
 
 ## What the tests prove
 
