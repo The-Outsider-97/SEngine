@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...domain.contracts.asset import (
-    Animate, Assign, Body, Camera, Collider, Component, EditMaterial, Light, Rename, Reparent, SetComponent,
+    Animate, Assign, Body, Collider, Component, EditMaterial, Rename, Reparent, SetComponent,
     Transform,
 )
 from ...geometry.placement import compose, decompose

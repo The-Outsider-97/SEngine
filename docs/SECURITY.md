@@ -16,16 +16,20 @@ There is no approval-granting API. Agent-initiated document effects are always d
 
 ## Lab sessions
 
-Training and experiments run in a second worker process with its own private state. The host fixes what a process may do when it starts it: `read`, `edit`, `lab` or `train`. No request can widen that. Each kind of session accepts only the operations that [services.py](../api/contracts/services.py) lists for it, and the worker checks the same list again.
+Training and experiments run in a second worker process with its own private state. Capabilities start with their first use, and one that fails closes nothing else. The host fixes what a process may do when it starts it: `read`, `edit`, `lab` or `train`. No request can widen that. Each kind of session accepts only the operations that [services.py](../api/contracts/services.py) lists for it, and the worker checks the same list again.
 
 - **Permission to train** comes from the operator: the switch in the Training workspace, `--enable-training`, or `training.enabled` in the host configuration. A project file cannot set it. Without it the host refuses the job, and a `lab` process refuses `purpose: train` as well.
 - **Every request** gets its own Governance decision. It is bound to the digest of the whole request, the session, project, revision and run. Classification evidence is single use.
 - **Every job** also needs a grant that SLAI signs for one job, policy, specification and scope. It expires after 10 minutes and is renewed by a new decision. The previous grant is revoked at once. Stopping a job revokes its grant. Steps, checkpoints, restores and rollbacks verify it again.
+- **Budgets** are part of the signed job. The worker refuses more lanes, episodes, updates, evaluations or active time than the job names, before anything changes. The same limits hold in the host.
+- **Every operation belongs to its project.** Work carries the project, document, revision and session it was started for. A late result of a closed project is dropped, and closing always ends the old process.
+- **Environments are data.** The host sends a frozen environment in pieces. The worker checks its size, its digest and every limit of the contract, and builds it with the engine code it already has. An environment contains no expressions, scripts or paths.
 - **Lineage** is registered with SLAI before data is used: dataset, model and training run.
 - **Decisions are proposals.** The host executes one only if lane, episode, sequence, world, run, revision, tick and action mask still match. The worker accepts a reward only for the action it proposed itself, for the next sequence number and a later tick of the same world.
 - **Rewards** come from the registered task, are finite and lie within ±10. Progress terms are differences of a potential, so moving back and forth earns nothing. Evaluation runs on seeds that training never uses, and the policy hash must be the same before and after.
-- **A proposal of the Simulation Agent** in a game is valid once, for the exact state, action mask, project and worker session it was computed for.
+- **A proposal of the Simulation Agent** in a game is kept in a ledger of the host. It is valid once, for 5 minutes, for the exact action, state, action mask, project and worker session it was computed for. A changed or invented proposal is refused, also when its action is legal. Governance is asked again right before the action.
 - **Weights** stay in the private worker state, per project. The project holds evidence without weights. Evidence files carry a SHA-256 digest against damage. The digest is not a signature: someone who can write to the project can replace a file and its digest. A changed file still cannot change which weights load, because the worker compares the parameter hash with its own manifest.
+- **Packages** for another project hold weights, evidence and the environment, and no key or path. Their digests prove that a file is complete, not who made it. An import therefore repeats the episodes and keeps only its own measurements. It loads weights through SLAI's verified checkpoint reader and refuses other content.
 
 Training happens in simulation only. No operation drives real equipment. No agents exchange messages, so no communication host is installed.
 

@@ -13,7 +13,10 @@ Choices in use: Python 3.10 to 3.12, C++20 and CMake, pybind11 and MuJoCo ([deci
 | [Viewport](../app/viewport/viewport_host.py), [renderer](../app/viewport/renderer.py) | Drawing, picking and gestures |
 | [Documents](../api/endpoints/documents.py), [rig edits](../src/slai_engine/rigging/rig_editor.py), [runs](../src/slai_engine/simulation/run.py) | Application services without a toolkit |
 | [Worker](../src/slai_engine_worker) | SGEO authority and SLAI agents |
-| [Tasks](../src/slai_engine/simulation/tasks.py), [recordings](../src/slai_engine/simulation/recording.py) | Registered decision tasks on native worlds |
+| [Scenes](../src/slai_engine/simulation/scene.py), [environments](../src/slai_engine/projects/environments.py) | The one way from an SGEO document to native bodies, and the frozen environments of a project |
+| [Tasks](../src/slai_engine/simulation/tasks.py), [authored tasks](../src/slai_engine/simulation/authored.py), [recordings](../src/slai_engine/simulation/recording.py) | Decision tasks on native worlds, built in or made from an environment |
+| [Live runs](../src/slai_engine/simulation/live.py) | The thread that owns the physics of an interactive run |
+| [Workbench](../app/shell/workbench.py) | Edits environments in the window and freezes them |
 | [Lab](../api/endpoints/jobs.py), [trainer](../src/slai_engine/training/trainer.py), [experiments](../src/slai_engine/experiments/runner.py), [play](../src/slai_engine/games/play_session.py) | Jobs that the editor, the command line and Python share |
 | [Studio](../app/shell/studio.py), [task view](../app/viewport/stage_view.py) | Connects the lab to the window. Holds no results of its own |
 | [Service list](../api/contracts/services.py) | Every worker operation with provider and authority |
@@ -45,10 +48,10 @@ Only these three fields are project-writable. Each file requires integer schema_
 | Required bundled section | Defaults and limits |
 | --- | --- |
 | engine | units m, cm or mm, default m. log_level DEBUG, INFO, WARNING or ERROR, default INFO. asset_root assets, cache_root cache, recovery_root recovery |
-| rendering / physics | backend disabled. Recognized bgfx / jolt requests fail with capability |
-| simulation | step_seconds 1/60, finite and greater than zero up to 1 |
-| training | enabled false. True allows training for this host without the switch in the editor. workers 1, integer 1–64 bounded by security.max_workers |
-| security | max_workers 4, integer 1–64. timeout_seconds 30, finite and greater than zero up to 3600 |
+| rendering / physics | backend opengl / mujoco, the ones that are installed. bgfx and jolt are recognised and fail with capability |
+| simulation | step_seconds 1/60, from 0.0001 to 0.05, the range of the native world |
+| training | enabled false. True allows training for this host without the switch in the editor. lanes 48, integer 1–48, the parallel native worlds one job may use. The former key workers is refused with a message that names lanes |
+| security | max_workers 4, integer 1–64, the SLAI worker processes of one SEngine process. timeout_seconds 30, finite and greater than zero up to 3600 |
 | [Integration lock](../configs/slai.lock.json) | Bundled strict JSON only. Repository, branch, revision, Python range and SGEO version must match the qualified contract. verified_on must be a calendar date |
 
 [Input limits](../utils/engine_helpers.py) are 64 KiB per document, depth 12, 4,096 value nodes including the root and 256 characters per numeric token. YAML uses safe construction with unique string keys, decimal numbers, lowercase boolean literals, no tags, anchors, aliases or sequences. Files ending in .json use strict JSON. Roots use portable relative components. Assets resolve beneath the project or ~/.sengine without a project. Cache and recovery always resolve beneath ~/.sengine. Roots cannot overlap. Resolution checks current symlinks. Future file operations must recheck containment when opening files to guard against concurrent directory changes.
@@ -112,7 +115,7 @@ The [file helpers](../utils/engine_helpers.py) check file identity, length and t
 sengine validate --template /data/templates/rules.yml --model-manifest /data/models/manifest.json
 ```
 
-Each option is independent. Paths must be absolute. Without either option, validation reads no templates or models. The existing empty repository resource files have no usable contents. Supply populated files explicitly. The receipt adds template_validated and/or models_verified only on successful validation. The settings digest still identifies settings alone.
+Each option is independent. Paths must be absolute. Without either option, validation reads no templates or models. The repository contains no templates or models of its own. The receipt adds template_validated and/or models_verified only on successful validation. The settings digest still identifies settings alone.
 
 - [Template loader](../utils/temp_loader.py) follows the [SLAI STEM template API](https://github.com/The-Outsider-97/SLAI/blob/8b14b8719c6ae71e6bac93e15837e603ded1e0c8/src/agents/stem/utils/temp_loader.py) with an explicit root keyword. list_templates lists direct children. load_template reads a named file beneath the root. YAML and JSON use the bounded mapping parser and independent cache. Markdown and plain text are nonblank UTF-8 data. Nothing is evaluated. Validation checks structure, not the meaning or legal validity of rules.
 - [Model loader](../utils/model_loader.py) treats model contents as opaque data. load_manifest validates declarations and resolves relative paths below the manifest directory. verify_models additionally checks exact byte lengths and SHA-256 using at most 1 MiB per read. A manifest is a trusted input. Verification alone does not establish authorship, compatibility or inference readiness. Reverify if files can change before use.

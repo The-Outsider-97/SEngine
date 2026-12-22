@@ -10,7 +10,7 @@ WINDOW, TITLE, BAR, PANEL, HEADER = "#0d1620", "#0f1922", "#13202b", "#14202a", 
 FIELD, LINE, BORDER, HOVER = "#0f1922", "#22303c", "#364552", "#1f303d"
 TEXT, MUTED, DIM = "#d7dfe6", "#94a2af", "#5c6a76"
 ACCENT, SELECT, SELECT_LINE = "#2fdcc7", "#1c5b5b", "#2a7a77"
-RED, GREEN, BLUE, AMBER, ORANGE = "#ef5350", "#4cc94f", "#3b82f6", "#f2b233", "#ff7a2f"
+RED, GREEN, BLUE, AMBER = "#ef5350", "#4cc94f", "#3b82f6", "#f2b233"
 AXIS = (RED, GREEN, BLUE)
 
 # 24-unit outlines, drawn with round joins.

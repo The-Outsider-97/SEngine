@@ -432,7 +432,6 @@ class Editing(EditorCase):
         w, s = self.w, self.w.session
         root = s.project.root
         w.choose("Crate")
-        out = w.shell.outliner
         path = root / s.path
         original = path.read_bytes()
         w.shell.properties.name.name.setText("Saved crate")

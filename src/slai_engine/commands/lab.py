@@ -279,7 +279,8 @@ def experiment(args):
             raise EngineError("cancel" if now.state == "stopped" else "capability")
         for g in now.groups:
             say(event="group", label=g.label, controller=g.controller, provider=g.provider, episodes=len(g.scores),
-                success=g.success, reward=g.reward, interval=list(g.interval), distance=g.distance)
+                success=g.success, success_interval=g.success_interval, reward=g.reward, interval=list(g.interval),
+                distance=g.distance, repeated=g.verified)
         for e in now.result.effects:
             say(event="effect", **e.model_dump())
         say(event="result", id=str(now.result.id), reproduced=now.result.verified, seconds=now.result.seconds)

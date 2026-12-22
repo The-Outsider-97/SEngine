@@ -164,9 +164,9 @@ class Results(QWidget):
         charts = self.charts = QHBoxLayout(inside)
         charts.setContentsMargins(0, 0, 0, 0)
         empty = "Run an experiment, or choose a saved one."
-        self.success = Dots("Successful episodes", "%", (0, 1), empty)
+        self.success = Dots("Successful episodes with 95 % interval", "%", (0, 1), empty)
         self.reward = Dots("Mean reward with 95 % interval", empty=empty)
-        self.success_line = Lines("Successful episodes", "", "%", (0, 1))
+        self.success_line = Lines("Successful episodes with 95 % interval", "", "%", (0, 1))
         self.reward_line = Lines("Mean reward with 95 % interval", "")
         for w in (self.success, self.success_line, self.reward, self.reward_line):
             charts.addWidget(w, 1)
@@ -221,15 +221,15 @@ class Results(QWidget):
                 out = []
                 for kind in dict.fromkeys(g.controller for g in groups):
                     mine = sorted((g for g in groups if g.controller == kind), key=lambda g: getattr(g.parameters, axis.name))
-                    spread = dict(lows=tuple(g.interval[0] for g in mine),
-                                  highs=tuple(g.interval[1] for g in mine)) if name == "reward" else {}
+                    known = [g.interval if name == "reward" else g.success_interval for g in mine]
+                    spread = dict(lows=tuple(a for a, _ in known), highs=tuple(b for _, b in known)) if all(known) else {}
                     out.append(Series(NAMES[kind], COLOURS[kind], tuple(getattr(g.parameters, axis.name) for g in mine),
                                       tuple(getattr(g, name) for g in mine), **spread))
                 chart.show_series(out)
         else:
             many = len({g.label for g in groups}) > 1
             labels = [g.label if many else NAMES[g.controller] for g in groups]
-            self.success.show_rows((t, g.controller, g.success, None, None) for t, g in zip(labels, groups))
+            self.success.show_rows((t, g.controller, g.success, *(g.success_interval or (None, None))) for t, g in zip(labels, groups))
             self.reward.show_rows((t, g.controller, g.reward, *g.interval) for t, g in zip(labels, groups))
         slopes = {(x.controller, x.parameter): f"{x.effect:+.3g}" for x in effects}
         fill(self.table, [((g.label, NAMES[g.controller], f"{g.success:.0%}", f"{g.reward:.3f}", f"{g.distance:.3f}",

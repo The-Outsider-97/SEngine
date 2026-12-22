@@ -48,7 +48,6 @@ packages = [
     "slai_engine.integrations",
     "slai_engine.integrations.slai",
     "slai_engine.library",
-    "slai_engine.packaging",
     "slai_engine.projects",
     "slai_engine.rigging",
     "slai_engine.simulation",
@@ -87,7 +86,6 @@ include-package-data = false
 "slai_engine.integrations" = "src/slai_engine/integrations"
 "slai_engine.integrations.slai" = "src/slai_engine/integrations/slai"
 "slai_engine.library" = "library"
-"slai_engine.packaging" = "src/slai_engine/packaging"
 "slai_engine.projects" = "src/slai_engine/projects"
 "slai_engine.rigging" = "src/slai_engine/rigging"
 "slai_engine.simulation" = "src/slai_engine/simulation"

@@ -5,7 +5,6 @@ same jobs. It owns a separate SLAI worker process that starts with the first job
 """
 
 import threading
-from uuid import uuid4
 
 from ...domain.contracts.training import Budget, TrainingSpec
 from ...experiments.evidence import Evidence
