@@ -68,7 +68,7 @@ def start(worker_options, options):
     from ..._logging.logger import LoggingSettings, configure_logging, get_logger, shutdown_logging
     from ...settings import load_settings
 
-    project = options.pop("project")
+    project, game = options.pop("project"), options.pop("play", None)
     settings = load_settings(**options)
     folder = Path.home() / ".sengine" / "editor"
     configure_logging(LoggingSettings(level=logging.WARNING, console=False, queue=False,
@@ -79,7 +79,8 @@ def start(worker_options, options):
     app, window = compose(folder, link, options)
     window.show()
     if project is not None:
-        window.session.open_project(project)
+        if window.session.open_project(project) and game is not None:
+            window.play_environment(game)
     try:
         return app.exec()
     finally:

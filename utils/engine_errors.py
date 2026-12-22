@@ -116,6 +116,7 @@ REASONS = MappingProxyType({
     "joint_keys": Reason("validation", "Keys of this joint lie outside the new limits."),
     "editor_toolkit": Reason("capability", "Install the editor extra: pip install sengine[editor]."),
     "other_environment": Reason("asset", "The policy was made for another version of this environment."),
+    "not_repeated": Reason("asset", "This build does not repeat the recorded episodes, so they are not taken as evidence."),
     "file_diverged": Reason("conflict", "The file changed outside SEngine since its last checkpoint."),
     "invalid_envelope": Reason("validation", "Invalid engine error envelope."),
 })

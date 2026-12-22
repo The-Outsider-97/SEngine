@@ -15,6 +15,7 @@ from .solids import outline
 
 RECORD_LIMIT = 256 << 20  # bytes of recorded poses and measurements
 EVENT_LIMIT = 100_000  # recorded contacts. Later ones are only counted
+POINT_LIMIT = 500_000  # recorded contact points, 40 bytes each. Later ticks only count them
 TICK_BYTES = 480  # one tick beside its poses
 PUSH_SECONDS = 0.2
 PUSH = (10.0, 18.0)  # metres per second squared
@@ -110,6 +111,7 @@ class Run:
         config.dt, config.seed = self.settings.dt, self.settings.seed
         config.gravity = (0.0, 0.0, self.settings.gravity)
         self.world = native.Runtime(config)
+        self.joints = []  # parts with a physical joint
         edits, offsets = [], []
         # With a clip, bodies start where the clip starts.
         start = self.player.evaluate(0)[0] @ self.unposed
@@ -138,6 +140,7 @@ class Run:
             offsets.append(offset)
         self.handles = self.world.apply(self.world.snapshot().stamp, edits)
         self.names = {h.slot: p.object for h, p in zip(self.handles, parts)}
+        self.moves = [p.object in dynamic for p in parts]
         self.parts = tuple(parts)
         self.offsets = np.array(offsets)
         self.unoffset = np.linalg.inv(self.offsets)
@@ -180,6 +183,7 @@ class Run:
         frame = self._matrices(snapshot)
         frame.setflags(write=False)
         self.trail.update(frame.tobytes())
+        self._touches()
         s = snapshot.stats
         now = Tick(s.contacts, s.depth, s.kinetic, s.potential, elapsed)
         self.stats.append(now)
@@ -192,11 +196,46 @@ class Run:
                 self.missed += 1
         self.frames.append(frame)
 
+    def _touches(self):
+        """Contact points of this tick: rows of point, normal and force, and the two parts of each."""
+        rows, pairs = self.world.contacts()
+        self.trail.update(rows.tobytes())
+        slots = {h.slot: i for i, h in enumerate(self.handles)}
+        self.recorded += len(rows)
+        if len(rows):
+            self.hardest = max(self.hardest, float(np.linalg.norm(rows[:, 6:], axis=1).max()))
+        self.points.append((rows.astype(np.float32), np.array(
+            [(slots[a.slot], slots[b.slot]) for a, b in pairs], np.int16).reshape(-1, 2))
+            if self.recorded <= POINT_LIMIT else None)
+
+    def touching(self, tick):
+        """Contacts of a recorded tick as (point, force on the second part, first part, second part).
+
+        The second part is one that moves. None when the recording holds no points for this tick.
+        """
+        if self.points[tick] is None:
+            return None
+        rows, pairs = self.points[tick]
+        return [(r[:3], r[6:], int(a), int(b)) if self.moves[b] else (r[:3], -r[6:], int(b), int(a))
+                for r, (a, b) in zip(rows, pairs)]
+
+    def pushed(self, tick):
+        """Forces that the scenario applied to reach this tick, as (part, force)."""
+        if not tick or (tick - 1) * self.settings.dt >= PUSH_SECONDS:
+            return []
+        slots = {h.slot: i for i, h in enumerate(self.handles)}
+        return [(slots[f.body.slot], np.array(f.newtons)) for f in self.pushes]
+
+    def joint(self, tick, oid):
+        """Measured joint values exist only where joints are physical."""
+        return None
+
     def reset(self):
         """Back to tick zero with the same seed, so the same run follows."""
         self.world.stop()
         self.world.start()
         self.frames, self.stats, self.events, self.missed = [], [], [], 0
+        self.points, self.recorded, self.hardest = [], 0, 0.0
         self.trail, self.peak, self.busy = sha256(), None, 0
         self._record(self.world.snapshot(), 0)
 

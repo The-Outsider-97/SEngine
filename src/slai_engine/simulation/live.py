@@ -121,7 +121,8 @@ class LiveRun:
 
 
 # What other threads may use. None of it touches the native world.
-READ = frozenset({"order", "parts", "total", "tick", "finished", "frames", "stats", "events", "missed", "peak", "busy", "joint", "carrier", "rest",
+READ = frozenset({"order", "parts", "total", "tick", "finished", "frames", "stats", "events", "missed", "peak", "busy", "joint",
+                  "joints", "touching", "pushed", "hardest", "recorded", "pushes", "carrier", "rest",
                   "time", "matrices", "colliders", "digest"})
 
 

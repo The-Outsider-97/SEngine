@@ -1,5 +1,7 @@
 """Recorded runs of real compiled documents on the native runtime."""
 
+import csv
+import json
 import os
 import queue
 import threading
@@ -7,6 +9,7 @@ import time
 import tracemalloc
 import unittest
 from hashlib import sha256
+from pathlib import Path
 from unittest import mock
 from uuid import uuid4
 
@@ -20,6 +23,7 @@ from slai_engine.utils.engine_errors import EngineError
 
 from slai_engine.assets import library
 from slai_engine.rigging.animation import Player, clip_of
+from slai_engine.simulation import report
 from slai_engine.simulation.articulated import run_of
 from slai_engine.simulation.live import LiveRun
 from slai_engine.simulation.run import Run
@@ -148,7 +152,11 @@ class Simulation(unittest.TestCase):
         with mock.patch("slai_engine.simulation.run.EVENT_LIMIT", 1):
             run.advance(60)
         self.assertEqual((len(run.events), run.missed > 0), (1, True))
-        self.assertEqual(run.digest(), sha256(np.array(run.frames).tobytes()).hexdigest())
+        trail = sha256()
+        for frame, (_, pairs) in zip(run.frames, run.points):
+            self.assertLessEqual(len(pairs), run.recorded)
+            trail.update(frame.tobytes())
+        self.assertNotEqual(run.digest(), trail.hexdigest(), "contacts belong to the fingerprint as well")
         with self.assertRaises(ValueError):
             run.frames[0][0, 0, 0] = 1.0  # a published tick never changes
         with mock.patch("slai_engine.simulation.run.RECORD_LIMIT", 1 << 16), self.assertRaises(EngineError) as err:
@@ -205,6 +213,42 @@ class PhysicalJoints(unittest.TestCase):
 
     def cell(self):
         return self.d.compile(self.d.copy(library.read("environments/test_cell.sgeo"), "Cell", approved=True))[0]
+
+    def test_contacts_and_evidence(self):
+        """Measured contact forces carry the weight, and the exported file proves the run."""
+        asset = self.cell()
+        run = run_of(asset, RunSettings(duration=4.0))
+        run.advance(1000)
+        crate = next(i for i, p in enumerate(run.parts) if p.object == next(
+            o.id for o in asset.info.objects if o.name == "Crate"))
+        found = [f for _, f, _, b in run.touching(run.tick) if b == crate]
+        weight = run.parts[crate].body.mass * 9.81
+        self.assertGreaterEqual(len(found), 3)
+        self.assertAlmostEqual(float(np.sum(found, 0)[2]), weight, delta=weight * 0.02)
+        self.assertEqual(run.touching(run.tick)[0][0].shape, (3,))
+        self.assertEqual([i for i, _ in run.pushed(1)], [i for i, m in enumerate(run.moves) if m])
+        self.assertEqual((run.pushed(0), run.pushed(60)), ([], []))
+        folder = Path(self.root).parent
+        report.save(run, folder / "run.json")
+        report.save(run, folder / "run.csv")
+        data = json.loads((folder / "run.json").read_bytes())
+        self.assertEqual((data["trajectory_sha256"], data["document_sha256"]), (run.digest(), asset.info.sha256))
+        self.assertEqual((len(data["rows"]), len(data["events"])), (241, len(run.events)))
+        self.assertTrue(all(len(r) == len(data["columns"]) for r in data["rows"]))
+        with open(folder / "run.csv", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertAlmostEqual(float(rows[-1]["Crate z_m"]), float(run.frames[-1][crate][2, 3]))
+        again = run_of(asset, RunSettings.model_validate(data["settings"]))
+        again.advance(data["ticks"])
+        self.assertEqual(again.digest(), data["trajectory_sha256"])
+        limited = run_of(asset, RunSettings(scenario="articulated", duration=0.5))
+        with mock.patch("slai_engine.simulation.run.POINT_LIMIT", 40):
+            limited.advance(1000)
+        self.assertIsNone(limited.touching(limited.tick))
+        report.save(limited, folder / "arm.csv")
+        head = (folder / "arm.csv").read_text().splitlines()
+        self.assertIn("Shoulder effort_N m", head[0])
+        self.assertEqual(len(head), 32)
 
     def test_clip_and_gravity(self):
         asset = self.cell()

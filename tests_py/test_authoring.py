@@ -1,6 +1,5 @@
 """User-defined environments in the real window: made, edited, played, measured and trained."""
 
-import os
 import unittest
 from unittest import mock
 
@@ -57,12 +56,6 @@ class AuthoringCase(test_studio.StudioCase):
         choice.setCurrentIndex(i)
         choice.activated.emit(i)
         self.w.spin()
-
-    def shot(self, name):
-        folder = os.environ.get("EDITOR_SCREENSHOTS")
-        if folder:
-            self.w.spin(0.2)
-            self.w.shell.grab().save(f"{folder}/{name}.png")
 
 
 class Editing(AuthoringCase):

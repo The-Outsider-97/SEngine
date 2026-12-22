@@ -148,6 +148,10 @@ class RoundSetup(QWidget):
         self.why.setText(reason)
         self.why.setVisible(bool(reason))
 
+    def play_yourself(self):
+        self.driver_, self.chosen = "player", None
+        self.refresh()
+
     def begin(self):
         return self.studio.start_round(int(self.seed.value()), self.driver_, self.chosen, self.speeds.get(self.studio.task, 1.0))
 

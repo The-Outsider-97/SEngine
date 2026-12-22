@@ -1,6 +1,7 @@
 """The one desktop window. It composes panels and commands, and holds no document state."""
 
 import logging
+import re
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, QUrl
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...assets import library
+from ...simulation import report
 from ...utils.engine_errors import EngineError, classify
 from ...utils.engine_helpers import project_path
 from ..panels.asset_browser import AssetBrowser
@@ -39,6 +41,7 @@ LAYOUT_VERSION = 2
 MIN_WIDTH = {"outliner": 200, "scenario": 200, "properties": 356, "timeline": 460, "replay": 400,
              "lesson": 290, "policies": 330, "trial": 290, "findings": 330, "match": 290, "scorecard": 330}
 FILTER = "SGEO documents (*.sgeo)"
+JSON, CSV = "SEngine evidence (*.json)", "Table (*.csv)"
 
 
 class TitleBar(QWidget):
@@ -156,6 +159,7 @@ class Shell(QMainWindow):
         self.large = None
         self.viewport = Viewport(session)
         self.viewport.colliders = prefs.get("colliders", True)
+        self.viewport.forces = prefs.get("forces", True)
         self.viewport.bones = prefs.get("bones", True)
         self.viewport.isolate = prefs.get("isolate", True)
         self._actions()
@@ -197,6 +201,10 @@ class Shell(QMainWindow):
         add("import", "Import SGEO", self.choose_import, "Ctrl+I", "import", "Add an SGEO file to this scene")
         add("save", "Save", s.save, "Ctrl+S", "save", "Save the document to its SGEO file")
         add("save_as", "Save as…", self.save_as, "Ctrl+Shift+S")
+        add("keep_part", "Save selection as asset…", self.keep_part, tip="Store the selected objects with their joints, "
+            "bodies and clips, so that other scenes can use them")
+        add("export", "Export results…", self.export_results, tip="Write the shown run, policy version or experiment to a file")
+        add("bring", "Import results…", self.import_results, tip="Add an exported policy or experiment and measure it again")
         add("close_project", "Close project", self.close_project)
         add("exit", "Exit", self.close, "Ctrl+Q")
         add("undo", "Undo", s.undo, "Ctrl+Z", "undo")
@@ -252,10 +260,12 @@ class Shell(QMainWindow):
             add(name, text, lambda yaw=yaw, pitch=pitch: v.look(yaw, pitch))
         add("ortho", "Orthographic", lambda: v.set_ortho(self.actions_["ortho"].isChecked()), "O", check=True)
         for name, text, icon in (("grid", "Grid", "grid"), ("colliders", "Collider outlines", "cube"),
+                                 ("forces", "Contacts and forces", None),
                                  ("bones", "Joints and bones", "rig"), ("isolate", "Rig only", "cube")):
             add(name, text, lambda name=name: self.toggle_view(name), None, icon, f"Show {text.lower()}", True)
         self.actions_["grid"].setChecked(v.style_.grid)
         self.actions_["colliders"].setChecked(v.colliders)
+        self.actions_["forces"].setChecked(v.forces)
         self.actions_["bones"].setChecked(v.bones)
         self.actions_["isolate"].setChecked(v.isolate)
         group = QActionGroup(self)
@@ -708,7 +718,8 @@ class Shell(QMainWindow):
         file = fill(self.menus.addMenu("File"), ("new", "open_project"))
         self.recent_menu = file.addMenu("Recent projects")
         self.recent_menu.aboutToShow.connect(self._recent)
-        fill(file, (None, "open", "import", None, "save", "save_as", None, "close_project", "exit"))
+        fill(file, (None, "open", "import", None, "save", "save_as", "keep_part", None, "export", "bring", None,
+                    "close_project", "exit"))
         edit = fill(self.menus.addMenu("Edit"), ("undo", "redo", None))
         self.add_menu = edit.addMenu("Add")
         for text, kind in (("Group", "group"), ("Box", "box"), ("Sphere", "sphere"), ("Cylinder", "cylinder"),
@@ -723,7 +734,7 @@ class Shell(QMainWindow):
             shading = menu.addMenu("Shading")
             for mode in MODES:
                 shading.addAction(a[f"mode_{mode}"])
-            fill(menu, ("grid", "colliders", "bones", "isolate", "hide"))
+            fill(menu, ("grid", "colliders", "forces", "bones", "isolate", "hide"))
         view.addSeparator()
         self.panel_menu = view.addMenu("Panels")
         self.panel_menu.aboutToShow.connect(self._panels)
@@ -791,6 +802,7 @@ class Shell(QMainWindow):
         self.properties.measure.connect(v.begin_measure)
         self.properties.look.connect(v.look_through)
         self.properties.locate.connect(self.locate)
+        self.outliner.keep.connect(self.keep_part)
         self.assets.open_file.connect(self.open_document)
         self.assets.place_file.connect(lambda name: self.place(name, (*v.camera.target[:2], 0.0)))
 
@@ -848,6 +860,8 @@ class Shell(QMainWindow):
             (("save_as",), info is not None and s.playing != "run"),
             (("import", "select_all", "find"), editable), (("open", "close_project", "folder"), project),
             (("undo",), s.can("undo")), (("redo",), s.can("redo")),
+            (("keep_part",), editable and some), (("export",), self._exported() is not None),
+            (("bring",), project and self.studio.allowed or project and self.workspace.name == "experiment"),
             (("rename",), editable and len(s.selection) == 1), (("duplicate", "delete"), editable and some),
             (("hide",), some and not lab), ((SELECT, MOVE, ROTATE, "local", "world", "space"), shown),
             ((SCALE,), shown and not rigging),
@@ -976,6 +990,35 @@ class Shell(QMainWindow):
     def start_round(self):
         if self.match.begin() is not None:
             self.stage.view.setFocus()
+
+    def play_environment(self, wanted):
+        """Open the game of a user-defined environment, named by its title or identity, and start a round.
+
+        Without a SLAI worker the scene cannot be compiled, so its last frozen version is played.
+        """
+        studio, bench = self.studio, self.studio.bench
+        if studio.lab is None:
+            return
+        name = next((n for n, d in bench.rows.items() if wanted in (d.name, str(d.id), n)), None)
+        frozen = [c for c in studio.lab.environments.all() if c.definition.id.hex == name]
+        if name is None or self.session.link.missing() and not frozen:
+            self.show_notice("error", f"Play: {classify(EngineError('reference', reason='environment_missing'))}")
+            return
+        self.set_workspace("game")
+
+        def begin(ready=name):
+            if ready == name and studio.task in (name, *(c.key for c in frozen)):
+                bench.prepared.disconnect(begin)
+                self.match.play_yourself()
+                self.start_round()
+
+        bench.prepared.connect(begin)
+        if self.session.link.missing():
+            newest = next((c for c in frozen if c.definition == bench.rows[name]), frozen[-1])
+            studio.choose(newest.key)
+            begin()
+        else:
+            studio.choose(name)
 
     def pause_training(self):
         trainer = self.studio.trainer
@@ -1115,6 +1158,64 @@ class Shell(QMainWindow):
         roots = [o.id for o in info.objects if o.parent is None]
         parent = roots[0] if len(roots) == 1 and self.session.object(roots[0]).kind == "group" else None
         self.session.place(data, path.name, position, parent)
+
+    def _exported(self):
+        """What the shown workspace can write to a file: (suggested name, formats, how to write it), or None."""
+        s, studio, name = self.session, self.studio, self.workspace.name
+        if name in ("scene", "simulation"):
+            run = s.run
+            if run is None or s.playing == "run":
+                return None
+            stem = f"{Path(s.path or 'scene').stem}-{s.run_settings.scenario}-{s.run_settings.seed}"
+            return stem, (JSON, CSV), lambda path: s.submit(f"Export {path.name}", lambda: report.save(run, path),
+                                                            lambda _: self.show_notice("info", f"Exported {path.name}"))
+        if studio.lab is None:
+            return None
+        if name == "training":
+            saved = self.policies.record
+            if saved is None or s.link.missing():
+                return None
+            version = saved.checkpoint.version
+            return f"{saved.name}-{version[:9]}", (JSON,), lambda path: studio.export_policy(self.policies.model, version, path)
+        if name == "experiment":
+            found = self.findings.record
+            return found and (found.name, (JSON, CSV), lambda path: studio.export_experiment(found, path))
+        return None
+
+    def export_results(self):
+        stem, formats, write = self._exported()
+        stem = re.sub(r"[^\w-]+", "-", stem).strip("-").lower() or "results"
+        chosen, kind = QFileDialog.getSaveFileName(self, "Export results", str(Path.home() / f"{stem}.json"), ";;".join(formats))
+        if chosen:
+            path = Path(chosen)
+            if path.suffix.lower() not in (".json", ".csv") or path.suffix.lower() == ".csv" and CSV not in formats:
+                path = path.with_name(path.name + (".csv" if kind == CSV else ".json"))
+            write(path.resolve())
+
+    def import_results(self):
+        chosen, _ = QFileDialog.getOpenFileName(self, "Import results", str(Path.home()), JSON)
+        if chosen:
+            self.studio.bring(Path(chosen).resolve())
+
+    def keep_part(self):
+        s = self.session
+        name = s.object(s.roots(s.selection)[0]).name
+        start = self._free(re.sub(r"[^\w-]+", "_", name).strip("_").lower() or "part")
+        name, ok = QInputDialog.getText(self, "Save selection as asset", "File inside the project", text=start)
+        name = name.strip().replace("\\", "/")
+        if not ok or not name:
+            return
+        if not name.lower().endswith(".sgeo"):
+            name += ".sgeo"
+        try:
+            target = project_path(s.project.root, name)
+            if target.exists():
+                raise EngineError("conflict", reason="protected")
+            target.parent.mkdir(parents=True, exist_ok=True)
+        except (EngineError, OSError) as exc:
+            self.show_notice("error", f"Save selection as asset: {classify(exc)}")
+            return
+        s.keep_part(name)
 
     def save_as(self):
         start = self._free(Path(self.session.path or "scene.sgeo").name)

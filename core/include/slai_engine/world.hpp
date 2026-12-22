@@ -117,6 +117,12 @@ struct Hit {
   Handle body;
   double distance;
 };
+// One contact point at the tick boundary. `normal` points from `a` to `b`, `force` is
+// what `a` exerts on `b`, in world axes and newtons.
+struct Contact {
+  Vec point, normal, force; // read as one row by Python
+  Handle a, b;
+};
 const Entity &lookup(const Scene &, Id, Handle);
 void validate(const Scene &, Id);
 Matrix local(const Entity &);

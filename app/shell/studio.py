@@ -16,6 +16,7 @@ from ...api.endpoints.jobs import Lab
 from ...domain.contracts.behavior import Bindings
 from ...domain.contracts.environment import AuthoredParameters, DropParameters, ReachParameters, task_key
 from ...domain.contracts.training import FIXED_SEEDS, HELD_OUT_SEEDS, TrainingSpec
+from ...experiments import evidence
 from ...experiments.evidence import Evidence
 from ...games.game_project import GameProject
 from ...games.play_session import Play
@@ -256,6 +257,7 @@ class Studio(QObject):
     _ready = Signal(object, object, object)
     _checked = Signal(object, object, object)
     _watched = Signal(object, object, object)
+    _finished = Signal(object, object, object, object)
     _granted = Signal(object, bool, object)
 
     def __init__(self, session):
@@ -268,6 +270,7 @@ class Studio(QObject):
         self._checked.connect(self._answer, Qt.ConnectionType.QueuedConnection)
         self._granted.connect(self._permission, Qt.ConnectionType.QueuedConnection)
         self._watched.connect(self._show_watched, Qt.ConnectionType.QueuedConnection)
+        self._finished.connect(self._finish, Qt.ConnectionType.QueuedConnection)
         self.bench = Workbench(self)
         session.changed.connect(self.bench.scene_changed)
         self._clear()
@@ -672,7 +675,7 @@ class Studio(QObject):
                           f"Round with seed {played.score.seed}, {played.driver}")
 
     def reproduce(self, experiment, done):
-        """Repeat the recorded episode in this process and compare the final state."""
+        """Repeat the recorded episodes in this process and compare their trajectories."""
         lab = self.lab
 
         def execute():
@@ -725,6 +728,86 @@ class Studio(QObject):
             self.session.noticed.emit("error", f"Replay: {error}")
         else:
             self.show_episode(*result)
+
+    # ---- Files ----
+
+    def _work(self, label, work, done, pool=None):
+        """Run `work` away from the window, then `done(result)` in it, if the project is still open."""
+        lab = self.lab
+
+        def finish(result, error):
+            if error is not None:
+                self.session.noticed.emit("error", f"{label}: {error}")
+            else:
+                done(result)
+
+        def execute():
+            result = error = None
+            try:
+                result = work()
+            except BaseException as exc:
+                error = classify(exc)
+                log.warning("%s: %s", label, error, exc_info=error.code == "internal")
+            try:
+                self._finished.emit(lab, finish, result, error)
+            except RuntimeError:  # the window is gone
+                pass
+
+        (pool or self.reader).submit(execute)
+
+    def _finish(self, lab, finish, result, error):
+        if lab is not None and lab is self.lab:
+            finish(result, error)
+
+    def _written(self, path):
+        self.session.noticed.emit("info", f"Exported {path.name}")
+
+    def export_policy(self, model, version, path):
+        """The weights leave the worker process, so this may start it."""
+        lab = self.lab
+
+        def work():
+            if path.exists():  # the operator agreed to replace it
+                path.unlink()
+            lab.export_policy(model, version, path)
+
+        self._work("Export policy", work, lambda _: self._written(path), self.pool)
+
+    def export_experiment(self, experiment, path):
+        lab = self.lab
+        self._work("Export experiment", lambda: evidence.export(experiment, lab.environments, path),
+                   lambda _: self._written(path))
+
+    def bring(self, path):
+        """Add an exported policy or experiment. Both are measured again before they are listed."""
+        lab = self.lab
+        self.session.noticed.emit("info", f"Measuring {path.name} again…")
+
+        def work():
+            if evidence.packaged(path):
+                return evidence.bring(lab.root, lab.environments, path)[::-1]
+            made = lab.import_policy(path)
+            text = f"{made.exact} of {made.episodes} episodes repeated exactly"
+            if made.equivalent:
+                text += f", {made.equivalent} within tolerance on another build"
+            return text if made.confirmed else f"{text}, so only the results measured here count", made.record
+
+        def done(found):
+            self.session.noticed.emit("info", f"Imported {found[1].name}. {found[0]}.")
+            self.reload()
+            self.changed.emit()
+
+        self._work("Import", work, done, self.pool)
+
+    def prune(self, model, keep):
+        """Delete versions that nothing refers to."""
+        lab = self.lab
+
+        def done(gone):
+            self.session.noticed.emit("info", f"Deleted {len(gone)} versions." if gone else "No version can be deleted.")
+            self.reload()
+
+        self._work("Clean up", lambda: lab.prune(model, keep), done, self.pool)
 
     # ---- Play ----
 

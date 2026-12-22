@@ -96,6 +96,29 @@ void kinematics() {
   config.gravity = {0, 0, NAN};
   reject([&] { Runtime bad(config); });
 }
+void contacts() {
+  Runtime r;
+  Entity ground, box;
+  ground.instance = "ground";
+  box.instance = "box";
+  ground.shape = box.shape = "box";
+  ground.size = {1, 1, .1};
+  box.size = {.1, .1, .1};
+  box.position = {.2, 0, .2};
+  box.mass = 3;
+  auto ids = r.apply(r.snapshot().stamp, {{{}, ground}, {{}, box}});
+  r.start();
+  r.step(r.snapshot().stamp, 120);
+  Vec push{};
+  for (auto &c : r.contacts()) {
+    double side = c.b == ids[1] ? 1 : -1; // the force that carries the box
+    expect((c.a == ids[1] || c.b == ids[1]) && near(side * c.normal[2], 1));
+    expect(near(c.point[2], .1, 1e-3) && std::abs(c.point[0] - .2) < .11);
+    for (int i = 0; i < 3; i++)
+      push[i] += side * c.force[i];
+  }
+  expect(near(push[0], 0, 1e-3) && near(push[2], 3 * 9.81, 1e-2));
+}
 void drives() {
   Runtime r;
   Entity base, link;
@@ -224,6 +247,7 @@ int main() try {
   articulation();
   rigs();
   kinematics();
+  contacts();
   reject([] { Runtime bad({0, 0}); });
   Runtime r;
   Entity a;

@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import Field, model_validator
 
 from .asset import Hash, Record
+from .authored import Compiled
 from .environment import Name, Parameters, Seed
 from .training import Build, Score, Version
 
@@ -122,3 +123,18 @@ class Experiment(Record):
     def repeated(self):
         """Episodes that were simulated twice. Records from before version 0.1.0.dev2 repeated only the first."""
         return self.episodes if all(g.tracks for g in self.groups) else 1
+
+
+class ExperimentPackage(Record):
+    """An experiment that another project can repeat, with the frozen environment it ran in."""
+
+    format: Literal[1] = 1
+    experiment: Experiment
+    environment: Compiled | None = None
+
+    @model_validator(mode="after")
+    def whole(self):
+        used = {g.parameters.environment for g in self.experiment.groups if g.parameters.task == "authored"}
+        if used != ({self.environment.key} if self.environment else set()):
+            raise ValueError("environment of the experiment")
+        return self

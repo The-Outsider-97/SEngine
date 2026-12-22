@@ -29,6 +29,7 @@ class Articulated(Run):
         self.world, self.handles, _ = build(scene.parts, config=config)
         self.parts = scene.parts
         self.names = {h.slot: p.object for h, p in zip(self.handles, scene.parts)}
+        self.moves = [p.kind != "static" for p in scene.parts]
         self.joints = [i for i, p in enumerate(scene.parts) if p.joint]
         if not self.joints:
             raise EngineError("validation", reason="run_joints")
@@ -62,6 +63,7 @@ class Articulated(Run):
 
     def _record(self, snapshot, elapsed):
         self.values.append(snapshot.joints()[self.sort])
+        self.trail.update(self.values[-1].tobytes())
         super()._record(snapshot, elapsed)
 
     def _matrices(self, snapshot):

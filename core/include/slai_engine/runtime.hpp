@@ -43,6 +43,7 @@ public:
                 const std::vector<Drive> &drives = {});
   int pump();
   std::optional<Hit> ray(Vec, Vec) const;
+  std::vector<Contact> contacts() const;
   int render_probe() const;
 };
 } // namespace se

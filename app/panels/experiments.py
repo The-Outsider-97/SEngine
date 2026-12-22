@@ -246,7 +246,7 @@ class Findings(QWidget):
         box.addWidget(self.list, 3)
         row = QHBoxLayout()
         self.again = QPushButton("Reproduce")
-        self.again.setToolTip("Repeat the recorded first episode now and compare its final state")
+        self.again.setToolTip("Repeat every recorded episode now and compare the whole trajectory")
         self.again.clicked.connect(self._again)
         row.addWidget(self.again)
         self.verdict = QLabel(objectName="note")
@@ -305,5 +305,5 @@ class Findings(QWidget):
 
     def _again(self):
         self.verdict.setText("Repeating…")
-        self.studio.reproduce(self.record, lambda same: self.verdict.setText(
-            "Identical final state." if same else "The final state differs."))
+        self.studio.reproduce(self.record, lambda same: self.verdict.setText(f"{same}." if same else (
+            f"Differs: {same}." if same is not False else "It could not be repeated.")))

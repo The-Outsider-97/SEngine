@@ -77,6 +77,7 @@ class Viewport(QOpenGLWidget):
         self.tool = SELECT
         self.space = "local"
         self.colliders = True
+        self.forces = True  # simulation: contacts, forces and joint measurements of the shown tick
         self.isolate = True  # rigging shows the rig without its surroundings
         self.bones = True
         self.reaching = False  # rigging: the move handle poses the joints above an object
@@ -274,6 +275,8 @@ class Viewport(QOpenGLWidget):
             return
         if self.session.workspace == "rigging" and self.bones:
             self._draw_bones(p, w, h)
+        if self.session.workspace == "simulation" and self.forces and self.session.run is not None:
+            self._draw_forces(p, w, h)
         for gizmo in self.gizmos():
             self._draw_gizmo(p, gizmo, w, h)
         if self.measuring is not None or self.measurement:
@@ -419,6 +422,43 @@ class Viewport(QOpenGLWidget):
         if self.drag and self.drag.get("text"):
             x, y = self.drag["now"]
             label(p, x + 18, y + 18, self.drag["text"])
+
+    def _draw_forces(self, p, w, h):
+        """What the solver measured at the shown tick. Arrow length grows with the square root of the force."""
+        session, run = self.session, self.session.run
+        tick = min(session.run_tick, run.tick)
+        frame = run.frames[tick]
+        rows = [(point, force, theme.ACCENT) for point, force, _, _ in run.touching(tick) or ()]
+        rows += [(frame[part][:3, 3], force, theme.AMBER) for part, force in run.pushed(tick)]
+        top = max([run.hardest, *(np.linalg.norm(f) for _, f, _ in rows)], default=0)
+        if rows and top > 0:
+            sizes = np.array([np.linalg.norm(f) for _, f, _ in rows])
+            starts = np.array([a for a, _, _ in rows], float)
+            reach = self.camera.distance * 0.12 * np.sqrt(sizes / top) / np.maximum(sizes, 1e-12)
+            ends = starts + np.array([f for _, f, _ in rows]) * reach[:, None]
+            a, front = self.camera.project(starts, w, h)
+            b, far = self.camera.project(ends, w, h)
+            for i in np.flatnonzero((front > 0) & (far > 0)):
+                colour = QColor(rows[i][2])
+                arrow(p, a[i], b[i], colour, 2.0, 8)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(colour)
+                p.drawEllipse(QPointF(*a[i]), 3, 3)
+            for i in np.argsort(-sizes)[:3]:  # the strongest ones with their value
+                if sizes[i] > 0 and front[i] > 0 and far[i] > 0:
+                    label(p, *(b[i] + (8, -8)), f"{sizes[i]:.3g} N")
+        rig = session.info.rig
+        joints = [j for j in rig.joints if run.joint(tick, j.object)] if rig else []
+        if len(joints) > 8:
+            joints = [j for j in joints if j.object in session.selection]
+        places = self.pivots()[0] if joints else {}
+        for j in joints:
+            value, _, effort = run.joint(tick, j.object)
+            turns = j.kind != "prismatic"
+            at, front = self.camera.project(places[j.object], w, h)
+            if front[0] > 0:
+                label(p, at[0][0] + 14, at[0][1], f"{np.degrees(value):.0f}°, {effort:.3g} N m" if turns
+                      else f"{value * 1000:.0f} mm, {effort:.3g} N")
 
     def _draw_measure(self, p, w, h):
         points = list(self.measuring or ())

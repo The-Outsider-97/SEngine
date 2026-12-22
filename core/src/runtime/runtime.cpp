@@ -190,6 +190,10 @@ std::optional<Hit> Runtime::ray(Vec o, Vec d) const {
   check();
   return backend->ray(o, d);
 }
+std::vector<Contact> Runtime::contacts() const {
+  check();
+  return backend->contacts();
+}
 int Runtime::render_probe() const {
   check();
   return backend->render_probe();

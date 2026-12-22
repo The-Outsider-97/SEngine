@@ -20,7 +20,7 @@ from ...api.contracts.requests import Distance
 from ...api.endpoints.documents import Documents
 from ...commands.dispatcher import authorize
 from ...domain.contracts.asset import (
-    Animate, Assign, EditMaterial, Merge, Rename, Reparent, SetComponent, Source, Transform,
+    Animate, Assign, EditMaterial, Merge, Remove, Rename, Reparent, SetComponent, Source, Transform,
 )
 from ...domain.contracts.rig import Rig
 from ...domain.contracts.simulation import RunSettings
@@ -574,6 +574,40 @@ class Session(QObject):
             self.files.emit()
 
         self.submit(f"Save {target}", work, done, sheet=True)
+
+    def keep_part(self, path):
+        """Store the selection with its joints, bodies and clips as an asset that any scene can place again."""
+        roots = self.roots(self.selection)
+        if not roots or not self.editable:
+            return
+        kept = set(self.subtree(roots))
+        # Each step names only the topmost object to delete, because that takes its whole branch.
+        above = {o.id: o.parent for o in self.info.objects}
+        gone = [oid for oid, parent in above.items() if oid not in kept and (parent is None or parent in kept)]
+        worlds, rows = self.worlds()[0], {o.id: i for i, o in enumerate(self.info.objects)}
+        targets = {oid: worlds[rows[oid]].copy() for oid in roots}
+        origin = targets[roots[0]][:3, 3].copy()
+        unit = metres(1, self.info.unit)
+        moves = []
+        for oid, world in targets.items():
+            world[:3, 3] = (world[:3, 3] - origin) / unit
+            moves.append(Transform(op="transform", id=oid, value=flat(world)))
+        changes = (*(Reparent(op="reparent", id=oid, value=None) for oid in roots if above[oid] is not None),
+                   *(Remove(op="remove", id=oid) for oid in gone), *moves)
+        project, documents, now = self.project, self.documents, self._head()
+        name = self.object(roots[0]).name[:255] or "Part"
+
+        def work():
+            handle = documents.copy(project.resolve(now()), name, approved=True)
+            documents.edit(handle, changes, approved=True)
+            handle = head(project.validate(), handle.reference.artifact_id)
+            documents.save(handle, path, approved=True)
+
+        def done(_):
+            self.files.emit()
+            self.noticed.emit("info", f"Saved {path}. Drag it into a scene to use it again.")
+
+        self.submit(f"Save {path}", work, done, sheet=True)
 
     def place(self, data, name, position=(0.0, 0.0, 0.0), parent=None, label=None):
         """Add a copy of an SGEO file to the scene. `position` is in metres."""

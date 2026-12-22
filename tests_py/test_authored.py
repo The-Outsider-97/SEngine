@@ -23,10 +23,13 @@ from slai_engine.domain.contracts.authored import (
     Timer, Touch, Zone,
 )
 from slai_engine.domain.contracts.rig import Joint, Rig
-from slai_engine.domain.contracts.experiment import Axis, ExperimentSpec, PolicyVersion
+from slai_engine.domain.contracts.experiment import Axis, ExperimentPackage, ExperimentSpec, PolicyVersion
 from slai_engine.domain.contracts.training import FIXED_SEEDS, Budget, TrainingSpec
+from slai_engine.experiments.evidence import Evidence
 from slai_engine.games.play_session import Play
 from slai_engine.projects.environments import Environments, assemble, draft
+from slai_engine.projects.project_manager import Project
+from slai_engine.projects.records import sealed
 from slai_engine.rigging.animation import Player
 from slai_engine.rigging.kinematics import chain, reach
 from slai_engine.simulation.authored import register
@@ -470,6 +473,37 @@ class CommandLine(test_documents.DocumentsTest):
         rows = run("experiment", "--environment", str(made.id), "--episodes", "4", *flags)
         self.assertTrue(rows[-1]["reproduced"])
         run("train", "--environment", str(made.id), *flags, code=1)  # training was not allowed
+        # The experiment moves to another project, with the environment it was measured in.
+        saved, = run("evidence", "list")
+        package, table = (self.root.parent / f"evidence.{end}" for end in ("json", "csv"))
+        for path in (package, table):
+            run("evidence", "export", "--id", saved["id"], "--file", str(path))
+        self.assertEqual(len(table.read_text().splitlines()), 1 + saved["episodes"])
+        run("evidence", "export", "--id", saved["id"], "--file", str(table), code=1)  # never replaces a file
+        other = self.root.parent / "elsewhere"
+        Project.create(other).close()
+
+        def bring(path, code=0):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["evidence", "import", "--project", str(other), "--file", str(path)]) == 0, code == 0)
+            return [json.loads(line) for line in out.getvalue().splitlines()]
+
+        data = package.read_bytes()
+        false = ExperimentPackage.model_validate_json(data[86:-2])
+        group = false.experiment.groups[0]
+        score = group.scores[0].model_copy(update={"reward": group.scores[0].reward + 1})
+        group = group.model_copy(update={"scores": (score, *group.scores[1:])})
+        false = false.model_copy(update={"experiment": false.experiment.model_copy(
+            update={"groups": (group, *false.experiment.groups[1:])})})
+        for name, bad in (("cut", data[:-9]), ("changed", data.replace(b'"seed":', b'"sead":')), ("false", sealed(false))):
+            path = self.root.parent / f"{name}.json"
+            path.write_bytes(bad)
+            bring(path, code=1)
+        self.assertEqual(Evidence(other).all(), ([], []))
+        self.assertEqual(bring(package)[0]["exact"], saved["episodes"])
+        bring(package, code=1)  # it is there already
+        self.assertEqual(str(Evidence(other).all()[0][0].id), saved["id"])
         run("environment", "remove", "--id", str(made.id))
         self.assertEqual(run("environment", "list"), [])
         self.assertTrue(all(r["reproduced"] for r in run("reproduce")))

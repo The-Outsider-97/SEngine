@@ -85,6 +85,10 @@ class Metrics(QWidget):
         now, peak, ran = run.stats[tick], run.peak, max(1, run.tick)
         yield "Tick", f"{tick}", f"{run.tick}"
         yield "Contacts", now.contacts, peak.contacts
+        found = run.touching(tick)
+        if found is not None:
+            yield "Contact force", f"{max((np.linalg.norm(f) for _, f, _, _ in found), default=0):.2f} N", \
+                f"{run.hardest:.2f} N"
         yield "Penetration", f"{now.depth * 1000:.3f} mm", f"{peak.depth * 1000:.3f} mm"
         yield "Kinetic energy", f"{now.kinetic:.4f} J", f"{peak.kinetic:.4f} J"
         yield "Potential energy", f"{now.potential:.4f} J", f"{peak.potential:.4f} J"

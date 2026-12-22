@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 import numpy as np
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QLineEdit, QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
@@ -74,6 +74,8 @@ class Tree(QTreeWidget):
 
 
 class Outliner(QWidget):
+    keep = Signal()  # store the selection as an asset
+
     def __init__(self, session, viewport):
         super().__init__(objectName="panel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -357,6 +359,7 @@ class Outliner(QWidget):
             ("Duplicate", self.duplicate, some),
             ("Delete", self.remove, some),
             ("Move to top level", lambda: self.move(None), some),
+            ("Save as asset…", self.keep.emit, some),
         ):
             menu.addAction(text, action).setEnabled(on)
         menu.addSeparator()

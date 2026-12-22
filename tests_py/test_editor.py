@@ -21,7 +21,7 @@ if TOOLKIT:
     from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt
     from PySide6.QtGui import QDropEvent, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox
 
     from slai_engine.assets import library
     from slai_engine.editor.launchers.editor import compose
@@ -175,6 +175,12 @@ class EditorCase(unittest.TestCase):
 
     def errors(self):
         return [t for level, t in self.w.notes if level == "error"]
+
+    def shot(self, name):
+        folder = os.environ.get("EDITOR_SCREENSHOTS")
+        if folder:
+            self.w.spin(0.2)
+            self.w.shell.grab().save(f"{folder}/{name}.png")
 
 
 class Offline(EditorCase):
@@ -699,6 +705,34 @@ class Rigging(EditorCase):
 class Preview(EditorCase):
     files = ("environments/test_cell.sgeo",)
 
+    def test_selection_becomes_a_reusable_asset(self):
+        """A rigged arm is stored with its joints and clips, and works again in another scene."""
+        w, s = self.w, self.w.session
+        w.choose("Robot Arm")
+        before = (s.info, s.handle, s.path)
+        with mock.patch.object(QInputDialog, "getText", return_value=("assets/my_arm", True)):
+            w.trigger("keep_part")
+            w.settle(True)
+            self.assertEqual((s.info, s.handle, s.path), before, "the open scene does not change")
+            w.trigger("keep_part")  # an existing file is never replaced
+        self.assertIn("Save selection as asset", w.shell.notice.text())
+        s.open_document("assets/my_arm.sgeo")
+        w.until(lambda: s.path == "assets/my_arm.sgeo")
+        names = {o.name for o in s.info.objects}
+        self.assertTrue({"Robot Arm", "Shoulder", "Palm"} <= names)
+        self.assertNotIn("Crate", names)
+        root, = (o for o in s.info.objects if o.parent is None)
+        self.assertEqual(root.name, "Robot Arm")
+        np.testing.assert_allclose(s.world_of(root.id)[:3, 3], 0, atol=1e-9)
+        self.assertEqual(len(s.info.rig.joints), len(before[0].rig.joints))
+        self.assertTrue(any(c.tracks for c in s.info.rig.clips))
+        s.open_document(before[2])
+        w.until(lambda: s.path == before[2])
+        w.shell.place("assets/my_arm.sgeo", (2.0, 1.0, 0.5))
+        w.settle(True)
+        self.assertEqual(len(s.info.rig.joints), 2 * len(before[0].rig.joints))
+        self.assertEqual(self.errors(), [])
+
     def test_scene_and_thumbnails(self):
         w, s = self.w, self.w.session
         image = w.view.grabFramebuffer()
@@ -755,6 +789,17 @@ class Preview(EditorCase):
         w.shell.docks["metrics"].raise_()
         w.spin(0.1)
         self.assertGreater(w.shell.metrics.table.topLevelItemCount(), 5)
+        self.assertIn("Contact force", [w.shell.metrics.table.topLevelItem(i).text(0) for i in range(5)])
+        shown = w.shell.viewport.overlay.grab().toImage()
+        self.shot("forces")
+        w.trigger("forces")
+        self.assertNotEqual(w.shell.viewport.overlay.grab().toImage(), shown, "forces are drawn over the scene")
+        w.trigger("forces")
+        out = w.base / "run"  # the chosen kind of file adds its ending
+        with mock.patch.object(QFileDialog, "getSaveFileName", return_value=(str(out), "Table (*.csv)")):
+            w.trigger("export")
+        w.until(lambda: out.with_suffix(".csv").exists())
+        self.assertEqual(len(out.with_suffix(".csv").read_text().splitlines()), 242)
         self.assertEqual(w.shell.metrics.events.topLevelItemCount(), len(s.run.events))
         w.trigger("reset")
         self.assertEqual((s.run_tick, s.run.tick), (0, 0))

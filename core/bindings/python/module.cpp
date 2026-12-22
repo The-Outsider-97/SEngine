@@ -250,6 +250,14 @@ PYBIND11_MODULE(_native, m) {
       .def("snapshot", &Runtime::snapshot)
       .def("pump", &Runtime::pump)
       .def("ray", &Runtime::ray)
+      .def("contacts", [](const Runtime &v) { // rows of point, normal, force, then both bodies
+        auto found = v.contacts();
+        std::vector<std::pair<Handle, Handle>> bodies;
+        for (auto &c : found)
+          bodies.emplace_back(c.a, c.b);
+        return py::make_tuple(
+            table(found.size(), 9, [&](size_t i) { return found[i].point.data(); }), bodies);
+      })
       .def("render_probe", &Runtime::render_probe)
       .def("step", &Runtime::step, py::arg("stamp"), py::arg("count") = 1,
            py::arg("actions") = std::vector<Force>{},

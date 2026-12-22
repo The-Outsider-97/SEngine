@@ -23,6 +23,7 @@ SCHEMA = {
     "state_dir": Pref(str, max_len=4096),
     **{f"grid.{name}": Pref(bool) for name in WORKSPACES},
     "colliders": Pref(bool),
+    "forces": Pref(bool),
     "bones": Pref(bool),
     "isolate": Pref(bool),
 }

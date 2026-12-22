@@ -24,6 +24,7 @@ public:
   void advance(const Scene &, Id, const std::vector<Force> &,
                const std::vector<Motion> &, const std::vector<Drive> &);
   std::optional<Hit> ray(Vec, Vec) const;
+  std::vector<Contact> contacts() const;
   int render_probe() const;
 };
 } // namespace se

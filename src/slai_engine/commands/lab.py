@@ -10,6 +10,7 @@ from ..domain.contracts.authored import Definition
 from ..domain.contracts.environment import DropParameters, ReachParameters, task_key
 from ..domain.contracts.experiment import Axis, ExperimentSpec, PolicyVersion
 from ..domain.contracts.training import FIXED_SEEDS, HELD_OUT_SEEDS, Budget, TrainingSpec
+from ..experiments import evidence as records
 from ..experiments.evidence import Evidence
 from ..games.game_project import GameProject
 from ..games.play_session import Play
@@ -22,7 +23,7 @@ from ..training.model_registry import Registry, measured
 from ..utils.engine_errors import EngineError
 from ..utils.engine_helpers import canonical_bytes, read_bytes
 
-COMMANDS = ("train", "experiment", "play", "policies", "reproduce", "export", "import", "prune", "environment")
+COMMANDS = ("train", "experiment", "play", "policies", "reproduce", "export", "import", "prune", "environment", "evidence")
 TASKS = {"arm-reach": ReachParameters, "drop-target": DropParameters}
 
 
@@ -87,6 +88,12 @@ def parser():
             sub.add_argument("--controllers", default="reference,random")
         if name == "play":
             sub.add_argument("--driver", choices=("policy", "reference"), default="policy")
+    about = "Export an experiment for another project or a spreadsheet, or import one after repeating it"
+    sub = commands.add_parser("evidence", help=about, description=about, allow_abbrev=False)
+    sub.add_argument("action", choices=("list", "export", "import"))
+    sub.add_argument("--project", type=Path, required=True)
+    sub.add_argument("--id", type=UUID, help="experiment to export")
+    sub.add_argument("--file", type=Path, help=".json for another project, .csv for a table of all episodes")
     about = "Turn a scene of the project into a task: list, draft, save, check or remove"
     sub = commands.add_parser("environment", help=about, description=about, allow_abbrev=False)
     sub.add_argument("action", choices=("list", "draft", "save", "check", "remove"))
@@ -388,11 +395,37 @@ def reproduce(args):
     return 0
 
 
+def evidence(args):
+    """Offline, like `reproduce`."""
+    Project(args.project).close()  # proves that it is one, and that nobody else holds it
+    held, found = Environments(args.project), Evidence(args.project).all()[0]
+    if args.action == "list":
+        for e in found:
+            say(id=str(e.id), name=e.name, kind=e.spec.kind, episodes=e.episodes, verified=e.verified, created=e.created)
+        return 0
+    if args.file is None:
+        raise EngineError("validation")
+    path = args.file.absolute()
+    if args.action == "import":
+        made, same = records.bring(args.project, held, path)
+        say(event="imported", id=str(made.id), name=made.name, episodes=same.total, exact=same.exact,
+            equivalent=same.equivalent)
+        return 0
+    chosen = next((e for e in found if e.id == args.id), None)
+    if chosen is None:
+        raise EngineError("reference")
+    if path.exists():
+        raise EngineError("conflict", reason="protected")
+    records.export(chosen, held, path)
+    say(event="exported", id=str(chosen.id), file=path.name)
+    return 0
+
+
 def main(argv):
     try:
         args = parser().parse_args(argv)
         return {"train": train, "experiment": experiment, "play": play, "policies": policies,
                 "reproduce": reproduce, "export": export, "import": bring, "prune": prune,
-                "environment": environment}[args.command](args)
+                "environment": environment, "evidence": evidence}[args.command](args)
     except ValueError as exc:  # also a rejected contract
         raise EngineError("validation") from exc

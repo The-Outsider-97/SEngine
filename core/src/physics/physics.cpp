@@ -283,6 +283,22 @@ Snapshot Physics::observe(const Scene &s, Stamp stamp) {
   active = std::move(now);
   return out;
 }
+std::vector<Contact> Physics::contacts() const {
+  auto m = model.get();
+  auto d = data.get();
+  std::vector<Contact> out;
+  for (int i = 0; i < d->ncon; i++) {
+    auto &c = d->contact[i];
+    double wrench[6]; // force, then torque, in the frame of the contact
+    mj_contactForce(m, d, i, wrench);
+    Contact v{{}, {}, {}, geoms.at(c.geom[0]), geoms.at(c.geom[1])};
+    std::copy_n(c.pos, 3, v.point.data());
+    std::copy_n(c.frame, 3, v.normal.data());
+    mju_mulMatTVec3(v.force.data(), c.frame, wrench);
+    out.push_back(v);
+  }
+  return out;
+}
 std::optional<Hit> Physics::ray(Vec o, Vec dir) const {
   for (auto v : {o, dir})
     for (double x : v)
