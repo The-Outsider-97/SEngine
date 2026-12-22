@@ -118,8 +118,19 @@ Before this phase none of these operations existed. The workspaces were disabled
 
 From the real program with the arm run above: [Training](training-07/training.png), [Experiment](training-07/experiment.png), [Game](training-07/game.png). The same screens on the Windows system: [Training](training-07/windows-training.png), [Experiment](training-07/windows-experiment.png), [Game](training-07/windows-game.png).
 
+## Coverage of the specification
+
+| Section | State |
+| --- | --- |
+| 2. Agents | Four SLAI agents do work here: Governance, Spatial, Simulation and Learning. The service list names the provider of every operation. Adaptive, Planning, Reasoning, Control, Optimization, Prediction, STEM, Evaluation and the other agents are not connected. No operation of this release asks them for anything, and none is presented as if it did. |
+| 3. Simulation and experiments | Complete for the two registered tasks. |
+| 4. Training | Complete with one learning route, SLAI's external learning service on the CPU. `src/tuning` is not used. |
+| 5. Governance and transport | Complete for the listed operations, on Linux and Windows. No agents exchange messages, so `src/communication` is not used. |
+| 6. Proof | Open: the benchmark and the frame time test on Windows, and GitHub Actions. Two symbolic link tests are skipped on Windows without the right to create such links. They pass on Linux. |
+
 ## Limits
 
+- Comparison controllers and success criteria belong to SEngine's tasks. Statistics over episodes come from the Simulation Agent.
 - Two registered tasks. Documents made in the Scene workspace cannot be trained on.
 - The arm moves in one plane, with box colliders and ideal joints. Masses and torques are estimates. No result applies to real equipment.
 - A job that continues from a saved version is not bit-identical to a job that never stopped.
