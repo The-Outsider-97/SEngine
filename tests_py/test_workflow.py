@@ -23,6 +23,7 @@ class WorkflowCase(test_authoring.AuthoringCase):
 
     def rename(self, name):
         w = self.w
+        w.front()
         w.trigger("rename")
         QTest.keyClicks(QApplication.focusWidget(), name)
         w.key(Qt.Key.Key_Return)
