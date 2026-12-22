@@ -31,7 +31,7 @@ jobs:
       - name: Install qualified wheel
         env:
           SLAI_ROOT: ${{ github.workspace }}/.upstream
-        run: python -m pip install .
+        run: python -m pip install '.[test]'
       - run: python -m unittest discover -s tests_py -v
   worker:
     # The real SLAI worker, and on Linux the editor window on a software renderer.
@@ -62,7 +62,7 @@ jobs:
           bin=bin; [ "$RUNNER_OS" = Windows ] && bin=Scripts
           python -m venv "$base/editor"; python -m venv "$base/worker"
           "$base/editor/$bin/python" -m pip wheel -q --no-deps . -w dist
-          wheel=$(ls dist/*.whl); extra=; [ "$RUNNER_OS" = Linux ] && extra='[editor]'
+          wheel=$(ls dist/*.whl); extra='[test]'; [ "$RUNNER_OS" = Linux ] && extra='[editor,test]'
           "$base/editor/$bin/python" -m pip install -q "$wheel$extra" pydantic==2.13.4 PyYAML==6.0.3
           "$base/worker/$bin/python" -m pip install -q "$wheel" -r requirements-worker.txt
           worker="$base/worker/$bin/python"

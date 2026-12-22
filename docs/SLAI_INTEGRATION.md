@@ -17,7 +17,7 @@ python3.12 -m venv "$base/editor"
 python3.12 -m venv "$base/worker"
 export SLAI_WORKER_PYTHON="$base/worker/bin/python"
 "$base/editor/bin/python" -m pip wheel --no-deps . -w "$base/dist"
-"$base/editor/bin/python" -m pip install "$base"/dist/*.whl pydantic==2.13.4 PyYAML==6.0.3
+"$base/editor/bin/python" -m pip install "$(ls "$base"/dist/*.whl)[test]" pydantic==2.13.4 PyYAML==6.0.3
 "$SLAI_WORKER_PYTHON" -m pip install "$base"/dist/*.whl -r requirements-worker.txt
 "$base/editor/bin/python" -m unittest discover -s tests_py -v
 "$base/editor/bin/sengine" schema | cmp - api/schemas/v1.json

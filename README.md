@@ -13,7 +13,7 @@ Common simulation and execution platform for the broader SLAI ecosystem
 Use a C++20 compiler and Python 3.10–3.12. Windows 11 x64 and Linux x86-64 with CPython 3.12 are the tested environments. The build reads six verified modules from the [pinned SLAI checkout](configs/slai.lock.json). It does not fetch code. Inside `SLAI/applications/SEngine` the build finds SLAI automatically. For separate checkouts set `SLAI_ROOT` to the absolute SLAI directory. In PowerShell use `$env:SLAI_ROOT = "G:\GAIA\AI\SLAI"`.
 
 ```sh
-python -m pip install .
+python -m pip install ".[test]"
 python -m slai_engine validate
 python -m slai_engine player --ticks 24
 python -m unittest discover -s tests_py -v
