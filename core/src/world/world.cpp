@@ -65,8 +65,8 @@ void validate(const Scene &scene, Id world) {
       if (!(e.stiffness >= 0 && e.stiffness <= 1e6 && std::abs(e.rest) <= 1000 &&
             e.armature >= 0 && e.armature <= 1e5 && e.wing >= 0 && e.wing <= 100))
         throw Error("component out of range");
-      if (e.wing && !e.mass)
-        throw Error("a wing needs a mass");
+      if (e.wing && (!e.mass || e.shape == "sphere"))
+        throw Error("a wing is a thin solid with a mass");
       if ((e.angle || e.damping || e.lower || e.stiffness || e.rest || e.armature) && !e.joint())
         throw Error("joint values require a joint");
       if (e.weld && (!e.parent || !e.mass || e.joint()))

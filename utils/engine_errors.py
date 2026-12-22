@@ -109,7 +109,7 @@ REASONS = MappingProxyType({
     "environment_still_scene": Reason("validation", "Nothing in this scene can move. Add a joint in Rigging, or a dynamic body in the Inspector."),
     "environment_solid": Reason("validation", "A contact rule names an object without a collider."),
     "environment_thruster": Reason("validation", "A thruster needs a moving solid."),
-    "environment_wing": Reason("validation", "A wing needs a solid that moves."),
+    "environment_wing": Reason("validation", "A wing needs a box or a convex solid that moves."),
     "environment_move": Reason("validation", "A move needs a clip that moves a joint without a motor."),
     "environment_names": Reason("validation", "Two observations would have the same name. Give the objects different names."),
     "environment_clip": Reason("reference", "The clip of the other joints is no longer in the scene. Choose another one."),

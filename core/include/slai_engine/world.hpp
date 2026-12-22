@@ -55,8 +55,8 @@ struct Entity {
   // A spring pulls the joint to `rest`, in N m/rad or N/m. `armature` is the inertia of
   // the drive itself, in kg m^2 or kg. It keeps strong servos on light parts stable.
   double stiffness = 0, rest = 0, armature = 0;
-  // A wing: moving air gives it drag and lift as an ellipsoid, times this factor. Other
-  // solids get the drag of their box when the world has air.
+  // A wing: air gives it lift and drag as a thin plate, times this factor. Other solids
+  // get the drag of their box when the world has air.
   double wing = 0;
   std::vector<std::string> exclude; // instances that this body never touches
   bool joint() const { return hinge || slide; }

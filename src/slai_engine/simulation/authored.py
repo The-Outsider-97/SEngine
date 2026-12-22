@@ -265,7 +265,7 @@ class Plan:
         d = self.definition
         return "".join((
             " A balance torque or lift acts on the body from outside." if d.balance else "",
-            " Air acts on every moving solid, on wings as on an ellipsoid." if d.air else "",
+            " Air acts on every moving solid, on wings as on thin plates." if d.air else "",
             f" The force on wings is {d.air.gain:g} times that of the given air." if d.air and d.air.gain != 1 else ""))
 
     def title(self, oid):

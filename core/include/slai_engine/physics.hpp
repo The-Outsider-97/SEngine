@@ -13,12 +13,14 @@ class Physics {
   std::vector<int> bodies;
   std::vector<Handle> geoms;
   std::vector<int> triggers; // geoms that only notice
+  std::vector<std::pair<int, double>> wings; // geoms and the factor of their force
   std::vector<Pose> frames;  // one for each live slot, those that stand still are final
   std::vector<int> movers;   // rows of `frames` that change
   Pairs active;
   Config cfg;
   bool ready = false; // positions and velocities are evaluated for the present state
   void prepare(const Scene &, Id);
+  void blow();
 
 public:
   Physics(const Scene &, Id, Config);

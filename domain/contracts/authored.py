@@ -496,8 +496,8 @@ class Compiled(Record):
             raise ValueError("the object has no solid")
         if any(scene.pushed(t.body) is None for t in (*d.thrusters, *d.balance)):
             raise ValueError("a thruster needs a moving solid")
-        if d.air and any(not scene.parts[i].mass for o in d.air.wings for i in scene.solids(o)) or (
-                d.air and any(not scene.solids(o) for o in d.air.wings)):
+        wings = [scene.solids(o) for o in d.air.wings] if d.air else []
+        if any(not found or any(not scene.parts[i].mass or scene.parts[i].shape == "sphere" for i in found) for found in wings):
             raise ValueError("a wing needs a moving solid")
         driven = {scene.joint(x.joint) for x in (*d.motors, *d.passive)}
         rest = [i for i, p in enumerate(scene.parts) if p.joint and i not in driven] if d.clip else []
