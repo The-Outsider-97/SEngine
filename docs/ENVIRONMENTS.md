@@ -15,15 +15,31 @@ An environment is a scene of the project together with what can act in it, a goa
 | --- | --- |
 | Goal | Bring a point to a target, bring a joint to a value, last until the end, or make events happen. Tolerance, how long to stay, longest episode |
 | Actions | Which joints have a motor, with step, strength, lead and speed. What the other joints do: swing freely, or repeat a clip. Which bodies can be pushed, with force and axes. Physics rate and ticks for each decision |
+| Walking and flying | Moves, which are actions that play a clip. Which joints carry the body or hang on a spring. Balance and lift of a free body |
 | Events | Up to 8. An object enters a box, a joint is in a range, two objects touch, or time has passed. An event pays once, can win or lose the episode, and can wait for an earlier one, so events form stages |
-| Failure rules | Up to 16. The episode fails when something touches, a joint leaves a range or an object leaves a box |
-| Observations | Further joints to observe and the free height below the point |
+| Failure rules | Up to 16. The episode fails when something touches, a joint leaves a range, an object leaves a box or leans too far |
+| Observations | Further joints to observe, the free height below the point, and what a body senses: lean, turning, speed, touch and the way to the target |
 | Reward | Weights of progress, success, failure, time and effort |
 | Start and physics | Random joint values and positions, density and damping |
+| Contacts and air | Firm contacts, air, wind and wings |
 
 The Task section above changes the physics without changing the environment: tolerance, gravity, sensor noise, mass, friction, motor strength, spread of the start, action delay and episode length. These can be swept in an experiment.
 
 A scene that is edited afterwards gives a new frozen environment. Policies and experiments keep the one they were made with, and the window says which one is on show.
+
+## Creatures that walk and fly
+
+A model moves freely when its main solid has a dynamic body and no joint above it. Its limbs hang below it on joints.
+
+1. In **Rigging**, make a clip of one stride. Each foot sweeps back on the ground for half of the clip and comes forward in the air for the other half, and the feet take turns. Forward motion comes from friction under the feet only.
+2. In **Training**, switch off the motors of the legs and add the clip under **Walking and flying**. It becomes one action. Add it again with speed −1 to walk backwards. While the action is chosen the clip goes on from where it was and fades in, otherwise it fades out to the clip of **Other joints**, or to the pose of the scene.
+3. Set the leg joints to **Carries the body**. A joint is normally as strong as the weight of its own limb needs. This one is as strong as the whole creature needs.
+4. **Keeps itself upright** adds a torque from outside, up to the given limit. Without it a two-legged creature falls, unless the policy learns to balance. **Lift carries its weight** adds a force along its up axis, never more than its weight. Both are helps that a real creature does not get for free, and the description of the environment says so.
+5. Observe **Lean**, **Touch** of the feet and **Way to target**, and add the rule **Object leans too far**.
+
+A joint that **hangs on a spring**, such as an antenna or a tail, is moved only by the rest of the body and the air. A push can act in the body's own axes, and it can turn the body.
+
+**Air** slows every moving solid like a box. A **wing** is a box or convex solid that meets the air as a thin plate, in 18 panels that each feel their own speed. The force along the plate's normal has the coefficient 2 sin(angle), as [measured on small gliders](https://groups.csail.mit.edu/robotics-center/public_papers/Cory08a.pdf), and friction along the plate has 0.02. There is no wake, no stall delay and no effect of one wing on another. Small wings that beat slowly carry very little: a wing of 27 by 20 cm at 8 beats per second gives about a quarter of a newton. **Wing force** above 1 makes the air on wings stronger than real, and the environment says so.
 
 ## From the command line
 
@@ -60,7 +76,7 @@ sengine editor --project "$PWD/demo" --play "NAME OR ID" $flags
 
 | Limit | Value |
 | --- | --- |
-| Motors, pushed bodies, actions | 12, 4, 32 |
+| Motors, pushed bodies, moves, actions | 12, 4, 8, 32 |
 | Observations | 64 |
 | Decisions in an episode | 5 to 200 |
 | Native bodies in a scene | 512 |
@@ -68,4 +84,4 @@ sengine editor --project "$PWD/demo" --play "NAME OR ID" $flags
 | Clip that repeats | 2,400 ticks, 40 s at 60 ticks per second |
 | Definitions and frozen environments in a project | 64 and 64 |
 
-Actions are discrete. SLAI's external learning service at the pinned revision takes a list of actions, so there are no continuous policies. Not simulated: closed joint chains, springs, soft bodies, fluids, skinned meshes, joint friction and backlash. Nothing here is fit for real equipment.
+Actions are discrete. SLAI's external learning service at the pinned revision takes a list of actions, so there are no continuous policies. Not simulated: closed joint chains, soft bodies, flowing liquids, skinned meshes, joint friction and backlash. Nothing here is fit for real equipment.

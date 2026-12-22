@@ -42,7 +42,7 @@ class Movement(Section):
         self.row("Joint", self.joints)
         self.role = Choice("What the joint does")
         self.role.chosen.connect(self._role)
-        self.row("It", self.role)
+        self.row("Does", self.role)
         self.stiffness = panel._number(self, "Spring", 0, 1e6, 3, 0.1, "", lambda v: self._spring(stiffness=v),
                                        "N m/rad for a hinge, N/m for a slider. Without a spring it swings freely")
         self.slowing = panel._number(self, "Damping", 0, 1e5, 4, 0.01, "", lambda v: self._spring(damping=v),

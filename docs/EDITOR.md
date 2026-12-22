@@ -93,7 +93,8 @@ A run works on a copy. It never changes the document, and editing stays off whil
 
 - **Rigid-body test** pushes every dynamic body once for 0.2 s. The seed sets direction and strength.
 - **Rig motion** plays the active clip while its parts push dynamic bodies. The parts follow the clip whatever they hit.
-- **Physical joints** lets motors follow the clip, or hold the pose, with a limited effort. Joints sag, stop at obstacles and react to forces.
+- **Physical joints** lets motors follow the clip, or hold the pose, with a limited effort. Joints sag, stop at obstacles and react to forces. With **Follow, others springy**, joints that the clip leaves alone give way and swing back, like antennas.
+- **Firm contacts** keeps things at rest where they are. **Air** slows what moves, gives lift to thin parts and can blow as wind.
 
 The physics engine runs on its own thread, so the window stays usable during a heavy run. **View > Contacts and forces** draws every contact point with its force. **File > Export results** writes the run as `.json` or `.csv`.
 
