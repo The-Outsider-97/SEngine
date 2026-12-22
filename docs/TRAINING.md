@@ -1,5 +1,7 @@
 # Training, experiments and play
 
+![Training workspace](qualification/training-07/training.png)
+
 SEngine trains policies in its own native simulation. SLAI's Learning Agent chooses actions, learns from measured results and owns the saved versions. SLAI's Simulation Agent simulates alternatives. SLAI's Governance authorises every request. SEngine contains no learning algorithm of its own.
 
 ## Install

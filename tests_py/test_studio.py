@@ -147,6 +147,20 @@ class Offline(StudioCase):
         w.key(Qt.Key.Key_Home, widget=view)
         self.assertEqual(view.camera, start)
 
+    def test_no_invalid_colours(self):
+        """A light in line with the camera once left black pixels on the floor."""
+        w = self.w
+        self.workspace("training")
+        view = w.shell.stage.view
+        w.until(lambda: view.loaded is not None)
+        for turn in (0, 0.03):
+            view.camera = view.camera.orbit(turn, 0)
+            w.spin()
+            image = view.grabFramebuffer()
+            black = [(x, y) for x in range(image.width()) for y in range(image.height())
+                     if image.pixel(x, y) & 0xFFFFFF == 0]
+            self.assertEqual(black, [])
+
 
 class Arm(test_editor.EditorCase):
     """The task's arm is the library's robot arm."""

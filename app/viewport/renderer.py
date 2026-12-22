@@ -64,7 +64,7 @@ vec3 sky(vec3 d, float rough) {
 vec3 direct(vec3 n, vec3 v, vec3 l, vec3 light, vec3 albedo, vec3 f0, float rough, float metal) {
     float nl = max(dot(n, l), 0.0); if (nl <= 0.0) return vec3(0.0);
     vec3 h = normalize(v + l);
-    float nv = max(dot(n, v), 1e-3), nh = max(dot(n, h), 0.0), vh = max(dot(v, h), 0.0);
+    float nv = max(dot(n, v), 1e-3), nh = clamp(dot(n, h), 0.0, 1.0), vh = clamp(dot(v, h), 0.0, 1.0);
     float a = rough * rough, a2 = a * a, d = nh * nh * (a2 - 1.0) + 1.0, k = (rough + 1.0) * (rough + 1.0) / 8.0;
     float g = 1.0 / ((nv * (1.0 - k) + k) * (nl * (1.0 - k) + k));
     vec3 f = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
@@ -91,7 +91,7 @@ void main() {
     }
     vec3 fill = normalize(u_back + vec3(0.0, 0.0, 0.35));
     colour += direct(n, v, fill, vec3(0.42, 0.45, 0.50), base.rgb, f0, rough, metal);
-    float nv = max(dot(n, v), 0.0);
+    float nv = clamp(dot(n, v), 0.0, 1.0);
     vec3 fresnel = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);
     colour += (1.0 - fresnel) * (1.0 - metal) * base.rgb * sky(n, 1.0) * 0.85;
     colour += fresnel * sky(reflect(-v, n), rough) * mix(1.0, 0.45, rough);
