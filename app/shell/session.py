@@ -139,7 +139,7 @@ class Session(QObject):
         self.run_tick = 0
         self.workspace = getattr(self, "workspace", "scene")
         self._posing = self._good = None
-        self.pace, self._pacing, self._edge = None, [0.0, 0.0], True
+        self.pace, self._pacing, self._lead = None, [0.0, 0.0], 0
 
     # ---- Background work ----
 
@@ -858,7 +858,7 @@ class Session(QObject):
 
     def _tick(self):
         now = time.perf_counter()
-        elapsed, self._stamp = min(0.1, now - self._stamp), now
+        elapsed, self._stamp = min(0.25, now - self._stamp), now  # a longer pause is not caught up
         if self.playing == "clip" and self.clip:
             at, duration = self.time + elapsed, self.clip.duration
             if at >= duration:
@@ -879,8 +879,10 @@ class Session(QObject):
                 return
             # Shown time follows the clock. A scene that is too slow for it runs slower, it does not pile up.
             wanted = min(self.run.total, self.run_tick + count)
-            self._edge = wanted >= self.run.tick  # not a replay of older ticks
-            self.run.want(max(wanted, self.run.tick))
+            # The physics works on what the next two pictures need while this one is drawn. Without that, every
+            # second picture would find nothing new, and a run would show at half its speed.
+            self._lead = 2 * count
+            self.run.want(max(min(self.run.total, wanted + self._lead), self.run.tick))
             shown = min(wanted, self.run.tick)
             self._paced(elapsed, shown - self.run_tick)
             self.run_tick = shown
@@ -900,6 +902,11 @@ class Session(QObject):
         self.stop()
         log.error("simulation: %s", error, exc_info=exc if error.code == "internal" else None)
         self.noticed.emit("error", f"Simulation: {error}")
+
+    @property
+    def edge(self):
+        """Whether the newest ticks are on show, apart from the few that the physics is ahead."""
+        return self.run.tick - self.run_tick <= (self._lead if self.playing == "run" else 0)
 
     def _paced(self, seconds, ticks):
         """Measured speed of the preview over about half a second. 1 is real time."""
@@ -948,8 +955,9 @@ class Session(QObject):
 
     def pause(self):
         if self.playing == "run" and self.run is not None and not self.run.error:
+            edge = self.edge
             newest = self.run.hold()
-            if self._edge:
+            if edge:
                 self.run_tick = newest
         self._then = None
         self.playing = None

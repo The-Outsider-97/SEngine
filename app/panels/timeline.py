@@ -551,10 +551,10 @@ class Replay(QWidget):
             text = "Preparing the physics"
         elif run is None:
             text = "Nothing recorded yet"
-        elif session.run_tick < run.tick:
+        elif not session.edge:
             text = f"Replay of tick {session.run_tick} of {run.tick}"
         else:
-            text = f"Tick {run.tick} of {run.total}"
+            text = f"Tick {session.run_tick} of {run.total}"
             if session.playing == "run" and session.pace is not None and session.pace < 0.9:
                 text += f", {session.pace:.2f} × real time"
         self.hint.setText(text)

@@ -922,6 +922,23 @@ class Preview(EditorCase):
         self.assertIsNone(s.run)
         self.assertEqual(self.errors(), [])
 
+    def test_slow_pictures_do_not_slow_the_physics(self):
+        """A picture that takes 70 ms still shows a run at the speed of the clock."""
+        w, s = self.w, self.w.session
+        w.shell.set_workspace("simulation")
+        w.view.hide()  # software drawing is slower than any graphics card
+        s.posed.connect(lambda: time.sleep(0.07 if s.playing == "run" else 0))
+        w.trigger("run")
+        w.until(lambda: s.run_tick >= 20)
+        began, tick = time.perf_counter(), s.run_tick
+        w.until(lambda: s.run_tick >= tick + 120)
+        speed = (s.run_tick - tick) * s.run.settings.dt / (time.perf_counter() - began)
+        self.assertGreater(speed, 0.8)
+        self.assertIn("Tick", w.shell.replay.hint.text())
+        w.trigger("pause")
+        self.assertEqual(s.run_tick, s.run.tick)
+        self.assertEqual(self.errors(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
