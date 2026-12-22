@@ -86,11 +86,32 @@ Physics::Physics(const Scene &s, Id world, Config c)
         geoms.at(g) = {world, i, s[i].generation};
       }
     }
+  for (Id i = 0; i < s.size(); i++)
+    if (s[i].entity && s[i].entity->hinge)
+      data->qpos[model->jnt_qposadr[model->body_jntadr[bodies[i]]]] =
+          s[i].entity->angle;
   mj_forward(model.get(), data.get());
+}
+Physics::Physics(const Physics &other, Id world)
+    : bodies(other.bodies), geoms(other.geoms), cfg(other.cfg) {
+  model.reset(mj_copyModel(nullptr, other.model.get()));
+  if (!model)
+    throw Error("physics allocation");
+  data.reset(mj_makeData(model.get()));
+  if (!data)
+    throw Error("physics allocation");
+  mj_copyData(data.get(), model.get(), other.data.get());
+  for (auto &g : geoms)
+    g.world = world;
+  for (auto [trigger, a, b] : other.active) {
+    a.world = b.world = world;
+    active.emplace(trigger, a, b);
+  }
 }
 void Physics::advance(const Scene &s, Id world,
                       const std::vector<Force> &forces,
-                      const std::vector<Motion> &motions) {
+                      const std::vector<Motion> &motions,
+                      const std::vector<Drive> &drives) {
   auto m = model.get();
   auto d = data.get();
   std::set<Handle> seen;
@@ -123,11 +144,38 @@ void Physics::advance(const Scene &s, Id world,
     for (int i = 0; i < 3; i++)
       d->mocap_pos[3 * k + i] = v.world[4 * i + 3];
   }
+  std::vector<int> joints;
+  for (auto &v : drives) {
+    auto &e = lookup(s, world, v.body);
+    int j = m->body_jntadr[bodies[v.body.slot]];
+    if (!e.hinge || std::find(joints.begin(), joints.end(), j) != joints.end())
+      throw Error("invalid drive target");
+    if (!(std::abs(v.target) <= e.limit && v.stiffness >= 0 &&
+          v.stiffness <= 1e6 && v.damping >= 0 && v.damping <= 1e6 &&
+          v.torque >= 0 && v.torque <= 1e5))
+      throw Error("invalid drive");
+    joints.push_back(j);
+  }
+  mju_zero(d->qfrc_applied, m->nv);
   mju_zero(d->xfrc_applied, 6 * m->nbody);
   for (auto &f : forces)
     mju_copy3(d->xfrc_applied + 6 * bodies[f.body.slot], f.newtons.data());
-  for (int i = 0; i < cfg.substeps; i++)
-    mj_step(m, d);
+  for (int i = 0; i < cfg.substeps; i++) {
+    if (drives.empty()) {
+      mj_step(m, d);
+      continue;
+    }
+    mj_step1(m, d);
+    for (size_t k = 0; k < drives.size(); k++) {
+      auto &v = drives[k];
+      int dof = m->jnt_dofadr[joints[k]];
+      double wanted = d->qfrc_bias[dof] +
+                      v.stiffness * (v.target - d->qpos[m->jnt_qposadr[joints[k]]]) -
+                      v.damping * d->qvel[dof];
+      d->qfrc_applied[dof] = std::clamp(wanted, -v.torque, v.torque);
+    }
+    mj_step2(m, d);
+  }
   mj_forward(m, d);
   for (auto &w : d->warning)
     if (w.number)
@@ -151,8 +199,12 @@ Snapshot Physics::observe(const Scene &s, Stamp stamp) {
         double vel[6];
         mj_objectVelocity(m, d, mjOBJ_BODY, b, vel, 0);
         mju_copy3(p.velocity.data(), vel + 3);
-        if (e.hinge)
-          p.angle = d->qpos[m->jnt_qposadr[m->body_jntadr[b]]];
+        if (e.hinge) {
+          int j = m->body_jntadr[b], dof = m->jnt_dofadr[j];
+          p.angle = d->qpos[m->jnt_qposadr[j]];
+          p.rate = d->qvel[dof];
+          p.effort = d->qfrc_applied[dof];
+        }
         int parent = m->body_parentid[b];
         double ip[3], iq[4], pos[3], q[4], r[9];
         mju_negPose(ip, iq, d->xpos + 3 * parent, d->xquat + 4 * parent);

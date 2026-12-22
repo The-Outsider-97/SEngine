@@ -18,9 +18,11 @@ class Physics {
 
 public:
   Physics(const Scene &, Id, Config);
+  // The complete solver state of another world, under a new world id.
+  Physics(const Physics &, Id);
   Snapshot observe(const Scene &, Stamp);
   void advance(const Scene &, Id, const std::vector<Force> &,
-               const std::vector<Motion> &);
+               const std::vector<Motion> &, const std::vector<Drive> &);
   std::optional<Hit> ray(Vec, Vec) const;
   int render_probe() const;
 };

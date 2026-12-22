@@ -1,5 +1,6 @@
 """Route only validated, sequential requests. Faults terminate the session."""
 
+import logging
 import time
 
 from slai_engine.api.contracts.responses import Capability, Failure, Response, Stopped
@@ -11,7 +12,11 @@ from slai_engine.utils.engine_errors import EngineError
 from .agents import Services
 
 
-def serve(sock, verify, fd, editable):
+log = logging.getLogger("sengine.worker")
+
+
+def serve(sock, verify, fd, mode):
+    editable = mode == "edit"
     authenticate(sock)
     session = Session()
     from .documents import Verified
@@ -28,7 +33,7 @@ def serve(sock, verify, fd, editable):
                 if op == "hello":
                     verify(msg.body)
                     send(sock, Event(**header, kind="event", op=op, stage="verified"))
-                    services = Services(msg.body)
+                    services = Services(msg.body, mode)
                     services.start(msg)
                     if services.caps["spatial.distance"].status == "ready":
                         for name in (
@@ -68,6 +73,8 @@ def serve(sock, verify, fd, editable):
                     if isinstance(exc, ImportError)
                     else "internal"
                 )
+                if code == "internal":
+                    log.error("op=%s failed unexpectedly", op, exc_info=True)
                 body = Failure(op="error", attempted=op, code=code)
             send(sock, Response(**header, kind="response", body=body))
             if (

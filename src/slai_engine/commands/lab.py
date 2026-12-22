@@ -1,0 +1,259 @@
+"""Command line for training, experiments and policies. It drives the same Lab as the editor."""
+
+import argparse
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import UUID
+
+from ..domain.contracts.environment import DropParameters, ReachParameters
+from ..domain.contracts.experiment import Axis, ExperimentSpec, PolicyVersion
+from ..domain.contracts.training import HELD_OUT_SEEDS, Budget, TrainingSpec
+from ..experiments.evidence import Evidence
+from ..games.game_project import GameProject
+from ..games.play_session import Play
+from ..projects.project_manager import Project
+from ..settings import load_settings
+from ..training.dataset import verify
+from ..training.model_registry import Registry, measured
+from ..utils.engine_errors import EngineError
+from ..utils.engine_helpers import canonical_bytes
+
+COMMANDS = ("train", "experiment", "play", "policies", "reproduce")
+TASKS = {"arm-reach": ReachParameters, "drop-target": DropParameters}
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise EngineError("validation")
+
+
+def parser():
+    out = Parser(prog="sengine", allow_abbrev=False)
+    commands = out.add_subparsers(dest="command", required=True, parser_class=Parser)
+    for name, about in (("train", "Train a policy in the native simulation"),
+                        ("experiment", "Measure controllers over common episodes"),
+                        ("play", "Run one round with a policy or the reference controller"),
+                        ("policies", "List saved policy versions and their measured results"),
+                        ("reproduce", "Repeat recorded experiments and rounds bit for bit")):
+        sub = commands.add_parser(name, help=about, description=about, allow_abbrev=False)
+        sub.add_argument("--project", type=Path, required=True)
+        if name in ("policies", "reproduce"):
+            continue
+        for flag in ("slai-root", "worker-python", "key-file"):
+            sub.add_argument("--" + flag, type=Path, required=True)
+        sub.add_argument("--state-dir", type=Path)
+        sub.add_argument("--user", type=Path)
+        sub.add_argument("--task", choices=TASKS)
+        sub.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="change one task parameter")
+        sub.add_argument("--seed", type=int, default=1)
+        sub.add_argument("--policy", metavar="MODEL[/VERSION]", help="saved policy, by default its best version")
+        if name == "train":
+            sub.add_argument("--enable-training", action="store_true", help="allow training for this command")
+            sub.add_argument("--name", default="Policy")
+            sub.add_argument("--updates", type=int)
+            sub.add_argument("--lanes", type=int)
+            sub.add_argument("--minutes", type=float)
+            sub.add_argument("--evaluate-every", type=int)
+            sub.add_argument("--evaluation-episodes", type=int)
+        if name == "experiment":
+            sub.add_argument("--name", default="Experiment")
+            sub.add_argument("--kind", choices=("compare", "sweep", "sensitivity", "random"), default="compare")
+            sub.add_argument("--axis", metavar="NAME=A,B,C")
+            sub.add_argument("--episodes", type=int, default=20)
+            sub.add_argument("--controllers", default="reference,random")
+        if name == "play":
+            sub.add_argument("--driver", choices=("policy", "reference"), default="policy")
+    return out
+
+
+def say(**values):
+    print(canonical_bytes(values).decode(), flush=True)
+
+
+def parameters(args, base=None):
+    """Task parameters from defaults or a saved policy, with the changes of `--set`."""
+    kind = TASKS[args.task] if args.task else type(base) if base else ReachParameters
+    if base is not None and kind is not type(base):
+        raise EngineError("validation")
+    values = (base or kind()).model_dump()
+    for item in args.set:
+        name, found, text = item.partition("=")
+        if not found or name not in values or name == "task":
+            raise EngineError("validation")
+        values[name] = int(text) if type(values[name]) is int else float(text)
+    return kind.model_validate(values)
+
+
+def chosen(registry, text):
+    """The version named by MODEL[/VERSION]."""
+    model, _, version = text.partition("/")
+    policy = registry.policy(UUID(model))
+    if version:
+        return registry.records(policy.model).load(version)
+    return policy.best or policy.latest
+
+
+@contextmanager
+def lab(args, training=False):
+    from ..api.endpoints.jobs import Lab
+    from ..bootstrap import make_worker
+
+    settings = load_settings(user=args.user, project=args.project)
+    project = Project(args.project)
+    try:
+        out = Lab(project, lambda allowed: make_worker(
+            project, settings, args.slai_root, args.worker_python, args.state_dir, args.key_file,
+            lab=True, training=allowed), training=training or settings.training.enabled)
+        try:
+            yield out
+        finally:
+            out.close()
+    finally:
+        project.close()
+
+
+def evaluation(found):
+    return dict(controller=found.controller, split=found.split, episodes=len(found.scores),
+                success=found.success, reward=found.reward, distance=found.distance)
+
+
+def train(args):
+    with lab(args, args.enable_training) as service:
+        saved = chosen(service.registry, args.policy) if args.policy else None
+        spec = TrainingSpec.preset(parameters(args, saved.spec.parameters if saved else None))
+        changes = {k: v for k, v in dict(
+            updates=args.updates, lanes=args.lanes, minutes=args.minutes, evaluate_every=args.evaluate_every,
+            evaluation_episodes=args.evaluation_episodes).items() if v is not None}
+        spec = TrainingSpec.model_validate({
+            **spec.model_dump(), "learner": {**spec.learner.model_dump(), "seed": args.seed},
+            "budget": Budget.model_validate({**spec.budget.model_dump(), **changes}).model_dump()})
+        job = service.train(spec, args.name, model=saved.model if saved else None,
+                            version=saved.checkpoint.version if saved else None)
+        seen = [0, 0]
+
+        def news():
+            now = job.progress
+            for p in now.points[seen[0]:]:
+                say(event="update", **p.__dict__)
+            for step, e in now.evaluations[seen[1]:]:
+                say(event="evaluation", step=step, **evaluation(e))
+            seen[:] = len(now.points), len(now.evaluations)
+
+        try:
+            while not job.join(0.5):
+                news()
+        except KeyboardInterrupt:
+            job.stop()  # keeps what was learned. A second interrupt ends at once.
+            job.join()
+        news()
+        now = job.progress
+        if now.state == "failed":
+            reason = service.why("learning.train")
+            say(event="failed", message=now.message, **({"reason": reason} if reason else {}))
+            raise EngineError("capability" if reason else "internal")
+        say(event="result", state=now.state, model=str(job.model), version=now.best, seconds=now.seconds,
+            updates=len(now.points), decisions=now.decisions, rejected=now.rejected, policy=now.policy.model_dump())
+    return 0
+
+
+def experiment(args):
+    with lab(args) as service:
+        saved = chosen(service.registry, args.policy) if args.policy else None
+        axis = None
+        if args.axis:
+            name, _, values = args.axis.partition("=")
+            axis = Axis(name=name, values=tuple(float(v) for v in values.split(",")))
+        controllers = tuple(c for c in args.controllers.split(",") if c)
+        spec = ExperimentSpec(
+            kind=args.kind, parameters=parameters(args, saved.spec.parameters if saved else None),
+            controllers=(*(("policy",) if saved else ()), *controllers), axis=axis, seed=args.seed,
+            episodes=args.episodes, policy=saved and PolicyVersion(
+                model=saved.model, version=saved.checkpoint.version,
+                parameter_hash=saved.checkpoint.policy.parameter_hash))
+        job = service.experiment(spec, args.name)
+        try:
+            while not job.join(0.5):
+                pass
+        except KeyboardInterrupt:
+            job.stop()
+            job.join()
+        now = job.status
+        if now.state != "finished":
+            say(event=now.state, message=now.message)
+            raise EngineError("cancel" if now.state == "stopped" else "capability")
+        for g in now.groups:
+            say(event="group", label=g.label, controller=g.controller, provider=g.provider, episodes=len(g.scores),
+                success=g.success, reward=g.reward, interval=list(g.interval), distance=g.distance)
+        for e in now.result.effects:
+            say(event="effect", **e.model_dump())
+        say(event="result", id=str(now.result.id), reproduced=now.result.verified, seconds=now.result.seconds)
+    return 0
+
+
+def play(args):
+    with lab(args) as service:
+        saved = chosen(service.registry, args.policy) if args.policy else None
+        if (args.driver == "policy") != (saved is not None):
+            raise EngineError("validation")
+        job = service.policy(saved.model, saved.checkpoint.version) if saved else None
+        try:
+            game = Play(parameters(args, saved.spec.parameters if saved else None), HELD_OUT_SEEDS[args.seed],
+                        args.driver, job)
+            while not game.done:
+                game.turn()
+        finally:
+            if job:
+                job.stop()
+        done = game.finish()
+        service.game.add(done)
+        say(event="result", driver=done.driver, decisions=dict(game.decisions), **done.score.model_dump())
+    return 0
+
+
+def policies(args):
+    for p in Registry(args.project).policies():
+        best = p.best
+        for v in p.versions:
+            results = [evaluation(e) for split in ("fixed", "held-out") for name in ("policy", "random", "reference")
+                       if (e := measured(v, name, split))]
+            say(model=str(p.model), name=p.name, version=v.checkpoint.version, best=v is best,
+                task=v.spec.parameters.task, step=v.checkpoint.policy.step, episodes=v.checkpoint.policy.episodes,
+                parameter_hash=v.checkpoint.policy.parameter_hash, results=results)
+        for name in p.damaged:
+            say(model=str(p.model), version=name, damaged=True)
+    return 0
+
+
+def reproduce(args):
+    """Offline: only the native engine and the project files are needed."""
+    project = Project(args.project)
+    try:
+        identity = project.manifest.project
+    finally:
+        project.close()
+    failed = 0
+    evidence = Evidence(args.project)
+    good, bad = evidence.all()
+    for e in good:
+        same = evidence.reproduce(e)
+        failed += not same
+        say(experiment=str(e.id), name=e.name, reproduced=same)
+    for name in bad:
+        failed += 1
+        say(experiment=name, damaged=True)
+    for i, r in enumerate(GameProject(args.project, identity).game.rounds):
+        same = verify(r.parameters, r.score.seed, r.actions, r.score.digest)
+        failed += not same
+        say(round=i + 1, driver=r.driver, outcome=r.ended, reproduced=same)
+    if failed:
+        raise EngineError("asset")
+    return 0
+
+
+def main(argv):
+    try:
+        args = parser().parse_args(argv)
+        return {"train": train, "experiment": experiment, "play": play, "policies": policies,
+                "reproduce": reproduce}[args.command](args)
+    except ValueError as exc:  # also a rejected contract
+        raise EngineError("validation") from exc

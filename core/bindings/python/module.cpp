@@ -98,7 +98,8 @@ PYBIND11_MODULE(_native, m) {
       .def_readwrite("kinematic", &Entity::kinematic)
       .def_readwrite("anchor", &Entity::anchor)
       .def_readwrite("axis", &Entity::axis)
-      .def_readwrite("limit", &Entity::limit);
+      .def_readwrite("limit", &Entity::limit)
+      .def_readwrite("angle", &Entity::angle);
   py::class_<Handle>(m, "Handle")
       .def("__eq__", [](Handle a, Handle b) { return a == b; })
       .def_property_readonly("world", [](const Handle &v) { return v.world; })
@@ -120,7 +121,9 @@ PYBIND11_MODULE(_native, m) {
       .def_property_readonly("world", [](const Pose &v) { return v.world; })
       .def_property_readonly("velocity",
                              [](const Pose &v) { return v.velocity; })
-      .def_property_readonly("angle", [](const Pose &v) { return v.angle; });
+      .def_property_readonly("angle", [](const Pose &v) { return v.angle; })
+      .def_property_readonly("rate", [](const Pose &v) { return v.rate; })
+      .def_property_readonly("effort", [](const Pose &v) { return v.effort; });
   py::class_<Event>(m, "Event")
       .def_property_readonly("tick", [](const Event &v) { return v.tick; })
       .def_property_readonly("kind", [](const Event &v) { return v.kind; })
@@ -167,6 +170,14 @@ PYBIND11_MODULE(_native, m) {
       .def(py::init<Handle, Matrix>())
       .def_property_readonly("body", [](const Motion &v) { return v.body; })
       .def_property_readonly("world", [](const Motion &v) { return v.world; });
+  py::class_<Drive>(m, "Drive")
+      .def(py::init<Handle, double, double, double, double>(), py::arg("body"),
+           py::arg("target"), py::arg("stiffness"), py::arg("damping"), py::arg("torque"))
+      .def_readonly("body", &Drive::body)
+      .def_readonly("target", &Drive::target)
+      .def_readonly("stiffness", &Drive::stiffness)
+      .def_readonly("damping", &Drive::damping)
+      .def_readonly("torque", &Drive::torque);
   py::enum_<Property>(m, "Property")
       .value("translation", Property::translation)
       .value("rotation_angle", Property::angle)
@@ -221,6 +232,7 @@ PYBIND11_MODULE(_native, m) {
       .def("apply", &Runtime::apply)
       .def("start", &Runtime::start)
       .def("clone", &Runtime::clone)
+      .def("fork", &Runtime::fork)
       .def("reset", &Runtime::reset)
       .def("stop", &Runtime::stop)
       .def("resume", &Runtime::resume)
@@ -233,5 +245,6 @@ PYBIND11_MODULE(_native, m) {
       .def("step", &Runtime::step, py::arg("stamp"), py::arg("count") = 1,
            py::arg("actions") = std::vector<Force>{},
            py::arg("motions") = std::vector<Motion>{},
+           py::arg("drives") = std::vector<Drive>{},
            py::call_guard<py::gil_scoped_release>());
 }

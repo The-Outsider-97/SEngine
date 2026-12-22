@@ -1,5 +1,6 @@
 """Private subprocess entry. Never import SLAI from a project or launch directory."""
 
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -58,11 +59,20 @@ def verify(root, hello):
 
 
 if __name__ == "__main__":
+    if sys.argv[4] not in ("read", "edit", "lab", "train"):
+        raise SystemExit(2)
+    # Causes of the last session, inside the private state folder. The wire carries codes only.
+    handler = logging.FileHandler(Path.cwd() / "worker.log", mode="w", encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logger = logging.getLogger("sengine")
+    logger.addHandler(handler)
+    logger.setLevel(logging.WARNING)
+    logger.propagate = False
     connection, storage = adopt(sys.argv[1], sys.argv[2])
     with connection as channel:
         serve(
             channel,
             lambda hello: verify(Path(sys.argv[3]), hello),
             storage,
-            sys.argv[4] == "edit",
+            sys.argv[4],
         )

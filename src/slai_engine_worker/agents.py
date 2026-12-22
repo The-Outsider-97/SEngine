@@ -1,5 +1,6 @@
 """Imports are deferred until checkout verification. Factory owns both agents."""
 
+import logging
 import os
 import platform
 import sys
@@ -18,21 +19,26 @@ from slai_engine.utils.host import owner
 from .artifact_bridge import verify_points
 
 
+log = logging.getLogger("sengine.worker")
+
+
 def unavailable(reason):
     return Capability(status="unavailable", reason=reason)
 
 
 class Services:
-    def __init__(self, identity):
+    def __init__(self, identity, mode="read"):
         self.identity = identity
+        self.mode = mode
+        self.learning = self.studies = None
         self.factory = None
         self.registered = ()
         self.policy = None
         self.caps = {
             "simulation.rollout": unavailable("requires governed simulation probe"),
-            "learning.train": unavailable(
-                "disabled by policy, no external service bound"
-            ),
+            "learning.train": unavailable("this session was not started for training"),
+            "learning.evaluate": unavailable("this session was not started for experiments"),
+            "simulation.study": unavailable("this session was not started for experiments"),
             "document.write": unavailable(
                 "no approved document effect or protected journal"
             ),
@@ -80,6 +86,8 @@ class Services:
             self.caps["spatial.distance"] = Capability(
                 status="ready", reason="governed numeric probe succeeded"
             )
+            if self.mode in ("lab", "train"):
+                self.open_lab(msg)
         except Exception as exc:
             reason = exc.code if isinstance(exc, EngineError) else type(exc).__name__
             if "SLAI_GOVERNANCE_MASTER_KEY_FILE" not in os.environ:
@@ -87,6 +95,29 @@ class Services:
             self.caps["spatial.distance"] = unavailable(reason)
             if not hasattr(self, "gov") or self.gov is None:
                 self.caps["governance"] = unavailable(reason)
+
+    def open_lab(self, msg):
+        """Prove each lab capability by using it. A failed one is reported and stays closed."""
+        from .learning import Learning
+        from .studies import Studies
+
+        for name, make in (("simulation.study", Studies), ("learning.evaluate", Learning)):
+            try:
+                service = make(self)
+                reason = service.probe(msg)
+            except Exception as exc:
+                log.warning("capability=%s unavailable: %s", name, type(exc).__name__, exc_info=True)
+                self.caps[name] = unavailable(getattr(exc, "public", None) or f"probe failed: {type(exc).__name__}")
+                continue
+            self.caps[name] = Capability(status="ready", reason=reason)
+            if service.__class__ is Learning:
+                self.learning = service
+                if service.trains:
+                    self.caps["learning.train"] = Capability(status="ready", reason=reason)
+            else:
+                self.studies = service
+        if self.mode == "train" and self.learning is None:
+            self.caps["learning.train"] = self.caps["learning.evaluate"]
 
     def check_gate(self):
         from src.agents.governance.agent_gate import installed_gate
@@ -123,7 +154,7 @@ class Services:
             policy=self.policy,
         )
 
-    def context(self, msg, points, purpose, capability, metadata=None):
+    def context(self, msg, points, purpose, capability, metadata=None, learn=False):
         from src.agents.governance.processing_context import (
             DataClass,
             Operation,
@@ -145,6 +176,9 @@ class Services:
         }
         if metadata is not None:
             binding["execution"] = metadata
+        if msg.scope.workspace == "lab":
+            # Everything the caller asked for, not only the classified numbers.
+            binding["body"] = digest(canonical_bytes(msg.body.model_dump(mode="json")))
         if msg.body.op == "spatial.distance" and msg.body.artifact:
             binding["artifact"] = msg.body.artifact.model_dump(mode="json")
         args = dict(
@@ -156,7 +190,7 @@ class Services:
         )
         evidence = core.classification.classify(points, **args, single_use=True)
         ctx = ProcessingContext(
-            operation=Operation.EXECUTE,
+            operation=Operation.LEARN if learn else Operation.EXECUTE,
             capability=capability,
             data_class=DataClass.NON_PERSONAL,
             application_id="sengine",
@@ -249,6 +283,14 @@ class Services:
             return self.health(op)
         if op == "simulation.rollout":
             return self.rollout(msg)
+        if op.startswith("learning.") and op != "learning.train":
+            if self.learning is None:
+                raise EngineError("capability" if self.mode in ("lab", "train") else "permission")
+            return self.learning.dispatch(msg)
+        if op in ("simulation.study", "simulation.sample", "simulation.analyse"):
+            if self.studies is None:
+                raise EngineError("capability" if self.mode in ("lab", "train") else "permission")
+            return self.studies.dispatch(msg)
         if op != "spatial.distance":
             raise EngineError("permission")
         if self.caps[op].status != "ready":

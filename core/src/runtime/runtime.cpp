@@ -84,6 +84,28 @@ std::unique_ptr<Runtime> Runtime::clone() const {
   copy->install(std::move(s), v);
   return copy;
 }
+std::unique_ptr<Runtime> Runtime::fork() const {
+  check();
+  if (!latest.stamp.run)
+    throw Conflict("start first");
+  auto copy = std::make_unique<Runtime>(cfg);
+  auto world = copy->latest.stamp.world;
+  copy->scene = scene;
+  for (auto &slot : copy->scene)
+    if (slot.entity && slot.entity->parent)
+      slot.entity->parent->world = world;
+  copy->backend = std::make_unique<Physics>(*backend, world);
+  copy->latest = latest;
+  copy->latest.stamp.world = world;
+  copy->latest.stamp.run = unique();
+  for (auto &p : copy->latest.poses) {
+    p.id.world = world;
+    if (p.component.parent)
+      p.component.parent->world = world;
+  }
+  copy->latest.events.clear();
+  return copy;
+}
 void Runtime::start() {
   check();
   if (!latest.stamp.run)
@@ -116,17 +138,18 @@ Snapshot Runtime::snapshot() const {
   return latest;
 }
 Snapshot Runtime::step(Stamp v, int n, const std::vector<Force> &forces,
-                       const std::vector<Motion> &motions) {
+                       const std::vector<Motion> &motions,
+                       const std::vector<Drive> &drives) {
   require(v);
   if (!v.run || n < 1 || n > 10000 || forces.size() > slot_budget ||
-      motions.size() > slot_budget)
+      motions.size() > slot_budget || drives.size() > slot_budget)
     throw Error("invalid step job");
   std::vector<Event> events;
   for (int i = 0; i < n; ++i) {
     if (cancelled.exchange(false))
       throw Conflict("job cancelled between ticks");
     try {
-      backend->advance(scene, v.world, forces, motions);
+      backend->advance(scene, v.world, forces, motions, drives);
       ++v.tick;
       latest = backend->observe(scene, v);
       if (events.size() + latest.events.size() > 65536)

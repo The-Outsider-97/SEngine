@@ -1,9 +1,12 @@
 import json
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import Field, TypeAdapter
 
 from ...domain.contracts.asset import Changes, DocumentInfo, Hash
+from ...domain.contracts.environment import Instant
+from ...domain.contracts.training import Checkpoint, PolicyRef, Score, Update
 from ...settings import Contract
 from ...utils.engine_helpers import digest
 from ..events.event_types import Event
@@ -63,6 +66,88 @@ class Stopped(Contract):
     op: Literal["stop"]
 
 
+class Authorised(Contract):
+    """A signed, expiring and revocable grant for one job."""
+
+    op: Literal["learning.start"]
+    job: UUID
+    grant: str
+    expires: float
+    agent: Literal["LearningAgent"]
+    algorithm: str
+    policy: PolicyRef
+    checkpoints: tuple[Checkpoint, ...] = Field(max_length=64)
+    renewed: bool
+
+
+class Choice(Contract):
+    """A proposed action. The host checks it again before it executes it."""
+
+    lane: int
+    episode: UUID
+    sequence: int
+    at: Instant
+    action: int = Field(ge=0, le=31)
+    probability: float = Field(ge=0, le=1)
+
+
+class Decisions(Contract):
+    op: Literal["learning.step"]
+    job: UUID
+    turn: int
+    policy: PolicyRef
+    choices: tuple[Choice, ...]
+    updates: tuple[Update, ...]
+
+
+class Saved(Contract):
+    op: Literal["learning.checkpoint", "learning.restore"]
+    job: UUID
+    created: bool
+    checkpoint: Checkpoint
+
+
+class LearnerState(Contract):
+    op: Literal["learning.status", "learning.stop", "learning.abort"]
+    job: UUID
+    policy: PolicyRef
+    live: int = Field(ge=0)
+    turn: int = Field(ge=0)
+    applied: int = Field(ge=0)
+    rejected: dict[str, int]
+    checkpoints: tuple[Checkpoint, ...] = Field(max_length=64)
+
+
+class CaseResult(Contract):
+    name: str
+    actions: tuple[int, ...]
+    score: Score
+
+
+class StudyResult(Contract):
+    op: Literal["simulation.study", "simulation.sample"]
+    agent: Literal["SimulationAgent"]
+    results: tuple[CaseResult, ...]
+
+
+class Summary(Contract):
+    count: int
+    mean: float
+    deviation: float
+    low: float
+    high: float
+    minimum: float
+    maximum: float
+    converged: bool
+
+
+class AnalysisResult(Contract):
+    op: Literal["simulation.analyse"]
+    agent: Literal["SimulationAgent"]
+    summary: Summary | None = None
+    effects: dict[str, float] = Field(default_factory=dict)
+
+
 class Failure(Contract):
     op: Literal["error"]
     attempted: str
@@ -83,7 +168,8 @@ class Failure(Contract):
 class Response(Header):
     kind: Literal["response"]
     body: Annotated[
-        Health | Measurement | Prediction | DocumentResult | Stopped | Failure,
+        Health | Measurement | Prediction | DocumentResult | Authorised | Decisions | Saved | LearnerState
+        | StudyResult | AnalysisResult | Stopped | Failure,
         Field(discriminator="op"),
     ]
 
