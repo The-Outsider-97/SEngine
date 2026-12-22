@@ -29,6 +29,7 @@ class Offline(test_editor.EditorCase):
         super().setUp()
         self.s = self.w.session
         self.go = threading.Event()
+        self.begun = threading.Event()
         self.addCleanup(self.go.set)
         self.seen = []
 
@@ -40,6 +41,7 @@ class Offline(test_editor.EditorCase):
 
     def slow(self, result=None, error=None, **options):
         def work():
+            self.begun.set()
             self.go.wait(20)
             if error:
                 raise error
@@ -48,10 +50,16 @@ class Offline(test_editor.EditorCase):
         return self.s.submit("Slow", work, lambda r: self.seen.append(("done", r)),
                              lambda e: self.seen.append(("failed", e.code)), **options)
 
+    def running(self):
+        """An operation that a test wants to overtake must have left the queue of the pool first."""
+        self.assertTrue(self.begun.wait(20))
+        self.begun.clear()
+
     def test_f01_late_results_of_another_project(self):
         for error in (None, RuntimeError("late")):
             self.project(f"One {error is None}")
             self.slow("old", error)
+            self.running()
             waiting = self.slow("never starts")
             two = self.project_while_busy(f"Two {error is None}")
             self.go.set()
@@ -76,13 +84,14 @@ class Offline(test_editor.EditorCase):
         before = one.manifest.revision
 
         def work():
+            self.begun.set()
             self.go.wait(20)
             manifest = one.manifest.model_copy(update={"revision": before + 1})
             atomic_write(one.root / "project.json", canonical_bytes(manifest.model_dump(mode="json")))
             one.manifest = manifest
 
         self.s.submit("Publish", work)
-        self.w.until(lambda: self.s.queue)
+        self.running()
         self.assertTrue(self.s.open_project(one.root))
         self.s.cancel()  # does not skip it either
         two = self.s.project
@@ -96,6 +105,7 @@ class Offline(test_editor.EditorCase):
         one = self.project("One")
         documents = self.s.documents
         self.slow()
+        self.running()
         two = self.project_while_busy("Two")
         second = self.s.documents
         self.s.epoch += 1  # another cancel before the cleanup had its turn
@@ -121,6 +131,7 @@ class Offline(test_editor.EditorCase):
     def test_f01_a_cancel_still_answers_the_same_project(self):
         self.project("One")
         self.slow("late")
+        self.running()
         dropped = self.slow("never starts")
         self.s.cancel()
         self.go.set()
