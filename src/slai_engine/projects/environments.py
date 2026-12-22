@@ -8,9 +8,11 @@ import logging
 import math
 from uuid import UUID, uuid4
 
-from ..domain.contracts.authored import Compiled, Definition, JointGoal, Motor, ReachGoal, Thruster
+from ..domain.contracts.authored import SAMPLES, Compiled, Definition, Follow, JointGoal, Motor, ReachGoal, Thruster
+from ..domain.contracts.world import metres
+from ..rigging.animation import Player, clip_of
 from ..simulation.authored import register
-from ..simulation.scene import build, compile_scene
+from ..simulation.scene import DIGITS, build, compile_scene
 from ..utils.engine_errors import EngineError
 from .records import Records
 
@@ -83,6 +85,36 @@ def _above(parts, i):
         i = parts[i].parent
 
 
+def following(asset, definition, scene):
+    """The clip of a definition as values for each tick, for every joint that no motor of it drives."""
+    if definition.clip is None:
+        return ()
+    info = asset.info
+    clip = clip_of(info.rig, definition.clip)
+    if clip is None:
+        raise EngineError("reference", reason="environment_clip")
+    count = max(1, round(clip.duration * definition.rate))
+    if count > SAMPLES:
+        raise EngineError("capability", reason="environment_clip_length")
+    driven = {m.joint for m in definition.motors}
+    moved = {t.object for t in clip.tracks if t.property == "joint"}
+    slides = {j.object for j in info.rig.joints if j.kind == "prismatic"}
+    worlds = {s.id: s.world_si for s in asset.index.surfaces}
+    player = Player(info, clip=clip)
+    poses = [player.evaluate(k * clip.duration / count)[2] for k in range(count)]
+    out = []
+    for i, part in enumerate(scene.parts):
+        if not part.joint or part.object in driven:
+            continue
+        values = (part.value,)
+        if part.object in moved:
+            x, y, z = worlds[part.object][0], worlds[part.object][4], worlds[part.object][8]
+            unit = metres(1, info.unit) * math.sqrt(x * x + y * y + z * z) if part.object in slides else 1.0
+            values = tuple(min(part.upper, max(part.lower, round(p[part.object] * unit, DIGITS))) for p in poses)
+        out.append(Follow(part=i, values=values))
+    return tuple(out)
+
+
 def assemble(asset, definition, scene=None):
     """A definition frozen with the scene it was written for, checked by building it once.
 
@@ -91,8 +123,9 @@ def assemble(asset, definition, scene=None):
     if asset.info.document != definition.document:
         raise EngineError("reference")
     scene = scene or compile_scene(asset, definition.density)
+    follow = following(asset, definition, scene)
     try:
-        compiled = Compiled(definition=definition, scene=scene)
+        compiled = Compiled(definition=definition, scene=scene, follow=follow)
         compiled.key  # also checks the size
     except EngineError as exc:
         raise EngineError("capability", reason="environment_size") from exc

@@ -14,7 +14,7 @@ An environment is a scene of the project together with what can act in it, a goa
 | Section | What it sets |
 | --- | --- |
 | Goal | Bring a point to a target, bring a joint to a value, last until the end, or make events happen. Tolerance, how long to stay, longest episode |
-| Actions | Which joints have a motor, with step, strength, lead and speed. Which bodies can be pushed, with force and axes. Physics rate and ticks for each decision |
+| Actions | Which joints have a motor, with step, strength, lead and speed. What the other joints do: swing freely, or repeat a clip. Which bodies can be pushed, with force and axes. Physics rate and ticks for each decision |
 | Events | Up to 8. An object enters a box, a joint is in a range, two objects touch, or time has passed. An event pays once, can win or lose the episode, and can wait for an earlier one, so events form stages |
 | Failure rules | Up to 16. The episode fails when something touches, a joint leaves a range or an object leaves a box |
 | Observations | Further joints to observe and the free height below the point |
@@ -47,6 +47,7 @@ sengine editor --project "$PWD/demo" --play "NAME OR ID" $flags
 - A revolute or prismatic joint with limits moves everything below it. Solids below a joint are welded to it. A dynamic body that hangs below no joint moves freely. The rest stands still.
 - A moving solid without a mass gets one from its volume and the density of the definition, 1000 kg/m³ unless changed.
 - Parts of one mechanism that touch at rest do not collide with each other. Notes in the window say so.
+- With a clip, every joint without a motor gets a servo that follows the clip from its start, over and over. A joint that the clip does not move holds its pose. It is physical: contacts can stop it, and it pushes back. The policy does not sense it unless you observe the joint.
 - Motors are position servos with an effort limit. They cancel gravity on their own joint. Joints are ideal, with damping only.
 - Observations, their scales and the legal actions follow from the definition. A sensor exists for every motor, watched joint, rule, goal and event.
 - The comparison controllers are part of the engine. **Random** picks legal actions. **Reference** is written by hand: it turns the joint that closes the gap fastest and solves the pose of the chain when that is not enough. It senses the exact state, so it is not an upper limit for a policy, and it can fail.
@@ -64,6 +65,7 @@ sengine editor --project "$PWD/demo" --play "NAME OR ID" $flags
 | Decisions in an episode | 5 to 200 |
 | Native bodies in a scene | 512 |
 | Size of a frozen environment | 1 MiB |
+| Clip that repeats | 2,400 ticks, 40 s at 60 ticks per second |
 | Definitions and frozen environments in a project | 64 and 64 |
 
 Actions are discrete. SLAI's external learning service at the pinned revision takes a list of actions, so there are no continuous policies. Not simulated: closed joint chains, springs, soft bodies, fluids, skinned meshes, joint friction and backlash. Nothing here is fit for real equipment.

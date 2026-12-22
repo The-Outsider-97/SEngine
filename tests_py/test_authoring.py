@@ -120,6 +120,23 @@ class Editing(AuthoringCase):
         self.assertEqual(s.rounds[0].parameters.environment, s.current.environment)
         self.assertEqual(self.errors(), [])
 
+    def test_other_joints_can_follow_a_clip(self):
+        w, s, p = self.w, self.w.studio, self.panel
+        name = self.make()
+        clip = w.session.info.rig.clips[0]
+        self.pick(p.joints, "Wrist")
+        p.motor.click()
+        w.spin()
+        self.pick(p.clip, f"Repeat {clip.name}")
+        self.ready()
+        self.assertEqual(s.bench.rows[name].clip, clip.id)
+        self.assertEqual(len(s.bench.kinds[name].plan.compiled.follow), 1)
+        self.shot("clip")
+        self.pick(p.clip, "Swing freely")
+        self.ready()
+        self.assertEqual(s.bench.kinds[name].plan.compiled.follow, ())
+        self.assertEqual(self.errors(), [])
+
     def test_mistakes_are_explained(self):
         w, s, p = self.w, self.w.studio, self.panel
         name = self.make()

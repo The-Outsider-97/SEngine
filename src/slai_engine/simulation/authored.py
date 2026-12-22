@@ -24,6 +24,8 @@ TRIES = 400  # draws of one target
 POSES = 48  # poses that the reference controller compares when one joint at a time is not enough
 AXES = {"x": 0, "y": 1, "z": 2}
 RAY = 1.0
+BANDWIDTH = 25.0  # rad/s of the servos that follow a clip, as in a run with physical joints
+EFFORT = 1e4  # N m or N of the same servos
 
 
 def rows(m):
@@ -241,9 +243,14 @@ class Authored(Task):
             inertia = table[self.row[i]][3]
             self.gains.append((min(1e6, inertia * m.bandwidth**2), min(1e6, 2 * inertia * m.bandwidth),
                                m.effort * s.strength))
+        self.others = []  # joints that follow a clip
+        for f in self.plan.compiled.follow:
+            inertia = table[self.row[f.part]][3]
+            self.others.append((f.part, f.values, min(1e6, inertia * BANDWIDTH**2),
+                                min(1e6, 2 * inertia * BANDWIDTH)))
         # What rests on something when the scene starts may keep touching it.
         hold = [Drive(self.handles[i], parts[i].value, k, c, limit)
-                for (i, _), (k, c, limit) in zip(self.plan.motors, self.gains)]
+                for (i, _), (k, c, limit) in zip(self.plan.motors, self.gains)] + self.clip(0)
         begun = world.step(snap.stamp, 2, (), (), hold)
         self.resting = {self.pair(e) for e in (*snap.events, *begun.events) if e.kind == "contact.enter"}
         world.stop()
@@ -420,9 +427,13 @@ class Authored(Task):
                 return
             k -= len(t.axes)
 
+    def clip(self, tick):
+        """What the clip asks of the joints that no motor drives."""
+        return [Drive(self.handles[i], values[tick % len(values)], k, c, EFFORT) for i, values, k, c in self.others]
+
     def commands(self, _action):
         drives = [Drive(self.handles[i], target, k, c, limit) for (i, _), target, (k, c, limit) in
-                  zip(self.plan.motors, self.command, self.gains)]
+                  zip(self.plan.motors, self.command, self.gains)] + self.clip(self.snap.stamp.tick + 1)
         return (self.push,) if self.push else (), (), drives
 
     # ---- Sensors ----

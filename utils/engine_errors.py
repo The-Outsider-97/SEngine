@@ -109,6 +109,8 @@ REASONS = MappingProxyType({
     "environment_still_scene": Reason("validation", "Nothing in this scene can move. Add a joint in Rigging, or a dynamic body in the Inspector."),
     "environment_solid": Reason("validation", "A contact rule names an object without a collider."),
     "environment_thruster": Reason("validation", "A thruster needs a moving solid."),
+    "environment_clip": Reason("reference", "The clip of the other joints is no longer in the scene. Choose another one."),
+    "environment_clip_length": Reason("capability", "The clip is too long to repeat in a task. Use a shorter one or a lower physics rate."),
     "environment_quota": Reason("capability", "The limit of compiled environments is reached."),
     "environment_size": Reason("capability", "The compiled environment is too large. Use fewer or simpler convex colliders."),
     "environment_targets": Reason("validation", "No target can be reached under these rules. Widen the target box or lower the clear distance."),

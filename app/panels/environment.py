@@ -168,6 +168,10 @@ class EnvironmentPanel(QWidget):
             "bandwidth": self._number(s, "Speed", 1, 60, 1, 1, " rad/s", lambda v: self._set_motor("bandwidth", v),
                                       "How fast the joint follows its command"),
         }
+        self.clip = Choice("Other joints")
+        self.clip.setToolTip("What joints without a motor do. The policy does not sense them unless you observe them.")
+        self.clip.chosen.connect(lambda v: self.edit(clip=v))
+        s.row("Other joints", self.clip)
         self.bodies = Choice("Body")
         self.bodies.chosen.connect(lambda v: (setattr(self, "body", v), self.refresh()))
         self.body_label = s.row("Body", self.bodies)
@@ -731,6 +735,13 @@ class EnvironmentPanel(QWidget):
             if motor is not None:
                 value = getattr(motor, name)
                 w.show_value(self._shown(self.joint, value) if name in ("step", "lead") else value)
+        info = self.studio.session.info
+        clips = info.rig.clips if info is not None and info.document == d.document and info.rig else ()
+        rows = [("Swing freely", None), *((f"Repeat {c.name}", c.id) for c in clips)]
+        if d.clip not in [v for _, v in rows]:
+            rows.append(("Clip that is not in the scene", d.clip))
+        self.clip.fill(rows, d.clip)
+        self.clip.setEnabled(len(rows) > 1)
         bodies, pushed = self._pushable(), {t.body: t for t in d.thrusters}
         known = [o for _, o in bodies]
         if self.body not in known:

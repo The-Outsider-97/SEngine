@@ -22,7 +22,7 @@ from slai_engine.domain.contracts.authored import (
     Compiled, Contacts, Definition, Event, EventsGoal, JointGoal, Motor, Range, ReachGoal, Start, SurviveGoal, Thruster,
     Timer, Touch, Zone,
 )
-from slai_engine.domain.contracts.rig import Joint, Rig
+from slai_engine.domain.contracts.rig import Clip, Joint, Keyframe, Rig, Track
 from slai_engine.domain.contracts.experiment import Axis, ExperimentPackage, ExperimentSpec, PolicyVersion
 from slai_engine.domain.contracts.training import FIXED_SEEDS, Budget, TrainingSpec
 from slai_engine.experiments.evidence import Evidence
@@ -197,6 +197,38 @@ class Scenes(SceneCase):
         here = player.evaluate(0, found)[0][player.nodes[palm]][:3, 3]
         self.assertGreater(here[0], shoulder[0] + 0.5)
         self.assertGreater(miss, 7)
+
+    def test_joints_without_a_motor_follow_a_clip(self):
+        """A clip repeats during the episode, also in a copy of the world. Without one nothing changes."""
+        handle, ids = cart_pole(self.d)
+        wag = Clip(id=uuid4(), name="Wag", duration=0.5, tracks=(Track(object=ids["Hinge"], property="joint", keys=(
+            Keyframe(time=0.0, value=(0.0,)), Keyframe(time=0.25, value=(0.6,)), Keyframe(time=0.5, value=(0.0,)))),))
+        rig = self.d.compile(handle)[0].info.rig
+        asset = self.d.compile(self.d.edit(handle, [Animate(op="animate", value=Rig(joints=rig.joints, clips=(wag,)))],
+                                           approved=True))[0]
+        values = dict(goal=JointGoal(joint=ids["Carriage"], lower=0.8, upper=1.2), rules=(), start=Start())
+        plain = assemble(asset, balance(asset.info.document, ids, **values))[0]
+        self.assertNotIn(b'"clip"', plain.data)
+        self.assertNotIn(b'"follow"', plain.data)
+        definition = balance(asset.info.document, ids, clip=wag.id, **values)
+        compiled, kind = assemble(asset, definition)
+        self.assertEqual(Compiled.model_validate_json(compiled.data).key, compiled.key)
+        hinge = compiled.scene.joint(ids["Hinge"])
+        self.assertEqual([(f.part, len(f.values)) for f in compiled.follow], [(hinge, 30)])
+        task = kind(compiled.parameters())
+        task.reset(1)
+        seen = []
+        for _ in range(40):  # two seconds
+            task.step(0)
+            seen.append(task.table[task.row[hinge]][0])
+        for lap in range(1, 4):  # up and back in each lap
+            self.assertGreater(max(seen[10 * lap:10 * lap + 10]), 0.35)
+            self.assertLess(min(seen[10 * lap:10 * lap + 10]), 0.2)
+        twin = task.branch()
+        for _ in range(12):
+            task.step(0), twin.step(0)
+        self.assertEqual(task.table[task.row[hinge]], twin.table[twin.row[hinge]])
+        self.refused("environment_clip", lambda: assemble(asset, definition.model_copy(update={"clip": uuid4()})))
 
     def test_what_a_scene_cannot_do(self):
         ids = self.ids

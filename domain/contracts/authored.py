@@ -10,7 +10,7 @@ from functools import cached_property
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_serializer, model_validator
 
 from ...utils.engine_helpers import digest, record_bytes
 from .asset import Hash, Record
@@ -24,6 +24,16 @@ Size = tuple[Length, Length, Length]
 Half = Annotated[float, Field(ge=0.001, le=1000)]
 Weight = Annotated[float, Field(ge=0, le=5)]
 BYTES = 1024**2  # of one compiled environment
+SAMPLES = 2400  # of one joint in a clip that plays during an episode
+
+
+def without(record, handler, *fields):
+    """Plain values without fields that are not in use, so what was frozen before they existed keeps its digest."""
+    out = handler(record)
+    for name in fields:
+        if not getattr(record, name):
+            out.pop(name, None)
+    return out
 
 
 def label(name, taken=()):
@@ -203,6 +213,7 @@ class Definition(Record):
     events: tuple[Event, ...] = Field(default=(), max_length=8)
     watch: tuple[UUID, ...] = Field(default=(), max_length=8)  # further joints to observe
     clearance: bool = False  # observe the free height below the reaching point
+    clip: UUID | None = None  # joints without a motor follow this clip over and over, instead of swinging freely
     start: Start = Start()
     rewards: Rewards = Rewards()
     density: float = Field(default=1000.0, gt=0, le=25000)  # kg/m³ of moving solids without a mass
@@ -232,6 +243,10 @@ class Definition(Record):
         if self.goal.kind == "reach" and self.goal.reachable and not self.motors:
             raise ValueError("reachable targets need motors")
         return self
+
+    @model_serializer(mode="wrap")
+    def plain(self, handler):
+        return without(self, handler, "clip")
 
     @property
     def actions(self):
@@ -343,12 +358,24 @@ class SceneModel(Record):
         return next((i for i in self.solids(oid) if self.parts[i].mass), None)
 
 
+class Follow(Record):
+    """What a clip asks of one joint, for each native tick. It starts again after the last value."""
+
+    part: int = Field(ge=0, le=511)
+    values: tuple[float, ...] = Field(min_length=1, max_length=SAMPLES)
+
+
 class Compiled(Record):
     """A definition frozen together with its scene. `key` is what every result refers to."""
 
     format: Literal[1] = 1
     definition: Definition
     scene: SceneModel
+    follow: tuple[Follow, ...] = Field(default=(), max_length=512)
+
+    @model_serializer(mode="wrap")
+    def plain(self, handler):
+        return without(self, handler, "follow")
 
     @model_validator(mode="after")
     def resolved(self):
@@ -377,6 +404,13 @@ class Compiled(Record):
             raise ValueError("the object has no solid")
         if any(scene.pushed(t.body) is None for t in d.thrusters):
             raise ValueError("a thruster needs a moving solid")
+        driven = {scene.joint(m.joint) for m in d.motors}
+        rest = [i for i, p in enumerate(scene.parts) if p.joint and i not in driven] if d.clip else []
+        if [f.part for f in self.follow] != rest:
+            raise ValueError("a clip moves every joint without a motor")
+        for f in self.follow:
+            if not all(scene.parts[f.part].lower <= v <= scene.parts[f.part].upper for v in f.values):
+                raise ValueError("clip outside the joint limits")
         return self
 
     @cached_property
