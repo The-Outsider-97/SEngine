@@ -10,6 +10,8 @@ from collections import deque
 from typing import NamedTuple
 from weakref import WeakValueDictionary
 
+import numpy as np
+
 from .. import _native as native
 from .._native import Drive, Edit, Force
 from ..domain.contracts.authored import Compiled
@@ -19,6 +21,7 @@ from .scene import build
 from .tasks import ENGINE, Task
 
 TRIES = 400  # draws of one target
+POSES = 48  # poses that the reference controller compares when one joint at a time is not enough
 AXES = {"x": 0, "y": 1, "z": 2}
 RAY = 1.0
 
@@ -299,9 +302,9 @@ class Authored(Task):
                 return point
         raise EngineError("validation", reason="environment_targets")
 
-    def forward(self, values):
+    def forward(self, values, tip=None):
         """Where the reaching point is when the joints have these values. Free bodies are where they start."""
-        part, point = self.plan.tip
+        part, point = tip or self.plan.tip
         frame = None
         for i in reversed(list(self.plan.line(part))):
             p, local = self.plan.scene.parts[i], self.plan.locals[i]
@@ -320,6 +323,7 @@ class Authored(Task):
         self.happened = [False] * len(self.plan.events)
         self.fresh = []  # events of the present decision
         self.ended = None
+        self.route = None  # of the reference controller: the aim it was made for, and motor values
         self.read()
         self.aim = self.aimed()
         self.distance = self.nearest = self.gap()
@@ -381,7 +385,7 @@ class Authored(Task):
 
     def copied(self, twin):
         twin.command, twin.waiting = list(self.command), deque(self.waiting)
-        twin.happened, twin.fresh = list(self.happened), list(self.fresh)
+        twin.happened, twin.fresh, twin.route = list(self.happened), list(self.fresh), self.route
         world = {h.slot: h for h in twin.snap.ids()}
         twin.handles = [world[h.slot] for h in self.handles]
 
@@ -594,6 +598,10 @@ class Authored(Task):
             return self.ahead(mask) if plan.goal.kind == "survive" else 0
         best, choice = 0.0, 0
         if aim.kind == "point":
+            if self.route is not None and self.route[0] == aim and self.gap() > 0.5 * self.settings.tolerance:
+                action = self.detour(mask)  # halfway, a single joint could lead back again
+                if action is not None:
+                    return action
             tip = self.tip()
             gap = tuple(b - a for a, b in zip(tip, aim.target))
             ways = [self.way(i, tip) for i, _ in plan.motors]
@@ -610,6 +618,10 @@ class Authored(Task):
                         best, choice = then, 1 + 2 * k + down
             if choice:
                 return choice
+            if plan.motors and math.hypot(*left) > 0.8 * self.settings.tolerance and (
+                    self.route is None or self.route[0] != aim):
+                self.route = aim, self.solve(aim)
+                return self.detour(mask) or 0
             action, best = 1 + 2 * len(plan.motors), 0.0
             for i, t in plan.thrusters:
                 mass = max(1e-3, sum(p.mass for j, p in enumerate(plan.scene.parts)
@@ -631,6 +643,51 @@ class Authored(Task):
                 action = 1 + 2 * k + (lead < 0)
                 return action if abs(lead) > 0.5 * m.step and mask[action] else 0
         return self.ahead(mask) if abs(gap) > 0.5 * self.settings.tolerance else 0
+
+    def detour(self, mask):
+        """The way to a pose that solves the aim, for when no single joint brings the point closer, as with a
+        stretched arm. None when the motors are there."""
+        ways = []
+        for k, ((_, m), wanted, command) in enumerate(zip(self.plan.motors, self.route[1], self.command)):
+            left = (wanted - command) / m.step
+            if abs(left) > 0.5:
+                ways.append((abs(left), 1 + 2 * k + (left < 0)))
+        return next((action for _, action in sorted(ways, reverse=True) if mask[action]), 0) if ways else None
+
+    def solve(self, aim):
+        """Motor values that bring the point to the target: a spread of poses, the best ones refined."""
+        plan, parts = self.plan, self.plan.scene.parts
+        motors = [i for i, _ in plan.motors]
+        fixed = {i: self.table[self.row[i]][0] for i in plan.joints}
+        low, high = (np.array([getattr(parts[i], side) for i in motors]) for side in ("lower", "upper"))
+
+        def gap(pose):
+            return np.subtract(aim.target, self.forward({**fixed, **dict(zip(motors, pose.tolist()))}, (aim.part, aim.point)))
+
+        def miss(pose):
+            return float(np.linalg.norm(gap(pose)))
+
+        draws = np.random.default_rng(0)  # the same scene and target always give the same route
+        poses = [np.array(self.command), *draws.uniform(low, high, (POSES, len(motors)))]
+        best = None
+        for pose in sorted(poses, key=miss)[:4]:
+            off = miss(pose)
+            for _ in range(30):  # damped least squares inside the limits
+                nudge = 1e-4 * (high - low)
+                here = gap(pose)
+                ways = np.array([(here - gap(pose + np.eye(len(motors))[k] * nudge[k])) / nudge[k] if nudge[k] else 0 * here
+                                 for k in range(len(motors))]).T
+                step = ways.T @ np.linalg.solve(ways @ ways.T + 1e-4 * np.eye(3), here)
+                trials = [np.clip(pose + step * f, low, high) for f in (1.0, 0.3, 0.1)]
+                found = min(trials, key=miss)
+                if miss(found) > 0.95 * off:
+                    break
+                pose, off = found, miss(found)
+            if best is None or off < best[0]:
+                best = off, pose
+            if off < 0.25 * self.settings.tolerance:
+                break
+        return best[1].tolist()
 
     def root(self, part):
         return set(self.plan.line(part)) | {part}

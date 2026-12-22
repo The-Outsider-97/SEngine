@@ -348,6 +348,24 @@ class Tasks(SceneCase):
         self.assertAlmostEqual(task.totals["events"], 0.5)
         self.assertLess(task.totals["failure"], 0)
 
+    def test_the_reference_bends_a_stretched_arm(self):
+        """From a straight arm no single joint brings the hand nearer to its own base."""
+        compiled, _ = assemble(self.cell, self.reach(rules=(), motors=tuple(
+            Motor(joint=self.arm[n], step=0.1, lead=0.5, effort=400) for n in ("Shoulder", "Elbow"))))
+        task = make(compiled.parameters())
+        task.reset(3)
+        straight = {i: 0.0 for i in task.plan.joints}
+        hand, base = task.forward(straight), task.frame(task.plan.scene.joint(self.arm["Shoulder"]))
+        spot = tuple(h + 0.35 * (base[k][3] - h) for k, h in enumerate(hand))
+        aim = task.aim._replace(target=spot)
+        pose = task.solve(aim)
+        values = {**straight, **dict(zip((i for i, _ in task.plan.motors), pose))}
+        for i in task.plan.joints:
+            if i not in [m for m, _ in task.plan.motors]:
+                values[i] = task.table[task.row[i]][0]
+        self.assertLess(math.dist(task.forward(values), spot), task.settings.tolerance)
+        self.assertEqual(task.solve(aim), pose)
+
     def test_a_branch_has_its_own_events(self):
         compiled, _ = assemble(self.cell, self.stages())
         task = make(compiled.parameters())

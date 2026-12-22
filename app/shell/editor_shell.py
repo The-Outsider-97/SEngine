@@ -562,16 +562,22 @@ class Shell(QMainWindow):
         for dock in self.docks.values():
             mates = [d for d in self.tabifiedDockWidgets(dock) if not d.isHidden()]
             dock.titleBarWidget().set_tabbed(bool(mates) and not dock.isFloating())
-        for bar in self.findChildren(QTabBar):
-            if bar.parent() is self:
-                bar.setExpanding(False)
-                bar.setDrawBase(False)
-                bar.setAccessibleName("Panel tabs")
+        for bar in self._panel_bars():
+            bar.setExpanding(False)
+            bar.setDrawBase(False)
+            bar.setAccessibleName("Panel tabs")
+            if not bar.count():  # Qt keeps empty ones and uses them again
+                bar.hide()
+
+    def _panel_bars(self):
+        return [bar for bar in self.findChildren(QTabBar) if bar.parent() is self]
 
     def default_layout(self, workspace):
         for dock in self.docks.values():
             dock.setFloating(False)
             self.removeDockWidget(dock)
+        for bar in self._panel_bars():  # Qt forgets the bars of removed panels, but leaves them on the screen
+            bar.hide()
         for name, dock in self.docks.items():
             if name not in workspace.panels:
                 # Saved layouts only stay exact when they know every panel, hidden ones too.

@@ -41,7 +41,7 @@ class Chart(QWidget):
         super().__init__()
         self.title, self.unit, self.bounds, self.empty = title, unit, bounds, empty
         self.setMouseTracking(True)
-        self.setMinimumSize(200, 120)
+        self.setMinimumSize(160, 120)
         self.setAccessibleName(title)
 
     def text(self, value):

@@ -1,7 +1,7 @@
 """Experiments: one question, common episodes and the measured answer."""
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QBoxLayout, QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from ...domain.contracts.experiment import TUNABLE, Axis, ExperimentSpec, PolicyVersion
 from ...utils.engine_errors import EngineError
@@ -161,7 +161,7 @@ class Results(QWidget):
         box.addWidget(self.line)
         row = QHBoxLayout()
         inside = QWidget(objectName="panel")
-        charts = QHBoxLayout(inside)
+        charts = self.charts = QHBoxLayout(inside)
         charts.setContentsMargins(0, 0, 0, 0)
         empty = "Run an experiment, or choose a saved one."
         self.success = Dots("Successful episodes", "%", (0, 1), empty)
@@ -178,6 +178,11 @@ class Results(QWidget):
         studio.tested.connect(self.refresh)
         studio.changed.connect(self._project)
         self.refresh()
+
+    def resizeEvent(self, event):
+        """Side by side while both charts have room, else one above the other."""
+        super().resizeEvent(event)
+        self.charts.setDirection(QBoxLayout.Direction.LeftToRight if self.width() >= 700 else QBoxLayout.Direction.TopToBottom)
 
     def _project(self):
         if self.studio.lab is None:
