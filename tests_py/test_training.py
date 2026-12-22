@@ -547,6 +547,10 @@ class Boundaries(unittest.TestCase):
         code, rows, err = run("train", *bench.args, "--enable-training", "--policy", f"{job.model}/{best}",
                               "--updates", "1", "--lanes", "4", "--evaluation-episodes", "2")
         self.assertEqual((code, rows[-1]["event"], rows[-1]["updates"]), (0, "result", 1), err)
+        code, rows, err = run("train", *bench.args, "--enable-training", "--task", "drop-target", "--repeats", "2",
+                              "--updates", "1", "--lanes", "4", "--evaluation-episodes", "2")
+        self.assertEqual((code, rows[-1]["event"], rows[-1]["runs"]), (0, "repeated", 2), err)
+        self.assertEqual(len(rows[-1]["held_out_success"]), 3)
         code, rows, err = run("experiment", *bench.args, "--task", "arm-reach", "--kind", "random", "--episodes", "4",
                               "--controllers", "random")
         self.assertEqual((code, rows[-1]["reproduced"]), (0, True), err)
