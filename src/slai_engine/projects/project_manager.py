@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from ..domain.contracts.project import Handle, Manifest
 from ..utils.engine_errors import EngineError
+from ..utils.host import private_directory
 from ..utils.engine_helpers import (
     atomic_write,
     canonical_bytes,
@@ -43,7 +44,7 @@ class Project:
     def create(cls, root: Path):
         if not root.is_absolute() or root.exists():
             raise EngineError("project")
-        root.mkdir(mode=0o700)
+        private_directory(root)
         try:
             manifest = Manifest(version=1, project=uuid4(), revision=1, artifacts=())
             atomic_write(root / "sengine.yaml", b"schema_version: 1\n")

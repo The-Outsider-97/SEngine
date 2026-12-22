@@ -1,24 +1,14 @@
 """Session state for a single inherited connection."""
 
-import os
-import socket
-import struct
 import time
 
+from ...utils import host
 from ...utils.engine_errors import EngineError
 from ..contracts.requests import Hello, Request
 
 
 def authenticate(sock):
-    pid, uid, gid = struct.unpack(
-        "3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
-    )
-    if (
-        sock.family != socket.AF_UNIX
-        or pid != os.getppid()
-        or uid != os.getuid()
-        or gid != os.getgid()
-    ):
+    if not host.peer_is_parent(sock):
         raise EngineError("authority")
     sock.set_inheritable(False)
 

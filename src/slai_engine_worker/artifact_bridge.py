@@ -2,6 +2,7 @@
 
 from slai_engine.utils.engine_errors import EngineError
 from slai_engine.utils.engine_helpers import canonical_bytes, digest
+from slai_engine.utils.host import read_at
 
 
 def verify_points(msg, points):
@@ -28,7 +29,7 @@ def source_bytes(msg, fd):
         or os.fstat(fd).st_size != h.size
     ):
         raise EngineError("permission")
-    data = os.pread(fd, h.size, 0)
+    data = read_at(fd, h.size, 0)
     if len(data) != h.size or digest(data) != h.reference.sha256:
         raise EngineError("asset")
     return data

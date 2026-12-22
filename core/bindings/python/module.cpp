@@ -17,7 +17,7 @@ void copy_buffer(std::vector<std::array<T, N>> &out,
   for (py::ssize_t i = 0; i < a.shape(0); ++i)
     for (size_t j = 0; j < N; ++j) {
       auto x = view(i,j);
-      if (!std::isfinite(x)) throw Error("non-finite mesh");
+      if (!std::isfinite(static_cast<double>(x))) throw Error("non-finite mesh");
       out[i][j] = x;
     }
 }

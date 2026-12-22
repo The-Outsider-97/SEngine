@@ -1,10 +1,10 @@
 """Append-only SGEO checkpoints. project.json is the sole commit point."""
 
-import os
 from contextlib import contextmanager
 
 from ..domain.contracts.asset import ArtifactRef
 from ..domain.contracts.project import Handle, Manifest
+from ..utils import host
 from ..utils.engine_errors import EngineError
 from ..utils.engine_helpers import (
     MAX_BYTES,
@@ -17,20 +17,10 @@ from ..utils.engine_helpers import (
 
 @contextmanager
 def locked(project):
-    import fcntl
-
-    fd = os.open(project.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        stat = os.fstat(fd)
-        if stat.st_uid != os.getuid() or stat.st_mode & 0o022:
+    with host.locked_directory(project.root) as info:
+        if not host.protected(project.root, info, private=False):
             raise EngineError("permission")
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise EngineError("conflict") from exc
         yield project.validate()
-    finally:
-        os.close(fd)
 
 
 def head(manifest, document):
@@ -68,7 +58,7 @@ def publish(project, previous, info, data):
         if len(raw) > MAX_BYTES:
             raise EngineError("storage")
         root = project_path(project.root, "objects", file=True)
-        root.mkdir(mode=0o700, exist_ok=True)
+        host.private_directory(root, exist_ok=True)
         target = project_path(project.root, "objects/" + info.sha256, file=True)
         atomic_write(target, data)
         project.validate()
@@ -95,7 +85,7 @@ def save_as(project, handle, relative, expected):
             with regular_input(path, limit=16 << 20) as (stream, stat):
                 if (
                     stat.st_nlink != 1
-                    or stat.st_uid != os.getuid()
+                    or not host.owned(path, stat)
                     or digest(stream.read()) != expected
                 ):
                     raise EngineError("conflict")

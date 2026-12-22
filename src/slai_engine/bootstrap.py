@@ -124,12 +124,14 @@ def runtime(command, options, worker_options, ticks=None):
         if command == "worker" and report["ok"]:
             print(canonical_bytes(report).decode(), flush=True)
             while True:
-                try:
-                    worker.process.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    worker.call(Control(op="health"))
-                else:
+                # Windows runs signal handlers only between waits, so keep each one short.
+                for _ in range(60):
+                    try:
+                        worker.process.wait(timeout=0.25)
+                    except subprocess.TimeoutExpired:
+                        continue
                     raise EngineError("transport")
+                worker.call(Control(op="health"))
     print(canonical_bytes(report).decode())
     return 0 if report["ok"] else 3
 
@@ -141,11 +143,14 @@ def main(argv=None):
     def cancel(*_):
         raise KeyboardInterrupt
 
-    previous = signal.signal(signal.SIGTERM, cancel)
+    # Windows cannot deliver SIGTERM, so a console supervisor sends Ctrl+Break instead.
+    names = [getattr(signal, n) for n in ("SIGTERM", "SIGBREAK") if hasattr(signal, n)]
+    previous = {name: signal.signal(name, cancel) for name in names}
     try:
         return run(argv)
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for name, handler in previous.items():
+            signal.signal(name, handler)
 
 
 class Parser(argparse.ArgumentParser):

@@ -6,6 +6,7 @@ from ..api.contracts.requests import Document
 from ..integrations.slai.client import State
 from ..utils.engine_errors import EngineError
 from ..utils.engine_helpers import digest
+from ..utils.host import read_at, write_at
 
 
 def exchange(worker, body: Document, *, import_data=None, deadline_ns=None):
@@ -25,7 +26,7 @@ def exchange(worker, body: Document, *, import_data=None, deadline_ns=None):
             data = project.resolve(body.artifact)
         fd = worker.transfer
         os.ftruncate(fd, 0)
-        if os.pwrite(fd, data, 0) != len(data):
+        if write_at(fd, data, 0) != len(data):
             raise EngineError("transport")
         from ..api.transport.client import remaining
 
@@ -36,8 +37,8 @@ def exchange(worker, body: Document, *, import_data=None, deadline_ns=None):
         )
         result = worker._exchange(body, timeout)
         size = result.source_size
-        source = os.pread(fd, size, 0)
-        blob = os.pread(fd, result.compiled_size, size)
+        source = read_at(fd, size, 0)
+        blob = read_at(fd, result.compiled_size, size)
         if (
             len(source) != size
             or len(blob) != result.compiled_size

@@ -176,7 +176,10 @@ class DocumentsTest(unittest.TestCase):
         (self.root / "short.sgeo").write_bytes(
             (self.root / "model.sgeo").read_bytes()[:-32]
         )
-        (self.root / "link.sgeo").symlink_to(self.root / "model.sgeo")
+        try:
+            (self.root / "link.sgeo").symlink_to(self.root / "model.sgeo")
+        except OSError:  # Windows accounts need a privilege for symlinks, not hard links.
+            os.link(self.root / "model.sgeo", self.root / "link.sgeo")
         with (self.root / "big.sgeo").open("wb") as stream:
             stream.truncate((16 << 20) + 1)
         for name in (

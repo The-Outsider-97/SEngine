@@ -9,6 +9,7 @@ from slai_engine.api.transport.client import remaining
 from slai_engine.domain.contracts.asset import DocumentInfo, ObjectInfo
 from slai_engine.utils.engine_errors import EngineError
 from slai_engine.utils.engine_helpers import canonical_bytes, digest
+from slai_engine.utils.host import write_at
 
 from slai_engine.assets import cache, compiler
 
@@ -98,7 +99,7 @@ def process(msg, fd, editable, commit, verified):
     def response(info, validated, compiled=b"", hit=False):
         remaining(msg.deadline_ns)
         os.ftruncate(fd, 0)
-        if os.pwrite(fd, data, 0) != len(data) or os.pwrite(
+        if write_at(fd, data, 0) != len(data) or write_at(
             fd, compiled, len(data)
         ) != len(compiled):
             raise EngineError("transport")
