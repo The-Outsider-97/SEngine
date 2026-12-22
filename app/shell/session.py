@@ -263,8 +263,16 @@ class Session(QObject):
         if self.project and not link.missing():
             self.submit("Start SLAI worker", self._renewal(), lambda _: self._resume_document())
 
+    def unconnected(self):
+        """Say what is missing when SLAI cannot start. Every document goes through it."""
+        missing = self.link.missing()
+        if missing:
+            self.noticed.emit("error", f"SGEO files open through SLAI, which is not connected yet. {missing} "
+                              "See Project > SLAI connection.")
+        return bool(missing)
+
     def _resume_document(self):
-        if self.asset is None and self.prefs_document():
+        if self.asset is None and not self.queue and self.prefs_document():
             self.open_document(self.prefs_document())
 
     # ---- Project ----
@@ -395,6 +403,8 @@ class Session(QObject):
         return path, latest, asset, info.sha256, recovered
 
     def open_document(self, path, trust=True):
+        if self.unconnected():
+            return
         self.stop()
         project, documents = self.project, self.documents
 
@@ -425,6 +435,8 @@ class Session(QObject):
 
     def open_copy(self, source, name, path):
         """Open bytes as a new document with its own identity, stored at `path`."""
+        if self.unconnected():
+            return
         documents = self.documents
 
         def work():

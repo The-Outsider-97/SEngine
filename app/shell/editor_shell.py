@@ -1096,6 +1096,7 @@ class Shell(QMainWindow):
         except (EngineError, OSError) as exc:
             self.show_notice("error", f"New project: {classify(exc)}")
             return
+        self.connected()
         self.session.create_project(dialog.root(), files)
 
     def choose_project(self):
@@ -1106,6 +1107,7 @@ class Shell(QMainWindow):
 
     def open_project(self, root):
         if self.leave():
+            self.connected()
             self.session.open_project(root)
 
     def close_project(self):
@@ -1125,6 +1127,8 @@ class Shell(QMainWindow):
 
     def open_document(self, name):
         """Open a project file, or bring a copy of an outside file into the project."""
+        if not self.connected():
+            return
         if self.session.playing:
             self.session.stop()
         path = Path(name)
@@ -1153,6 +1157,11 @@ class Shell(QMainWindow):
 
     def place(self, name, position):
         """Add a project asset or an outside file to the scene."""
+        if not self.connected():
+            return
+        if self.session.info is None:  # no scene yet that could take it
+            self.open_document(name)
+            return
         path = Path(name)
         try:
             if not path.is_absolute():
@@ -1256,6 +1265,13 @@ class Shell(QMainWindow):
             self.session.open_document(path, trust=False)
 
     # ---- Dialogs and closing ----
+
+    def connected(self):
+        """Ask for the SLAI connection where it is needed first. False when it is still missing."""
+        if self.session.link.missing():
+            self.edit_connection()
+            return not self.session.unconnected()
+        return True
 
     def edit_connection(self):
         dialog = ConnectionDialog(self, self.session.link, self.prefs.folder)

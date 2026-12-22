@@ -37,7 +37,7 @@ $wheel = (Get-ChildItem "$base\dist\sengine-*.whl").FullName
 
 On Linux follow the [worker setup](SLAI_INTEGRATION.md) and add `[editor]` to the wheel in the editor environment.
 
-On first start open **SLAI connection**. Choose the SLAI folder, the Python of the worker environment and a Governance key file. **Create a new key** writes a private one. Keep the key with the worker state: Governance records depend on it. The same values can come from the command line:
+With this layout the editor finds SLAI, the worker and a single existing key by itself. Whatever is missing is asked for when the first project or model opens, and remembered. You can change it under **Project > SLAI connection**. Choose the SLAI folder, the Python of the worker environment and a Governance key file. **Create a new key** writes a private one. Keep the key with the worker state: Governance records depend on it. The same values can come from the command line:
 
 ```powershell
 & "$base\editor\Scripts\sengine" editor --project C:\work\cell --slai-root $env:SLAI_ROOT --worker-python "$base\worker\Scripts\python.exe" --key-file "$HOME\.sengine\editor\governance.key"

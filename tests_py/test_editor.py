@@ -24,7 +24,8 @@ if TOOLKIT:
     from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox
 
     from slai_engine.assets import library
-    from slai_engine.editor.launchers.editor import compose
+    from slai_engine.editor.launchers.editor import compose, connection, installed
+    from slai_engine.editor.shell.dialogs import ConnectionDialog
     from slai_engine.editor.viewport.viewport_host import MIME
 
 LEFT = Qt.MouseButton.LeftButton if TOOLKIT else None
@@ -202,6 +203,34 @@ class Offline(EditorCase):
         self.assertIn("not configured", w.shell.facts.text())
         self.assertIsNone(w.session.info)
         self.assertTrue(any("not configured" in t for _, t in w.notes))
+        # A model says what is missing, instead of a capability that nobody can place.
+        with mock.patch.object(ConnectionDialog, "exec", return_value=0) as asked:
+            w.shell.open_document(str(library.ROOT / "geometry" / "crate.sgeo"))
+        self.assertEqual(asked.call_count, 1)
+        self.assertIn("SGEO files open through SLAI", self.errors()[-1])
+        self.assertFalse((root / "assets" / "crate.sgeo").exists())
+
+    def test_the_installation_is_found(self):
+        base, folder = self.w.base / "install", self.w.base / "own"
+        python = base / "worker" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+        for place in (base / "SLAI" / "src", python.parent, base / "editor", folder / "keys"):
+            place.mkdir(parents=True)
+        python.touch()
+        self.assertEqual(installed(folder, base / "worker"), {})
+        self.assertEqual(installed(folder, base / "editor"), dict(slai_root=base / "SLAI", worker_python=python))
+        key = folder / "governance.key"
+        key.touch()
+        self.assertEqual(installed(folder, base / "editor")["key_file"], key)
+        prefs = self.w.shell.prefs
+        prefs.folder, before = folder, prefs.folder
+        self.addCleanup(setattr, prefs, "folder", before)
+        with mock.patch.object(sys, "prefix", str(base / "editor")):
+            self.assertEqual(connection(prefs, {}), [base / "SLAI", python, key, None])
+            prefs.set(slai_root=str(base / "moved away"), key_file=str(python))
+            self.assertEqual(connection(prefs, {}), [base / "SLAI", python, python, None])
+            self.assertEqual(connection(prefs, dict(key_file=key))[2], key)
+        (folder / "keys" / "governance-1.key").touch()
+        self.assertNotIn("key_file", installed(folder, base / "editor"), "two keys, and no way to tell which")
 
     def test_layouts(self):
         w = self.w
@@ -268,6 +297,41 @@ class Offline(EditorCase):
                 if not (widget.accessibleName() or (isinstance(widget, QAbstractButton) and widget.text())):
                     missing.append(f"{type(widget).__name__} {widget.objectName()} in {type(widget.parent()).__name__}")
         self.assertEqual(missing, [])
+
+
+@unittest.skipUnless(READY, "needs the SLAI worker environment")
+class FirstStart(EditorCase):
+    """Started without arguments, as an operator does. The other tests hand over the connection."""
+
+    connected, files = False, ()
+
+    def fill(self, dialog):
+        dialog.root.text.setText(os.environ["SLAI_ROOT"])
+        dialog.python.text.setText(os.environ["SLAI_WORKER_PYTHON"])
+        dialog.create_key()
+        dialog.finish()
+        self.asked += 1
+        return dialog.result()
+
+    def test_a_model_opens_after_one_question(self):
+        w, self.asked = self.w, 0
+        w.session.create_project(w.base / "First", library.template("empty"))
+        w.until(lambda: w.session.project is not None)
+        model = w.base / "outside.sgeo"
+        model.write_bytes(library.read("geometry/crate.sgeo"))
+        with mock.patch.object(ConnectionDialog, "exec", self.fill):
+            w.shell.open_document(str(model))
+            w.settle(True)
+        self.assertEqual((w.session.path, self.asked), ("assets/outside.sgeo", 1))
+        self.assertEqual(self.errors(), [])
+        self.finish()
+        w = self.launch()  # the answer is remembered
+        self.assertIsNone(w.session.link.missing())
+        w.shell.open_project(w.base / "First")
+        w.until(lambda: w.session.asset is not None)
+        w.settle(True)
+        self.assertEqual(w.session.path, "assets/outside.sgeo")
+        self.assertEqual(self.errors(), [])
 
 
 @unittest.skipUnless(READY, "real SLAI worker is not configured")
