@@ -264,8 +264,31 @@ def compile_scene(asset, density=1000.0):
         raise EngineError("validation", reason="scene_parts") from exc
 
 
-def build(parts, *, config=None, mass=1.0, friction=1.0, damping=0.0):
-    """A stopped native world with these parts, and their handles in the same order."""
+def carried(parts, joint):
+    """The inertia that a joint feels when the whole mechanism stands on what hangs on it, as a leg does."""
+    poses, lines = [], []
+    for i, p in enumerate(parts):
+        pose = matrix(p.position, p.rotation)
+        poses.append(pose if p.parent is None else poses[p.parent] @ pose)
+        lines.append({i} if p.parent is None else lines[p.parent] | {i})
+    mass = sum(p.mass for p, line in zip(parts, lines) if min(line) == min(lines[joint]))
+    if parts[joint].kind == "slide":
+        return mass
+    axis, reach = np.array(parts[joint].axis), 0.0
+    base = np.linalg.inv(poses[joint])
+    for i, p in enumerate(parts):
+        if joint in lines[i] and p.shape != "none":
+            corners = np.array(p.hull) if p.hull else np.array(p.half) * (np.indices((2, 2, 2)).reshape(3, -1).T * 2 - 1)
+            points = corners @ (base @ poses[i])[:3, :3].T + (base @ poses[i])[:3, 3]
+            reach = max(reach, float(np.linalg.norm(np.cross(points, axis), axis=1).max()))
+    return mass * reach**2
+
+
+def build(parts, *, config=None, mass=1.0, friction=1.0, damping=0.0, extra=None):
+    """A stopped native world with these parts, and their handles in the same order.
+
+    `extra` holds further values of the native bodies by part, such as springs and wings.
+    """
     world = native.Runtime(config or native.Config())
     handles, entities, level = [None] * len(parts), [None] * len(parts), {}
     for i, part in enumerate(parts):
@@ -292,6 +315,8 @@ def build(parts, *, config=None, mass=1.0, friction=1.0, damping=0.0):
             if part.joint:
                 e.hinge, e.slide = part.kind == "hinge", part.kind == "slide"
                 e.axis, e.lower, e.limit, e.angle, e.damping = part.axis, part.lower, part.upper, part.value, damping
+            for name, value in (extra or {}).get(i, {}).items():
+                setattr(e, name, value)
             entities[i] = e
         # A joint frame has no solid of its own. It is given one until its solids are there.
         edits = []

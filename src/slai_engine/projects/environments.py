@@ -22,6 +22,7 @@ PROBLEMS = {
     "unknown joint": "environment_joint", "goal outside the joint limits": "environment_range",
     "the object does not move": "environment_still", "the object has no solid": "environment_solid",
     "a thruster needs a moving solid": "environment_thruster",
+    "a wing needs a moving solid": "environment_wing", "a move needs a clip": "environment_move",
 }
 
 
@@ -85,18 +86,19 @@ def _above(parts, i):
         i = parts[i].parent
 
 
-def following(asset, definition, scene):
-    """The clip of a definition as values for each tick, for every joint that no motor of it drives."""
-    if definition.clip is None:
-        return ()
+def followed(asset, identity, definition, scene, whole=True):
+    """A clip as values for each tick, for the joints that nothing of the definition drives.
+
+    With `whole` every such joint has values, otherwise only those that the clip moves.
+    """
     info = asset.info
-    clip = clip_of(info.rig, definition.clip)
+    clip = clip_of(info.rig, identity)
     if clip is None:
         raise EngineError("reference", reason="environment_clip")
     count = max(1, round(clip.duration * definition.rate))
     if count > SAMPLES:
         raise EngineError("capability", reason="environment_clip_length")
-    driven = {m.joint for m in definition.motors}
+    driven = {x.joint for x in (*definition.motors, *definition.passive)}
     moved = {t.object for t in clip.tracks if t.property == "joint"}
     slides = {j.object for j in info.rig.joints if j.kind == "prismatic"}
     worlds = {s.id: s.world_si for s in asset.index.surfaces}
@@ -104,7 +106,7 @@ def following(asset, definition, scene):
     poses = [player.evaluate(k * clip.duration / count)[2] for k in range(count)]
     out = []
     for i, part in enumerate(scene.parts):
-        if not part.joint or part.object in driven:
+        if not part.joint or part.object in driven or not whole and part.object not in moved:
             continue
         values = (part.value,)
         if part.object in moved:
@@ -123,9 +125,10 @@ def assemble(asset, definition, scene=None):
     if asset.info.document != definition.document:
         raise EngineError("reference")
     scene = scene or compile_scene(asset, definition.density)
-    follow = following(asset, definition, scene)
+    follow = followed(asset, definition.clip, definition, scene) if definition.clip else ()
+    moves = tuple(followed(asset, m.clip, definition, scene, whole=False) for m in definition.moves)
     try:
-        compiled = Compiled(definition=definition, scene=scene, follow=follow)
+        compiled = Compiled(definition=definition, scene=scene, follow=follow, moves=moves)
         compiled.key  # also checks the size
     except EngineError as exc:
         raise EngineError("capability", reason="environment_size") from exc

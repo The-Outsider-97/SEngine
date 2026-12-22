@@ -52,6 +52,12 @@ struct Entity {
   double limit = 1, angle = 0;
   std::optional<double> lower;
   double damping = 0; // passive, N m s/rad or N s/m
+  // A spring pulls the joint to `rest`, in N m/rad or N/m. `armature` is the inertia of
+  // the drive itself, in kg m^2 or kg. It keeps strong servos on light parts stable.
+  double stiffness = 0, rest = 0, armature = 0;
+  // A wing: moving air gives it drag and lift as an ellipsoid, times this factor. Other
+  // solids get the drag of their box when the world has air.
+  double wing = 0;
   std::vector<std::string> exclude; // instances that this body never touches
   bool joint() const { return hinge || slide; }
   bool moves() const { return mass || kinematic || joint(); }
@@ -68,9 +74,9 @@ struct Edit {
 };
 struct Pose {
   Handle id;
-  Entity component;
+  std::shared_ptr<const Entity> component; // shared by all snapshots of a world
   Matrix local, world;
-  Vec velocity{};
+  Vec velocity{}, spin{}; // m/s and rad/s in world axes
   // Joint value, its rate and the drive effort of the last substep, in rad and N m
   // for a hinge, in m and N for a slide. `inertia` is what the joint moves at this pose.
   double angle = 0, rate = 0, effort = 0, inertia = 0; // read as one row by Python
@@ -96,10 +102,20 @@ struct Config {
   int substeps = 4;
   Id seed = 0;
   Vec gravity{0, 0, -9.81};
+  // Air in kg/m^3 and Pa s, and its motion in m/s. No air by default.
+  double density = 0, viscosity = 0;
+  Vec wind{};
+  // Exact friction cones, stiffer against sliding, and implicit damping. Bodies at rest
+  // on a slope stay there. Off by default: earlier recordings repeat only without it.
+  bool grip = false;
 };
+// Constant during a tick, at the centre of mass. With `own` in the axes of the body,
+// which turn with it, otherwise in world axes.
 struct Force {
   Handle body;
   Vec newtons;
+  Vec torque{};
+  bool own = false;
 };
 // Rigid world pose for a kinematic body at the end of the next tick.
 struct Motion {

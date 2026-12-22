@@ -16,8 +16,15 @@ Runtime::Runtime(Config c) : cfg(c) {
   for (double x : c.gravity)
     if (!(std::abs(x) <= 100))
       throw Error("invalid gravity");
+  for (double x : c.wind)
+    if (!(std::abs(x) <= 100))
+      throw Error("invalid wind");
+  if (!(c.density >= 0 && c.density <= 2000 && c.viscosity >= 0 && c.viscosity <= 10))
+    throw Error("invalid air");
   install({}, {unique(), 0, 0, 0});
 }
+// Without a scene yet, for copies that bring their own.
+Runtime::Runtime(Config c, Id world) : cfg(c) { latest.stamp = {world, 0, 0, 0}; }
 Runtime::~Runtime() = default;
 void Runtime::check() const {
   if (owner != std::this_thread::get_id())
@@ -37,7 +44,7 @@ void Runtime::install(Scene s, Stamp v) {
 }
 // Back to tick 0 of the present scene without compiling it again.
 void Runtime::begin(Stamp v) {
-  backend = std::make_unique<Physics>(*fresh, v.world);
+  backend = std::make_unique<Physics>(*fresh, scene, v.world);
   latest = backend->observe(scene, v);
   cancelled = false;
   running = false;
@@ -78,7 +85,7 @@ std::vector<Handle> Runtime::apply(Stamp v, const std::vector<Edit> &edits) {
 }
 std::unique_ptr<Runtime> Runtime::clone() const {
   check();
-  auto copy = std::make_unique<Runtime>(cfg);
+  std::unique_ptr<Runtime> copy(new Runtime(cfg, unique()));
   auto s = scene;
   auto v = copy->latest.stamp;
   v.revision = latest.stamp.revision;
@@ -86,7 +93,7 @@ std::unique_ptr<Runtime> Runtime::clone() const {
     if (slot.entity && slot.entity->parent)
       slot.entity->parent->world = v.world;
   copy->scene = std::move(s);
-  copy->fresh = std::make_shared<const Physics>(*fresh, v.world);
+  copy->fresh = fresh; // begin takes a copy for the new world
   copy->begin(v);
   return copy;
 }
@@ -94,22 +101,18 @@ std::unique_ptr<Runtime> Runtime::fork() const {
   check();
   if (!latest.stamp.run)
     throw Conflict("start first");
-  auto copy = std::make_unique<Runtime>(cfg);
+  std::unique_ptr<Runtime> copy(new Runtime(cfg, unique()));
   auto world = copy->latest.stamp.world;
   copy->scene = scene;
   for (auto &slot : copy->scene)
     if (slot.entity && slot.entity->parent)
       slot.entity->parent->world = world;
-  copy->fresh = std::make_shared<const Physics>(*fresh, world);
-  copy->backend = std::make_unique<Physics>(*backend, world);
+  copy->fresh = fresh;
+  copy->backend = std::make_unique<Physics>(*backend, copy->scene, world);
   copy->latest = latest;
   copy->latest.stamp.world = world;
   copy->latest.stamp.run = unique();
-  for (auto &p : copy->latest.poses) {
-    p.id.world = world;
-    if (p.component.parent)
-      p.component.parent->world = world;
-  }
+  copy->backend->rename(copy->latest);
   copy->latest.events.clear();
   return copy;
 }

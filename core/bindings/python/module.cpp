@@ -49,7 +49,11 @@ PYBIND11_MODULE(_native, m) {
       .def_readwrite("dt", &Config::dt)
       .def_readwrite("substeps", &Config::substeps)
       .def_readwrite("seed", &Config::seed)
-      .def_readwrite("gravity", &Config::gravity);
+      .def_readwrite("gravity", &Config::gravity)
+      .def_readwrite("density", &Config::density)
+      .def_readwrite("viscosity", &Config::viscosity)
+      .def_readwrite("wind", &Config::wind)
+      .def_readwrite("grip", &Config::grip);
   py::class_<StaticMesh, std::shared_ptr<StaticMesh>>(m, "StaticMesh")
       .def(py::init([](Reals positions, Indices faces, Reals normals, Reals uv,
                        std::string material) {
@@ -99,6 +103,10 @@ PYBIND11_MODULE(_native, m) {
       .def_readwrite("weld", &Entity::weld)
       .def_readwrite("lower", &Entity::lower)
       .def_readwrite("damping", &Entity::damping)
+      .def_readwrite("stiffness", &Entity::stiffness)
+      .def_readwrite("rest", &Entity::rest)
+      .def_readwrite("armature", &Entity::armature)
+      .def_readwrite("wing", &Entity::wing)
       .def_readwrite("exclude", &Entity::exclude)
       .def_readwrite("kinematic", &Entity::kinematic)
       .def_readwrite("anchor", &Entity::anchor)
@@ -121,11 +129,12 @@ PYBIND11_MODULE(_native, m) {
   py::class_<Pose>(m, "Pose")
       .def_property_readonly("id", [](const Pose &v) { return v.id; })
       .def_property_readonly("component",
-                             [](const Pose &v) { return v.component; })
+                             [](const Pose &v) { return *v.component; })
       .def_property_readonly("local", [](const Pose &v) { return v.local; })
       .def_property_readonly("world", [](const Pose &v) { return v.world; })
       .def_property_readonly("velocity",
                              [](const Pose &v) { return v.velocity; })
+      .def_property_readonly("spin", [](const Pose &v) { return v.spin; })
       .def_property_readonly("angle", [](const Pose &v) { return v.angle; })
       .def_property_readonly("rate", [](const Pose &v) { return v.rate; })
       .def_property_readonly("effort", [](const Pose &v) { return v.effort; })
@@ -154,6 +163,9 @@ PYBIND11_MODULE(_native, m) {
       .def("velocities", [](const Snapshot &v) {
         return table(v.poses.size(), 3, [&](size_t i) { return v.poses[i].velocity.data(); });
       })
+      .def("spins", [](const Snapshot &v) { // rad/s in world axes
+        return table(v.poses.size(), 3, [&](size_t i) { return v.poses[i].spin.data(); });
+      })
       .def("joints", [](const Snapshot &v) { // angle, rate, effort, inertia
         return table(v.poses.size(), 4, [&](size_t i) { return &v.poses[i].angle; });
       })
@@ -170,7 +182,10 @@ PYBIND11_MODULE(_native, m) {
       .def_property_readonly("target", [](const Edit &v) { return v.target; })
       .def_property_readonly("value", [](const Edit &v) { return v.value; });
   py::class_<Force>(m, "Force")
-      .def(py::init<Handle, Vec>())
+      .def(py::init<Handle, Vec, Vec, bool>(), py::arg("body"), py::arg("newtons"),
+           py::arg("torque") = Vec{}, py::arg("own") = false)
+      .def_property_readonly("torque", [](const Force &v) { return v.torque; })
+      .def_property_readonly("own", [](const Force &v) { return v.own; })
       .def_property_readonly("body", [](const Force &v) { return v.body; })
       .def_property_readonly("newtons",
                              [](const Force &v) { return v.newtons; });
