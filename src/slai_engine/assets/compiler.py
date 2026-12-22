@@ -47,9 +47,10 @@ def compile_asset(doc, info, segments, identity):
             raise ValueError("image mismatch")
         textures.append(record)
         payload.extend(data)
+    worlds = doc.model.world_transforms()
     for obj in info.objects:
         oid = str(obj.id)
-        world = matrix(doc, oid)
+        world = matrix(worlds[oid], doc.unit)
         frame, linear = split(world)
         material = doc.material_of(oid) or {}
         material.pop("metadata", None)

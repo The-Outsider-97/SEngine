@@ -14,7 +14,9 @@ from .agents import Services
 def serve(sock, verify, fd, editable):
     authenticate(sock)
     session = Session()
-    verified = {}
+    from .documents import Verified
+
+    verified = Verified()
     services = None
     try:
         while True:

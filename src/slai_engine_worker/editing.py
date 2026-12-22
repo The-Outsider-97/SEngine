@@ -1,7 +1,7 @@
 """Apply one approved batch through the SGEO document API as a single revision."""
 
 import json
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from slai_engine.domain.contracts.asset import (
     Add,
@@ -79,7 +79,10 @@ def _material(doc, value):
 
 
 def _merge(doc, other, change, rig):
-    """Copy every object, material and image with new identities."""
+    """Copy every object, material and image with new identities.
+
+    A single root becomes the placed object itself. Several roots share a new group.
+    """
     if other is None or other.modifiers():
         raise EngineError("capability")
     spec = other.animation()
@@ -90,20 +93,27 @@ def _merge(doc, other, change, rig):
     before = metres(1, model.unit)
     model.convert_unit(doc.unit)
     scale = before / metres(1, doc.unit)
-    from src.utils.spatial_formats.common.ids import new_id
+    from src.utils.spatial_formats.common.transforms import compose
+
+    def new_id(old):
+        return str(uuid5(change.id, old))
 
     root = str(change.id)
-    operations = [{"op": "add", "id": root, "name": change.name, "transform": list(change.transform),
-                   "metadata": {SOURCE: change.source.model_dump(mode="json")}}]
-    images, materials, families = {}, {}, {}
+    origin = change.source.model_dump(mode="json")
     record = model.as_dict()
+    roots = [o["id"] for o in record["objects"] if not o.get("parent")]
+    operations = []
+    if len(roots) != 1:
+        operations.append({"op": "add", "id": root, "name": change.name,
+                           "transform": list(change.transform), "metadata": {SOURCE: origin}})
+    images, materials, families = {}, {}, {}
     for image in record["images"]:
-        images[image["id"]] = new_id()
+        images[image["id"]] = new_id(image["id"])
         operations.append({"op": "add_image", "id": images[image["id"]], "name": image["name"],
                            "data": model.image_bytes(image["id"])})
     for material in record["materials"]:
         old = material["id"]
-        materials[old] = new_id()
+        materials[old] = new_id(old)
         value = dict(material, id=materials[old])
         value["textures"] = {
             slot: dict(spec, image=images[spec["image"]])
@@ -111,10 +121,12 @@ def _merge(doc, other, change, rig):
         }
         operations.append({"op": "add_material", "value": value})
     for family in record["families"]:
-        families[family["id"]] = new_id()
+        families[family["id"]] = new_id(family["id"])
         operations.append({"op": "add_family", "value": dict(family, id=families[family["id"]])})
     objects = {o["id"]: o for o in record["objects"]}
-    names = {oid: new_id() for oid in objects}
+    names = {oid: new_id(oid) for oid in objects}
+    if len(roots) == 1:
+        names[roots[0]] = root
     ordered = []
     for oid in objects:
         chain = []
@@ -124,10 +136,14 @@ def _merge(doc, other, change, rig):
         ordered += reversed(chain)
     for oid in ordered:
         obj = objects[oid]
+        if roots == [oid]:
+            obj = dict(obj, name=change.name,
+                       transform=list(compose(change.transform, obj["transform"])),
+                       metadata={**(obj.get("metadata") or {}), SOURCE: origin})
         entry = {
             "id": names[oid],
             "name": obj["name"],
-            "parent": names[obj["parent"]] if obj.get("parent") else root,
+            "parent": names[obj["parent"]] if obj.get("parent") else root if len(roots) != 1 else None,
             "transform": obj["transform"],
             "metadata": obj.get("metadata") or {},
             "material": materials[obj["material"]] if obj.get("material") else None,
@@ -159,7 +175,7 @@ def _merge(doc, other, change, rig):
 
     base = rig or Rig()
     clips = tuple(
-        c.model_copy(update=dict(id=UUID(new_id()), tracks=tuple(map(moved, c.tracks)))) for c in incoming.clips
+        c.model_copy(update=dict(id=UUID(new_id(str(c.id))), tracks=tuple(map(moved, c.tracks)))) for c in incoming.clips
     )
     active = base.active
     if active is None and incoming.active:

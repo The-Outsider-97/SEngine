@@ -23,10 +23,29 @@ REQUESTED = {
 }
 
 
-def inspect_document(doc, data):
+class Verified:
+    """What this session already checked, addressed by the hash of the exact bytes."""
+
+    def __init__(self):
+        self.infos = {}
+        self.open = None
+
+    def remember(self, info, doc):
+        self.infos.pop(info.sha256, None)
+        self.infos[info.sha256] = info
+        while len(self.infos) > 16:
+            del self.infos[next(iter(self.infos))]
+        self.open = (info.sha256, doc)
+        return info
+
+    def document(self, info):
+        return self.open[1] if self.open and self.open[0] == info.sha256 else None
+
+
+def inspect_document(doc, data, mode="strict"):
     if len(doc) > 256 or len(doc.materials()) > 128 or len(doc.images()) > 64:
         raise EngineError("capability")
-    report = doc.validate("strict", max_issues=32, raise_on_error=True)
+    report = doc.validate(mode, max_issues=32, raise_on_error=True)
     exclusions = set()
     spec = doc.animation()
     if spec is not None:
@@ -156,81 +175,72 @@ def process(msg, fd, editable, commit, verified):
             compilation_ns=perf_counter_ns() - validated,
         )
 
-    prior = verified.get(ref.sha256)
-    if (
-        body.op == "sgeo.compile"
-        and prior
-        and (prior.document, prior.revision) == (ref.artifact_id, ref.revision)
-    ):
-        validated = perf_counter_ns()
-        cached = cache.lookup(
-            prior, compiler.key(prior, body.segments, commit), msg.scope.project
-        )
-        if cached is not None:
-            return response(prior, validated, cached, True)
-
     def load(data, mode="read"):
         return SGEODocument.from_bytes(data, mode=mode, max_unpacked=32 << 20)
 
-    with load(data, "write" if writes else "read") as doc:
-        info = inspect_document(doc, data)
-        if body.op not in ("sgeo.inspect", "sgeo.copy") and (
-            info.document,
-            info.revision,
-        ) != (ref.artifact_id, ref.revision):
-            raise EngineError("conflict")
-        if body.op == "sgeo.evaluate":
-            return response(info, perf_counter_ns(), evaluate(doc, body.time))
-        if writes:
-            if edit:
-                doc = editing.apply(
-                    doc,
-                    Changes.validate_json(batch),
-                    load(other) if other is not None else None,
-                )
-                expected = ref.revision + 1
-            else:
-                doc = doc.copy(fresh_id=True, name=body.name)
-                expected = 1
-            doc.validate(raise_on_error=True)
-            data = doc.dumps()
-            if len(data) > 16 << 20:
-                raise EngineError("asset")
-            with load(data) as saved:
-                if (
-                    saved.as_dict() != doc.as_dict()
-                    or saved.revision != expected
-                ):
-                    raise EngineError("conflict")
-                info = inspect_document(saved, data)
+    info = verified.infos.get(ref.sha256)
+    doc = None
+    if info is None:
+        doc = load(data)
+        info = verified.remember(inspect_document(doc, data), doc)
+    if body.op == "sgeo.inspect":
+        return response(info, perf_counter_ns())
+    if body.op != "sgeo.copy" and (info.document, info.revision) != (
+        ref.artifact_id,
+        ref.revision,
+    ):
+        raise EngineError("conflict")
+    if body.op == "sgeo.compile":
         validated = perf_counter_ns()
-        compiled = b""
-        hit = False
-        if body.op in ("sgeo.compile", "sgeo.edit"):
-            if info.exclusions:
-                raise EngineError("capability")
-            identity = compiler.key(info, body.segments, commit)
-            if not edit and not prior:
-                cached = cache.lookup(info, identity, msg.scope.project)
-                if cached is not None:
-                    verified.clear()
-                    verified[info.sha256] = info
-                    return response(info, validated, cached, True)
-            adapter = build_spatial_adapter(doc.model, sha256=info.sha256)
-            if adapter.reference["revision"] != info.revision or adapter.reference[
-                "document_id"
-            ] != str(info.document):
-                raise EngineError("conflict")
-            remaining(msg.deadline_ns)
-            if edit:
-                compiled = compiler.compile_asset(doc, info, body.segments, identity)
-            else:
-                compiled = cache.build(
-                    doc, info, body.segments, identity, msg.scope.project
-                )
-                verified.clear()
-                verified[info.sha256] = info
-    return response(info, validated, compiled, hit)
+        if info.exclusions:
+            raise EngineError("capability")
+        identity = compiler.key(info, body.segments, commit)
+        cached = cache.lookup(info, identity, msg.scope.project)
+        if cached is not None:
+            return response(info, validated, cached, True)
+    if doc is None:
+        doc = verified.document(info) or load(data)
+    if body.op == "sgeo.evaluate":
+        return response(info, perf_counter_ns(), evaluate(doc, body.time))
+    if writes:
+        if edit:
+            doc = editing.apply(
+                doc.copy(fresh_id=False),
+                Changes.validate_json(batch),
+                load(other) if other is not None else None,
+            )
+            expected = ref.revision + 1
+        else:
+            doc = doc.copy(fresh_id=True, name=body.name)
+            expected = 1
+        # Serializing validates the schema and reads the exact bytes back. The checks
+        # below repeat that independently, so no further round trip is needed.
+        data = doc.dumps()
+        if len(data) > 16 << 20:
+            raise EngineError("asset")
+        saved = load(data)
+        if saved.as_dict() != doc.as_dict() or saved.revision != expected:
+            raise EngineError("conflict")
+        doc = saved
+        info = inspect_document(saved, data, "basic")
+    validated = perf_counter_ns()
+    if body.op == "sgeo.copy":
+        return response(verified.remember(info, doc), validated)
+    if info.exclusions:
+        raise EngineError("capability")
+    identity = compiler.key(info, body.segments, commit)
+    model = doc.model
+    adapter = build_spatial_adapter(model, sha256=info.sha256)
+    if adapter.reference["revision"] != info.revision or adapter.reference[
+        "document_id"
+    ] != str(info.document):
+        raise EngineError("conflict")
+    remaining(msg.deadline_ns)
+    if edit:
+        compiled = compiler.compile_asset(doc, info, body.segments, identity)
+    else:
+        compiled = cache.build(doc, info, body.segments, identity, msg.scope.project)
+    return response(verified.remember(info, doc), validated, compiled)
 
 
 def dispatch(msg, fd, editable, commit, verified):

@@ -15,7 +15,7 @@ from ..utils.engine_errors import EngineError
 
 RECORD_LIMIT = 256 << 20
 PUSH_SECONDS = 0.2
-PUSH = (6.0, 12.0)  # metres per second squared
+PUSH = (10.0, 18.0)  # metres per second squared
 
 
 @dataclass(frozen=True)

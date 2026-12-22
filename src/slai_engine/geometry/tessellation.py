@@ -5,9 +5,9 @@ import numpy as np
 from ..domain.contracts.world import metres
 
 
-def matrix(doc, oid):
-    world = np.asarray(doc.world_transform(oid), dtype="<f8").reshape(4, 4).copy()
-    world[:3, 3] *= metres(1, doc.unit)
+def matrix(world, unit):
+    world = np.asarray(world, dtype="<f8").reshape(4, 4).copy()
+    world[:3, 3] *= metres(1, unit)
     if (
         not np.isfinite(world).all()
         or not np.array_equal(world[3], [0, 0, 0, 1])
