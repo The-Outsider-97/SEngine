@@ -284,7 +284,7 @@ class Viewport(QOpenGLWidget):
         if self.band:
             a, b = self.band
             p.setPen(QPen(QColor(theme.ACCENT), 1))
-            p.setBrush(QColor(47, 220, 199, 36))
+            p.setBrush(QColor(214, 179, 0, 36))
             p.drawRect(QRectF(a, b))
         self._draw_axes(p, w, h)
         if self.session.info is not None and not self.session.info.objects:
@@ -312,10 +312,10 @@ class Viewport(QOpenGLWidget):
             if np.linalg.norm(tip) > 0.12:
                 arrow(p, centre, end, colour, 2.0, 8)
             label = centre + tip * 47 if np.linalg.norm(tip) > 0.12 else centre + (12, -10)
-            p.setPen(QColor("#f2f5f7"))
+            p.setPen(QColor(theme.TEXT))
             p.drawText(QRectF(label[0] - 10, label[1] - 10, 20, 20), Qt.AlignmentFlag.AlignCenter, "XYZ"[i])
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#f2f5f7"))
+        p.setBrush(QColor(theme.TEXT))
         p.drawEllipse(QPointF(*centre), 3, 3)
 
     def pivots(self):
@@ -349,8 +349,8 @@ class Viewport(QOpenGLWidget):
         ids = list(spots)
         pixels, depth = self.camera.project(np.array([spots[i] for i in ids]), w, h)
         at = {i: (pixels[n], depth[n]) for n, i in enumerate(ids)}
-        teal = QColor("#35ead6")
-        p.setPen(round_pen(teal, 4))
+        bone = QColor(theme.ACCENT_INK)
+        p.setPen(round_pen(bone, 4))
         for a, b in links:
             if at[a][1] > 0 and at[b][1] > 0:
                 p.drawLine(QPointF(*at[a][0]), QPointF(*at[b][0]))
@@ -358,18 +358,18 @@ class Viewport(QOpenGLWidget):
             if d <= 0:
                 continue
             if oid in self.session.selection:
-                p.setPen(QPen(QColor("#ffb35c"), 2))
-                p.setBrush(QColor(255, 106, 40, 225))
+                p.setPen(QPen(QColor(theme.MARK), 2))
+                p.setBrush(QColor(36, 58, 85, 235))
                 p.drawEllipse(QPointF(*spot), 15, 15)
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor("#ffe2cc"))
+                p.setBrush(QColor(theme.MARK))
                 p.drawEllipse(QPointF(*spot), 5, 5)
             else:
-                p.setPen(QPen(teal, 2))
-                p.setBrush(QColor(20, 90, 88, 215))
+                p.setPen(QPen(bone, 2))
+                p.setBrush(QColor(70, 67, 41, 225))
                 p.drawEllipse(QPointF(*spot), 9, 9)
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(teal)
+                p.setBrush(bone)
                 p.drawEllipse(QPointF(*spot), 4, 4)
 
     def joint_at(self, x, y):
@@ -390,7 +390,7 @@ class Viewport(QOpenGLWidget):
         active = (self.drag["gizmo"].mode, self.drag["handle"]) if self.drag else self.hover
         for handle in gizmo.layout(self.camera, w, h):
             lit = (gizmo.mode, handle.name) == active
-            colour = QColor(theme.AMBER if lit else "#e8edf1")
+            colour = QColor(theme.ACCENT if lit else "#e8edf1")
             if handle.name in AXES and not lit:
                 colour = QColor(theme.AXIS[AXES.index(handle.name)])
             if handle.kind == "axis":
@@ -409,13 +409,13 @@ class Viewport(QOpenGLWidget):
                 p.drawPolyline(QPolygonF([QPointF(*q) for q in handle.points]))
             elif handle.kind == "plane":
                 axis = {"yz": 0, "zx": 1, "xy": 2}[handle.name]
-                fill = QColor(theme.AMBER if lit else theme.AXIS[axis])
+                fill = QColor(theme.ACCENT if lit else theme.AXIS[axis])
                 fill.setAlpha(150)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(fill)
                 p.drawPolygon(QPolygonF([QPointF(*q) for q in handle.points]))
             else:
-                p.setPen(QPen(QColor("#0d1620"), 1))
+                p.setPen(QPen(QColor(theme.WINDOW), 1))
                 p.setBrush(colour)
                 x, y = handle.points[0]
                 p.drawRect(QRectF(x - 5, y - 5, 10, 10))
@@ -429,7 +429,7 @@ class Viewport(QOpenGLWidget):
         tick = min(session.run_tick, run.tick)
         frame = run.frames[tick]
         rows = [(point, force, theme.ACCENT) for point, force, _, _ in run.touching(tick) or ()]
-        rows += [(frame[part][:3, 3], force, theme.AMBER) for part, force in run.pushed(tick)]
+        rows += [(frame[part][:3, 3], force, theme.MARK) for part, force in run.pushed(tick)]
         top = max([run.hardest, *(np.linalg.norm(f) for _, f, _ in rows)], default=0)
         if rows and top > 0:
             sizes = np.array([np.linalg.norm(f) for _, f, _ in rows])
@@ -467,12 +467,12 @@ class Viewport(QOpenGLWidget):
             *points, text = self.measurement
         if points:
             pixels, depth = self.camera.project(np.array(points), w, h)
-            p.setPen(QPen(QColor(theme.AMBER), 2))
+            p.setPen(QPen(QColor(theme.ACCENT), 2))
             if len(points) == 2 and (depth > 0).all():
                 p.drawLine(QPointF(*pixels[0]), QPointF(*pixels[1]))
                 if text:
                     label(p, *(pixels.mean(0) + (10, -10)), text)
-            p.setBrush(QColor(theme.AMBER))
+            p.setBrush(QColor(theme.ACCENT))
             for q in pixels[depth > 0]:
                 p.drawEllipse(QPointF(*q), 4, 4)
         if self.measuring is not None:
@@ -996,7 +996,7 @@ def label(p, x, y, text):
     width = metrics.horizontalAdvance(text) + 16
     box = QRectF(x, y - 11, width, 22)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(13, 22, 32, 225))
+    p.setBrush(QColor(*theme.SCRIM, 225))
     p.drawRoundedRect(box, 3, 3)
     p.setPen(QColor("#ffffff"))
     p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)

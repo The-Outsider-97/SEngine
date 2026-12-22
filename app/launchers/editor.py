@@ -49,7 +49,7 @@ def connection(prefs, link):
 def compose(folder, link, options=None):
     """Build the window on one preference folder. Returns (application, window)."""
     from PySide6.QtCore import QLocale
-    from PySide6.QtGui import QIcon, QSurfaceFormat
+    from PySide6.QtGui import QSurfaceFormat
     from PySide6.QtWidgets import QApplication
 
     from ..panels.console import Feed
@@ -77,8 +77,7 @@ def compose(folder, link, options=None):
     feed = Feed()
     logging.getLogger("sengine").addHandler(feed)
     session = Session(prefs, Connection(root, python, key, state), options)
-    icon = QIcon(str(Path(__file__).parents[1] / "resources" / "sengine.svg"))
-    window = Shell(session, prefs, feed, icon)
+    window = Shell(session, prefs, feed, theme.logo())
     geometry = prefs.layout("geometry")
     if not (geometry and window.restoreGeometry(geometry)):
         area = app.primaryScreen().availableGeometry()

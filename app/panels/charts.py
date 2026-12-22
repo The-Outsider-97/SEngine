@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QToolTip, QWidget
 from ..shell import theme
 
 # Checked for colour-blind separation and contrast against the panel colour.
-COLOURS = {"policy": "#1baf7a", "reference": "#c98500", "random": "#9085e9"}
+COLOURS = {"policy": "#b89b00", "reference": "#548fd2", "random": "#e66a93"}
 NAMES = {"policy": "Policy", "reference": "Reference", "random": "Random"}
 
 

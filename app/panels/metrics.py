@@ -46,7 +46,7 @@ class Plot(QWidget):
         p.setPen(QPen(QColor(theme.ACCENT), 2))
         p.drawPolyline(QPolygonF([QPointF(a, b) for a, b in zip(x, y)]))
         at = area.left() + self.session.run_tick / run.total * area.width()
-        p.setPen(QPen(QColor(theme.AMBER), 1))
+        p.setPen(QPen(QColor(theme.MARK), 1))
         p.drawLine(QPointF(at, area.top()), QPointF(at, area.bottom()))
 
 

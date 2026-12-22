@@ -25,6 +25,7 @@ if TOOLKIT:
 
     from slai_engine.assets import library
     from slai_engine.editor.launchers.editor import compose, connection, installed
+    from slai_engine.editor.shell import theme
     from slai_engine.editor.shell.dialogs import ConnectionDialog
     from slai_engine.editor.viewport.viewport_host import MIME
 
@@ -283,6 +284,18 @@ class Offline(EditorCase):
             w.key({"scene": Qt.Key.Key_1, "rigging": Qt.Key.Key_2, "simulation": Qt.Key.Key_3}[name], CTRL)
             self.assertEqual(shell.workspace.name, name)
             self.assertGreaterEqual(shell.viewport.width(), 320)
+
+    def test_logo(self):
+        """The packaged logo reaches the window and the taskbar in every size Windows asks for."""
+        icon = self.w.shell.windowIcon()
+        self.assertEqual({16, 32, 48, 256} - {s.width() for s in icon.availableSizes()}, set())
+        for dark in (False, True):
+            image = theme.logo(dark).pixmap(48, 48).toImage()
+            solid = [image.pixelColor(x, y) for x in range(48) for y in range(48)
+                     if image.pixelColor(x, y).alpha() > 200]
+            self.assertGreater(len(solid), 300)
+            yellow = np.mean([c.redF() - c.blueF() for c in solid])
+            (self.assertLess if dark else self.assertGreater)(yellow, 0.3)
 
     def test_accessible_controls(self):
         """Every control that takes focus has a name for screen readers."""

@@ -77,6 +77,10 @@ With this layout the editor finds SLAI, the worker and a single existing key by 
 
 One drag is one edit and one undo step. **Help > Keyboard and mouse** lists every shortcut. Panels can be resized, tabbed, floated and hidden. Each workspace remembers its own layout. **View > Panels** shows them again and **View > Reset layout** restores the default.
 
+### Look
+
+The window uses the dark colours that all SLAI applications share (`applications/tools/web/slai-ui.css` in SLAI). They are listed once, in [theme.py](../app/shell/theme.py). The logo comes from [assets](../assets): the yellow one in the taskbar, the white one in the dark title bar.
+
 ## Rigging
 
 The Rig Hierarchy lists joints and the parts between them. Any object can become a fixed, revolute or prismatic joint. Drag the blue ring to pose the selected joint. With a track in the current clip this sets a key at the current time, otherwise it changes the rest pose. Limits that would cut existing keys are refused. The **Reach** tool poses a whole chain: drag the move handle of its last part, or type a position in the Inspector. The chain goes as close as its limits allow and says how far it is off.

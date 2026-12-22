@@ -1,17 +1,21 @@
 """Colours, stylesheet and line icons for the editor. No state."""
 
 from functools import lru_cache
+from importlib.resources import as_file, files
 
 from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QImageReader, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
-WINDOW, TITLE, BAR, PANEL, HEADER = "#0d1620", "#0f1922", "#13202b", "#14202a", "#1a2834"
-FIELD, LINE, BORDER, HOVER = "#0f1922", "#22303c", "#364552", "#1f303d"
-TEXT, MUTED, DIM = "#d7dfe6", "#94a2af", "#5c6a76"
-ACCENT, SELECT, SELECT_LINE = "#2fdcc7", "#1c5b5b", "#2a7a77"
-RED, GREEN, BLUE, AMBER = "#ef5350", "#4cc94f", "#3b82f6", "#f2b233"
-AXIS = (RED, GREEN, BLUE)
+# The dark colours that every SLAI application shares: applications/tools/web/slai-ui.css, "soft" skin.
+WINDOW, TITLE, BAR, PANEL, HEADER = "#181b20", "#232730", "#232730", "#262a32", "#2f343e"
+FIELD, LINE, BORDER, HOVER = "#1d2026", "#39414e", "#424a58", "#39414e"
+TEXT, MUTED, DIM = "#e9ebf0", "#a3abb9", "#6b7383"
+ACCENT, ACCENT_INK, ON_ACCENT = "#d6b300", "#e6c93a", "#17140a"
+SELECT, SELECT_LINE = "#464329", "#8a7510"  # the accent over a panel, at 18% and as a quiet line
+DANGER, OK, MARK = "#ff8a80", "#6fd69a", "#7fb0ff"  # MARK sets a second thing apart from the accent
+SCRIM = (24, 27, 32)  # WINDOW, for see-through labels over the 3D view
+AXIS = ("#ef5350", "#4cc94f", "#3b82f6")  # X, Y and Z, as in other 3D tools
 
 # 24-unit outlines, drawn with round joins.
 PATHS = {
@@ -94,6 +98,18 @@ def icon(name, colour=TEXT, active=None):
     return out
 
 
+def logo(dark=False):
+    """The product's logo. The white one is made for dark surfaces, the yellow one works on any."""
+    name = "SEngine_Logo_Darkmode.ico" if dark else "SEngine_Logo.ico"
+    out = QIcon()
+    with as_file(files("slai_engine.editor.resources") / name) as path:
+        reader = QImageReader(str(path))
+        for i in range(reader.imageCount()):
+            reader.jumpToImage(i)
+            out.addPixmap(QPixmap.fromImage(reader.read()))
+    return out
+
+
 def swatch(rgb, size=30):
     """A flat chip for a linear colour."""
     image = QPixmap(size * 2, size * 2)
@@ -119,7 +135,7 @@ def apply(app, folder):
         (roles.Window, PANEL), (roles.WindowText, TEXT), (roles.Base, FIELD), (roles.AlternateBase, PANEL),
         (roles.Text, TEXT), (roles.Button, HEADER), (roles.ButtonText, TEXT), (roles.Highlight, SELECT),
         (roles.HighlightedText, "#ffffff"), (roles.ToolTipBase, HEADER), (roles.ToolTipText, TEXT),
-        (roles.PlaceholderText, MUTED), (roles.Link, ACCENT),
+        (roles.PlaceholderText, MUTED), (roles.Link, ACCENT_INK),
     ):
         palette.setColor(role, QColor(value))
     for role in (roles.Text, roles.WindowText, roles.ButtonText):
@@ -139,7 +155,7 @@ QMainWindow::separator {{ background: {WINDOW}; width: 6px; height: 6px; }}
 QMainWindow::separator:hover {{ background: {SELECT_LINE}; }}
 QToolTip {{ background: {HEADER}; color: {TEXT}; border: 1px solid {BORDER}; padding: 4px 6px; }}
 #titleBar {{ background: {TITLE}; border-bottom: 1px solid {LINE}; }}
-#product {{ font-size: 17px; font-weight: 600; color: #f0f4f7; }}
+#product {{ font-size: 17px; font-weight: 600; color: {TEXT}; }}
 #document {{ font-size: 14px; color: {TEXT}; }}
 #runtimeState {{ color: {MUTED}; }}
 #titleBar QToolButton {{ border: none; border-radius: 0; min-width: 46px; min-height: 36px; padding: 0; background: transparent; }}
@@ -165,19 +181,20 @@ QMenu::icon {{ padding-left: 6px; }}
 QToolButton {{ background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 5px 9px; color: {TEXT}; }}
 QToolButton:hover {{ background: {HOVER}; }}
 QToolButton:pressed {{ background: {SELECT}; }}
-QToolButton:checked {{ background: #163f42; border-color: {ACCENT}; color: #ffffff; }}
+QToolButton:checked {{ background: {SELECT}; border-color: {ACCENT}; color: #ffffff; }}
 QToolButton:disabled {{ color: {DIM}; }}
 QToolButton[framed="true"] {{ background: {HEADER}; border-color: {LINE}; }}
 QToolButton[framed="true"]:hover {{ background: {HOVER}; }}
-QToolButton[framed="true"]:checked {{ background: #163f42; border-color: {ACCENT}; }}
+QToolButton[framed="true"]:checked {{ background: {SELECT}; border-color: {ACCENT}; }}
 QToolButton::menu-indicator {{ image: none; }}
 #rule {{ background: {LINE}; }}
 QPushButton {{ background: {HEADER}; border: 1px solid {BORDER}; border-radius: 3px; padding: 6px 14px; color: {TEXT}; }}
 QPushButton:hover {{ background: {HOVER}; }}
 QPushButton:pressed {{ background: {SELECT}; }}
-QPushButton:default {{ border-color: {ACCENT}; }}
+QPushButton:default {{ background: {ACCENT}; border-color: {ACCENT}; color: {ON_ACCENT}; }}
+QPushButton:default:hover {{ background: {ACCENT_INK}; }}
 QPushButton:focus {{ border-color: {ACCENT}; }}
-QPushButton:disabled {{ color: {DIM}; border-color: {LINE}; }}
+QPushButton:disabled {{ background: {HEADER}; color: {DIM}; border-color: {LINE}; }}
 QDockWidget {{ background: {PANEL}; }}
 #dockTitle {{ background: {HEADER}; border: 1px solid {LINE}; border-bottom: 1px solid {LINE}; }}
 #dockTitle QLabel {{ font-size: 14px; font-weight: 600; }}
@@ -191,10 +208,10 @@ QTabBar::tab:hover {{ background: {HOVER}; }}
 QTabBar::tab:selected {{ border-bottom-color: {ACCENT}; color: #ffffff; }}
 QLineEdit, QAbstractSpinBox, QComboBox, QPlainTextEdit {{ background: {FIELD}; border: 1px solid {BORDER};
   border-radius: 2px; padding: 4px 6px; color: {TEXT}; selection-background-color: {SELECT_LINE}; min-height: 18px; }}
-QLineEdit:hover, QComboBox:hover, QAbstractSpinBox:hover {{ border-color: #4a5c6b; }}
+QLineEdit:hover, QComboBox:hover, QAbstractSpinBox:hover {{ border-color: {MUTED}; }}
 QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus, QPlainTextEdit:focus {{ border-color: {ACCENT}; }}
 QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled {{ color: {DIM}; border-color: {LINE}; background: {PANEL}; }}
-QLineEdit[invalid="true"] {{ border-color: {RED}; }}
+QLineEdit[invalid="true"] {{ border-color: {DANGER}; }}
 QComboBox::drop-down {{ width: 22px; border: none; }}
 QComboBox::down-arrow {{ image: url(@down@); width: 13px; height: 13px; }}
 QComboBox QAbstractItemView {{ background: {HEADER}; border: 1px solid {BORDER}; selection-background-color: {SELECT}; }}
@@ -214,24 +231,24 @@ QTreeView::branch:selected {{ background: {SELECT}; }}
 QTreeView::branch:has-children:closed {{ image: url(@right@); }}
 QTreeView::branch:has-children:open {{ image: url(@down@); }}
 QListView::item {{ border-radius: 3px; padding: 4px; }}
-QListView::item:selected {{ background: #163f42; border: 1px solid {SELECT_LINE}; color: #ffffff; }}
+QListView::item:selected {{ background: {SELECT}; border: 1px solid {SELECT_LINE}; color: #ffffff; }}
 QTableView {{ gridline-color: {LINE}; }}
 QHeaderView::section {{ background: {HEADER}; color: {MUTED}; border: none; border-right: 1px solid {LINE}; padding: 5px; }}
 #section {{ background: {HEADER}; border-top: 1px solid {LINE}; border-bottom: 1px solid {LINE}; }}
 #section QToolButton {{ font-size: 14px; font-weight: 600; border: none; padding: 7px 6px; text-align: left; }}
 #section QToolButton:hover {{ background: transparent; color: {ACCENT}; }}
 #note {{ color: {MUTED}; }}
-#error {{ color: {RED}; }}
+#error {{ color: {DANGER}; }}
 QScrollArea {{ background: {PANEL}; border: none; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 0; }}
 QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 0; }}
-QScrollBar::handle {{ background: #324250; border-radius: 4px; min-height: 28px; min-width: 28px; margin: 1px; }}
-QScrollBar::handle:hover {{ background: #45586a; }}
+QScrollBar::handle {{ background: {BORDER}; border-radius: 4px; min-height: 28px; min-width: 28px; margin: 1px; }}
+QScrollBar::handle:hover {{ background: {DIM}; }}
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ background: none; border: none; width: 0; height: 0; }}
-#overlay QComboBox {{ background: rgba(15, 25, 34, 225); }}
-#overlay QToolButton {{ background: rgba(15, 25, 34, 205); border-color: {LINE}; }}
-#overlay QToolButton:checked {{ background: #163f42; border-color: {ACCENT}; }}
-#banner {{ background: rgba(13, 22, 32, 205); border-radius: 3px; color: #ffffff; font-size: 14px; padding: 5px 12px; }}
+#overlay QComboBox {{ background: rgba(29, 32, 38, 225); }}
+#overlay QToolButton {{ background: rgba(29, 32, 38, 205); border-color: {LINE}; }}
+#overlay QToolButton:checked {{ background: {SELECT}; border-color: {ACCENT}; }}
+#banner {{ background: rgba(24, 27, 32, 205); border-radius: 3px; color: #ffffff; font-size: 14px; padding: 5px 12px; }}
 #status {{ background: {TITLE}; border-top: 1px solid {LINE}; }}
 #status QLabel {{ color: {TEXT}; }}
 QProgressBar {{ background: {FIELD}; border: 1px solid {BORDER}; border-radius: 2px; max-height: 8px; }}
@@ -243,7 +260,7 @@ QSplitter::handle {{ background: {LINE}; }}
 def _resources(folder):
     folder.mkdir(parents=True, exist_ok=True)
     sheet = STYLE
-    for name, colour in (("down", MUTED), ("up", MUTED), ("right", MUTED), ("check", WINDOW)):
+    for name, colour in (("down", MUTED), ("up", MUTED), ("right", MUTED), ("check", ON_ACCENT)):
         path = folder / f"{name}.png"
         pixmap(name, colour, 16).save(str(path))
         sheet = sheet.replace(f"@{name}@", path.as_posix())

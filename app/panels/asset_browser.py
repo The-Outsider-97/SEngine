@@ -89,7 +89,7 @@ class AssetBrowser(QWidget):
         """The thumbnail on a framed card, or a plain card while there is none."""
         ratio = 2
         out = QPixmap(SIZE * ratio)
-        out.fill(QColor("#1a2732"))
+        out.fill(QColor(theme.HEADER))
         p = QPainter(out)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         if image is not None:

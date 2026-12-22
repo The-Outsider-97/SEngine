@@ -33,7 +33,8 @@ packages = [
     "slai_engine.editor",
     "slai_engine.editor.launchers",
     "slai_engine.editor.panels",
-    "slai_engine.editor.shell",
+    "slai_engine.editor.resources",
+    "slai_engine.editor.resources", "slai_engine.editor.shell",
     "slai_engine.editor.viewport",
     "slai_engine.editor.workspaces",
     "slai_engine.editor.workspaces.experiment",
@@ -71,6 +72,7 @@ include-package-data = false
 "slai_engine.editor" = "app"
 "slai_engine.editor.launchers" = "app/launchers"
 "slai_engine.editor.panels" = "app/panels"
+"slai_engine.editor.resources" = "assets"
 "slai_engine.editor.shell" = "app/shell"
 "slai_engine.editor.viewport" = "app/viewport"
 "slai_engine.editor.workspaces" = "app/workspaces"
@@ -97,5 +99,5 @@ include-package-data = false
 
 [tool.setuptools.package-data]
 "slai_engine.configs" = ["*.yaml", "slai.lock.json"]
-"slai_engine.editor" = ["resources/sengine.svg"]
+"slai_engine.editor.resources" = ["*.ico"]
 "slai_engine.library" = ["index.json", "*/*.sgeo"]

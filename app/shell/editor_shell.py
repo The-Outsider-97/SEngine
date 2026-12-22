@@ -54,7 +54,7 @@ class TitleBar(QWidget):
         row.setContentsMargins(14, 0, 0, 0)
         row.setSpacing(0)
         mark = QLabel()
-        mark.setPixmap(window.windowIcon().pixmap(QSize(22, 22), window.devicePixelRatioF()))
+        mark.setPixmap(theme.logo(dark=True).pixmap(QSize(28, 28), window.devicePixelRatioF()))
         row.addWidget(mark)
         row.addSpacing(12)
         row.addWidget(QLabel("SEngine", objectName="product"))
@@ -855,7 +855,7 @@ class Shell(QMainWindow):
         self.facts.setText(("    |    " if simulation else "   •   ").join(facts))
         level = s.worker_state()[0]
         self.light.setVisible(simulation or level == "error")
-        colour = theme.RED if level == "error" else theme.AMBER if s.playing == "run" else theme.ACCENT
+        colour = theme.DANGER if level == "error" else theme.ACCENT if s.playing == "run" else theme.OK
         self.light.setStyleSheet(f"background: {colour}; border-radius: 6px;")
         editable, some = s.editable and not lab, bool(s.selection)
         shown = info is not None and not lab
@@ -906,7 +906,7 @@ class Shell(QMainWindow):
         self._place()
 
     def show_notice(self, level, text):
-        colour = {"error": theme.RED, "warning": theme.AMBER}.get(level, theme.MUTED)
+        colour = {"error": theme.DANGER, "warning": theme.ACCENT_INK}.get(level, theme.MUTED)
         self.notice.setStyleSheet(f"color: {colour};")
         self.notice.setText(text)
         self.notice.setToolTip(text)
