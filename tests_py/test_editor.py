@@ -319,7 +319,7 @@ class FirstStart(EditorCase):
         w.until(lambda: w.session.project is not None)
         model = w.base / "outside.sgeo"
         model.write_bytes(library.read("geometry/crate.sgeo"))
-        with mock.patch.object(ConnectionDialog, "exec", self.fill):
+        with mock.patch.object(ConnectionDialog, "exec", lambda dialog: self.fill(dialog)):
             w.shell.open_document(str(model))
             w.settle(True)
         self.assertEqual((w.session.path, self.asked), ("assets/outside.sgeo", 1))
