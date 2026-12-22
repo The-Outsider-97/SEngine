@@ -12,6 +12,7 @@ if test_editor.TOOLKIT:
     from slai_engine.assets import library
     from slai_engine.domain.contracts.asset import Rename
     from slai_engine.editor.shell.session import QUEUE
+    from slai_engine.utils.engine_helpers import atomic_write, canonical_bytes
 
 
 def renamed(session, name):
@@ -68,6 +69,28 @@ class Offline(test_editor.EditorCase):
         Project.create(self.w.base / name).close()
         self.assertTrue(self.s.open_project(self.w.base / name))
         return self.s.project
+
+    def test_a_project_reopens_while_its_last_edit_is_published(self):
+        """The new session starts at the revision that the old one wrote after it was closed."""
+        one = self.project("One")
+        before = one.manifest.revision
+
+        def work():
+            self.go.wait(20)
+            manifest = one.manifest.model_copy(update={"revision": before + 1})
+            atomic_write(one.root / "project.json", canonical_bytes(manifest.model_dump(mode="json")))
+            one.manifest = manifest
+
+        self.s.submit("Publish", work)
+        self.w.until(lambda: self.s.queue)
+        self.assertTrue(self.s.open_project(one.root))
+        self.s.cancel()  # does not skip it either
+        two = self.s.project
+        self.assertIsNot(two, one)
+        self.go.set()
+        self.w.settle(True)
+        self.assertEqual(two.validate().revision, before + 1)
+        self.assertFalse(any(level == "error" for level, _ in self.w.notes), self.w.notes)
 
     def test_f02_cleanup_runs_whatever_happens_next(self):
         one = self.project("One")

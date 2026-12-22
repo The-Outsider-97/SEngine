@@ -300,6 +300,8 @@ class Session(QObject):
             return False
         self.scope = object()
         self.project, self.documents = project, documents
+        # An edit of the project that just closed may still be publishing. This runs behind it.
+        self.submit("Read project", project.refresh, quiet=True, cleanup=True)
         self.prefs.remember(self.project.root)
         log.info("opened project %s", self.project.root)
         self.run_settings = self.prefs.run_settings(self.project.manifest.project)

@@ -63,6 +63,13 @@ class Project:
             raise EngineError("conflict")
         return self.manifest
 
+    def refresh(self):
+        """Read the revision again, before the first use, when a predecessor may have published."""
+        manifest = manifest_at(self.root)
+        if self.closed or manifest.project != self.manifest.project:
+            raise EngineError("conflict")
+        self.manifest = manifest
+
     def resolve(self, handle: Handle) -> bytes:
         if handle not in self.validate().artifacts:
             raise EngineError("permission")
