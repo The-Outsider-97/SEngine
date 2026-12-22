@@ -1,5 +1,7 @@
 """Key bindings and results that belong to a project."""
 
+import threading
+
 from ..domain.contracts.behavior import Binding, Bindings, Game
 from ..projects.records import Records
 from ..simulation.tasks import TASKS
@@ -30,6 +32,7 @@ class GameProject:
 
     def __init__(self, root, project):
         self.records = Records(root, "game", Game)
+        self._lock = threading.RLock()  # keys come from the interface, rounds from its background thread
         self.game = self.records.load("play") if "play" in self.records.names() else Game(project=project)
         if self.game.project != project:
             raise EngineError("project")
@@ -41,12 +44,14 @@ class GameProject:
         self.game = self.records.save("play", Game.model_validate({**self.game.__dict__, **values}))
 
     def bind(self, bindings):
-        others = tuple(b for b in self.game.bindings if b.task != bindings.task)
-        self._save(bindings=(*others, checked(bindings)))
+        with self._lock:
+            others = tuple(b for b in self.game.bindings if b.task != bindings.task)
+            self._save(bindings=(*others, checked(bindings)))
 
     def add(self, played):
         """Keep the newest rounds."""
-        self._save(rounds=(*self.game.rounds, played)[-ROUNDS:])
+        with self._lock:
+            self._save(rounds=(*self.game.rounds, played)[-ROUNDS:])
 
     def best(self, task):
         rounds = [r for r in self.game.rounds if r.parameters.task == task and r.score.success]

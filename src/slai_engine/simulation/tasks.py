@@ -24,6 +24,7 @@ class Task:
 
     environment: Environment
     parameters: type
+    watch = None  # called with the task after every native tick, for display only
 
     def __init__(self, parameters=None):
         self.settings = parameters or self.parameters()
@@ -64,6 +65,8 @@ class Task:
         for _ in range(self.environment.decision_ticks):
             self.snap = self.world.step(self.snap.stamp, 1, *self.commands(action))
             events += self.snap.events
+            if self.watch:
+                self.watch(self)
             if self.stop_tick(self.snap.events):
                 break
         self.events = [(e.tick, e.kind, self.name(e.a), self.name(e.b)) for e in events]
@@ -91,6 +94,7 @@ class Task:
         twin.snap = twin.world.snapshot()
         twin.rng = np.random.default_rng()
         twin.rng.bit_generator.state = self.rng.bit_generator.state
+        twin.watch = None
         twin.actions, twin.totals = list(self.actions), dict(self.totals)
         self.copied(twin)
         return twin

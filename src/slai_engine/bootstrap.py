@@ -84,6 +84,11 @@ def runtime(command, options, worker_options, ticks=None):
     if command == "schema":
         print(schema_bytes().decode())
         return 0
+    if command == "services":
+        from .api.contracts.services import SERVICES, VERSION
+
+        print(canonical_bytes(dict(version=VERSION, services=[s.describe() for s in SERVICES.values()])).decode())
+        return 0
     if command == "create":
         if not options["project"]:
             raise EngineError("project")
@@ -161,7 +166,7 @@ def run(argv=None):
     parser.add_argument(
         "command",
         nargs="?",
-        help="validate, version, schema, create, health, smoke, worker, player or editor. "
+        help="validate, version, schema, services, create, health, smoke, worker, player or editor. "
         "train, experiment, play, policies and reproduce have their own --help",
     )
     for flag in ("slai-root", "worker-python", "state-dir", "key-file"):

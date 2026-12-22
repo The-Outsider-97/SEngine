@@ -11,6 +11,7 @@ from slai_engine.api.contracts.responses import (
     Measurement,
     Prediction,
 )
+from slai_engine.api.contracts.services import permitted
 from slai_engine.api.transport.client import remaining
 from slai_engine.utils.engine_errors import EngineError
 from slai_engine.utils.engine_helpers import canonical_bytes, digest
@@ -277,24 +278,21 @@ class Services:
 
     def dispatch(self, msg):
         op = msg.body.op
+        service = permitted(msg.body, self.mode)
+        if service is None:
+            raise EngineError("permission")
         if op == "health":
             if self.caps["spatial.distance"].status == "ready":
                 self.check_gate()
             return self.health(op)
         if op == "simulation.rollout":
             return self.rollout(msg)
-        if op.startswith("learning.") and op != "learning.train":
-            if self.learning is None:
-                raise EngineError("capability" if self.mode in ("lab", "train") else "permission")
-            return self.learning.dispatch(msg)
-        if op in ("simulation.study", "simulation.sample", "simulation.analyse"):
-            if self.studies is None:
-                raise EngineError("capability" if self.mode in ("lab", "train") else "permission")
-            return self.studies.dispatch(msg)
-        if op != "spatial.distance":
-            raise EngineError("permission")
-        if self.caps[op].status != "ready":
+        if self.caps[service.capability].status != "ready":
             raise EngineError("capability")
+        if service.provider == "LearningAgent":
+            return self.learning.dispatch(msg)
+        if service.capability == "simulation.study":
+            return self.studies.dispatch(msg)
         points = msg.body.model_dump(mode="json", include={"source", "target"})
         verify_points(msg, points)
         return self.measure(msg, points)

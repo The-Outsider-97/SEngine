@@ -47,6 +47,11 @@ class Lab:
             raise EngineError("capability")
         return worker
 
+    @property
+    def process(self):
+        """The present worker for status displays, or None before the first job."""
+        return self._worker
+
     def capabilities(self):
         """What the running worker proved, or None before the first job."""
         worker = self._worker
@@ -101,14 +106,14 @@ class Lab:
 
     def close(self, timeout=20):
         """Stop jobs, then the worker. Unsaved learning is lost, saved versions stay."""
-        for job in (self.trainer, self.runner):
-            if job is not None and job.active:
-                job.stop()
+        busy = [job for job in (self.trainer, self.runner) if job is not None and job.active]
+        for job in busy:
+            job.stop()
         with self._lock:
             self.closed = True
             worker, self._worker = self._worker, None
-        if worker is not None:
-            worker.cancel()
+        if worker is not None and busy:
+            worker.cancel()  # do not wait for the answer that a job is waiting for
         done = all(job.join(timeout) for job in (self.trainer, self.runner) if job is not None)
         if worker is not None:
             worker.stop()

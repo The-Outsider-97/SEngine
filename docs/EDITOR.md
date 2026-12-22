@@ -2,7 +2,7 @@
 
 ![Scene workspace](qualification/editor-06/scene.png)
 
-One window with Scene, Rigging and Simulation workspaces. They share one project, one selection, one undo history, one 3D view and one SLAI worker. Training, Game and Experiment stay disabled because this release has no services for them.
+One window with six workspaces. Scene, Rigging and Simulation share one project, one selection, one undo history, one 3D view and one SLAI worker. Training, Game and Experiment share the project's lab: registered tasks with their own native worlds and a second SLAI worker process. See the [training guide](TRAINING.md).
 
 ## Install on Windows
 
@@ -19,9 +19,11 @@ py -3.12 -m venv "$base\worker"
 & "$base\editor\Scripts\python" -m pip wheel --no-deps . -w "$base\dist"
 $wheel = (Get-ChildItem "$base\dist\sengine-*.whl").FullName
 & "$base\editor\Scripts\python" -m pip install "$wheel[editor]" pydantic==2.13.4 PyYAML==6.0.3
-& "$base\worker\Scripts\python" -m pip install $wheel -r requirements-worker.txt
+& "$base\worker\Scripts\python" -m pip install $wheel -r requirements-training.txt
 & "$base\editor\Scripts\sengine" editor
 ```
+
+`requirements-training.txt` adds PyTorch, OpenCV and Gymnasium, which SLAI's Learning Agent imports. Without training you can use the smaller `requirements-worker.txt`. The Training workspace then names the missing package.
 
 On Linux follow the [worker setup](SLAI_INTEGRATION.md) and add `[editor]` to the wheel in the editor environment.
 
@@ -56,7 +58,8 @@ On first start open **SLAI connection**. Choose the SLAI folder, the Python of t
 | F, Home | Frame the selection, whole scene |
 | Space, period, comma | Play or pause, next, previous |
 | K | Add a key |
-| Ctrl+1, 2, 3 | Workspaces |
+| Ctrl+1 to Ctrl+6 | Workspaces |
+| F5, F6, Shift+F5 | Start, pause and stop the run, job or round |
 | F11 | Large viewport |
 
 One drag is one edit and one undo step. **Help > Keyboard and mouse** lists every shortcut. Panels can be resized, tabbed, floated and hidden. Each workspace remembers its own layout. **View > Panels** shows them again and **View > Reset layout** restores the default.
@@ -78,12 +81,22 @@ Every tick is recorded. Drag the replay marker to look back. **Run** continues f
 
 An object without its own collider uses the box around its mesh in the rest pose. Collider outlines show what the solver uses.
 
+## Training, Game and Experiment
+
+These workspaces show a task world instead of the open document. Nothing in them changes a scene. What you see are the simulated colliders at the poses that the physics engine computed.
+
+- **Training**: allow training, set the task, the budget and the learner, then press **Train**. The curves come from finished episodes. The view replays the first episode of each evaluation. Select a saved version to compare it, replay it, roll back to it or continue from it.
+- **Game**: play a round yourself, or let a saved policy or the reference controller act. Click a key field and press a key to change it. **Ask Simulation Agent** pauses the round and ranks every legal action. **Accept proposal** executes the best one, once, if the world has not moved.
+- **Experiment**: compare controllers, sweep a parameter, measure sensitivity or draw random starts. **Reproduce** repeats the recorded first episode and compares its final state.
+
+Closing a project with a running job asks first. Saved versions stay.
+
 ## SLAI worker
 
-The status bar shows the observed state of the worker process. If it stops, the next operation starts it once more. After a second failure use **Project > Restart SLAI worker**. **Cancel** ends the operation in progress. The document then keeps either its old or its complete new revision. Measure distance asks the governed Spatial agent for the result.
+The status bar shows the observed state of the worker process. The lab's own process starts with the first job, which takes 10 to 15 s. If it stops, the next operation starts it once more. After a second failure use **Project > Restart SLAI worker**. **Cancel** ends the operation in progress. The document then keeps either its old or its complete new revision. Measure distance asks the governed Spatial agent for the result.
 
 ## Files outside the project
 
 `~/.sengine/editor` holds preferences, thumbnails, the log and a key made in the dialog. `~/.sengine/workers` holds private worker state per project.
 
-Known limits are listed in the [qualification record](qualification/editor-06.md).
+Known limits are listed in the [editor](qualification/editor-06.md) and [training](qualification/training-07.md) qualification records.

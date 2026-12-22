@@ -9,7 +9,7 @@ from applications.tools.storage import Pref, Prefs
 from ...domain.contracts.simulation import RunSettings
 
 LONG = 1 << 18
-WORKSPACES = ("scene", "rigging", "simulation")
+WORKSPACES = ("scene", "rigging", "simulation", "training", "game", "experiment")
 SCHEMA = {
     "recent": Pref(str, max_len=LONG),
     "projects": Pref(str, max_len=LONG),

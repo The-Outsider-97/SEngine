@@ -206,7 +206,7 @@ def play(args):
                 job.stop()
         done = game.finish()
         service.game.add(done)
-        say(event="result", driver=done.driver, decisions=dict(game.decisions), **done.score.model_dump())
+        say(event="result", driver=done.driver, actions=dict(game.decisions), **done.score.model_dump())
     return 0
 
 

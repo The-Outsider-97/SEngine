@@ -1,0 +1,5 @@
+# Adds learning to the worker environment. SLAI's Learning Agent imports all three packages.
+-r requirements-worker.txt
+torch==2.16.0
+opencv-python-headless==5.1.0.95
+gymnasium==1.4.0

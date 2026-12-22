@@ -187,7 +187,6 @@ class Analysis(Contract):
         return self
 
 
-LAB = (LearningStart, LearningStep, LearningSave, LearningRestore, LearningStatus, Study, Sampling, Analysis)
 
 
 class Request(Header):

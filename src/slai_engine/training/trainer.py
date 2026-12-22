@@ -55,6 +55,7 @@ class Progress:
     rejected: int = 0
     seconds: float = 0.0
     counts: dict = field(default_factory=dict)
+    shown: tuple = ()  # (policy step, split, seed, actions) of the newest evaluation's first episode
 
 
 class Trainer:
@@ -88,6 +89,11 @@ class Trainer:
     @property
     def active(self):
         return self.progress.state in ACTIVE
+
+    @property
+    def held(self):
+        """Whether the operator asked for a pause."""
+        return not self._free.is_set()
 
     def pause(self):
         self._free.clear()
@@ -216,6 +222,7 @@ class Trainer:
         batch = self.lanes.run(self.job, self.spec.evaluation(split), "evaluate", self._gate)
         if batch.updates or self.job.policy != before:
             raise EngineError("internal")
+        self._report(shown=(before.step, split, batch.scores[0].seed, batch.actions[0]))
         return Evaluation(controller="policy", split=split, scenario=self.scenario, policy=before,
                           scores=tuple(batch.scores))
 
@@ -275,7 +282,7 @@ class Trainer:
         chosen = self.registry.policy(self.model).best
         if chosen.checkpoint.policy.parameter_hash != self.job.policy.parameter_hash:
             self._restore(chosen.checkpoint.version)
-        self._report(state="evaluating")
+        self._report(state="evaluating", message=f"Selected {chosen.checkpoint.version[:9]} on the fixed seeds.")
         seeds = self.spec.evaluation("held-out")
         found = (self.evaluate("held-out"),
                  *(baseline(self.spec.parameters, name, "held-out", seeds) for name in ("random", "reference")))

@@ -13,6 +13,10 @@ Choices in use: Python 3.10 to 3.12, C++20 and CMake, pybind11 and MuJoCo ([deci
 | [Viewport](../app/viewport/viewport_host.py), [renderer](../app/viewport/renderer.py) | Drawing, picking and gestures |
 | [Documents](../api/endpoints/documents.py), [rig edits](../src/slai_engine/rigging/rig_editor.py), [runs](../src/slai_engine/simulation/run.py) | Application services without a toolkit |
 | [Worker](../src/slai_engine_worker) | SGEO authority and SLAI agents |
+| [Tasks](../src/slai_engine/simulation/tasks.py), [recordings](../src/slai_engine/simulation/recording.py) | Registered decision tasks on native worlds |
+| [Lab](../api/endpoints/jobs.py), [trainer](../src/slai_engine/training/trainer.py), [experiments](../src/slai_engine/experiments/runner.py), [play](../src/slai_engine/games/play_session.py) | Jobs that the editor, the command line and Python share |
+| [Studio](../app/shell/studio.py), [task view](../app/viewport/stage_view.py) | Connects the lab to the window. Holds no results of its own |
+| [Service list](../api/contracts/services.py) | Every worker operation with provider and authority |
 | [Native runtime](../core) | Physics and rig evaluation |
 
 [host.py](../utils/host.py) holds every difference between Linux and Windows for private files, locks and the worker process.
@@ -43,7 +47,7 @@ Only these three fields are project-writable. Each file requires integer schema_
 | engine | units m, cm or mm, default m. log_level DEBUG, INFO, WARNING or ERROR, default INFO. asset_root assets, cache_root cache, recovery_root recovery |
 | rendering / physics | backend disabled. Recognized bgfx / jolt requests fail with capability |
 | simulation | step_seconds 1/60, finite and greater than zero up to 1 |
-| training | enabled false. True requests an unavailable capability. workers 1, integer 1–64 bounded by security.max_workers |
+| training | enabled false. True allows training for this host without the switch in the editor. workers 1, integer 1–64 bounded by security.max_workers |
 | security | max_workers 4, integer 1–64. timeout_seconds 30, finite and greater than zero up to 3600 |
 | [Integration lock](../configs/slai.lock.json) | Bundled strict JSON only. Repository, branch, revision, Python range and SGEO version must match the qualified contract. verified_on must be a calendar date |
 

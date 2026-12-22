@@ -32,7 +32,8 @@ SHORTCUTS = """
 <tr><td><b>. and ,</b></td><td>Next and previous key or tick</td></tr>
 <tr><td><b>K</b></td><td>Add a key at the current time</td></tr>
 <tr><td><b>H</b></td><td>Hide or show in the view</td></tr>
-<tr><td><b>Ctrl+1 / 2 / 3</b></td><td>Scene, Rigging, Simulation</td></tr>
+<tr><td><b>F5 / F6 / Shift+F5</b></td><td>Start, pause or stop the run, job or round</td></tr>
+<tr><td><b>Ctrl+1 to Ctrl+6</b></td><td>Scene, Rigging, Simulation, Training, Game, Experiment</td></tr>
 <tr><td><b>F11</b></td><td>Large viewport</td></tr>
 </table>
 """

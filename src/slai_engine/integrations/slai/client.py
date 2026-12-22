@@ -11,8 +11,9 @@ from enum import Enum
 from pathlib import Path
 from uuid import uuid4
 
-from ...api.contracts.requests import LAB, Control, Distance, Request, Rollout, Scope
+from ...api.contracts.requests import Control, Distance, Document, Request, Rollout, Scope
 from ...api.contracts.responses import Failure, Health
+from ...api.contracts.services import permitted
 from ...api.events.event_types import Event
 from ...api.transport.client import receive, send
 from ...utils import host
@@ -24,6 +25,7 @@ from .governance import environment
 log = logging.getLogger("sengine.worker")
 
 EXIT_SECONDS = 10
+QUEUE_SECONDS = 120  # how long one lab caller waits for the others
 
 
 class State(str, Enum):
@@ -223,14 +225,14 @@ class Worker:
 
     def call(self, body: Distance | Rollout | Control, timeout=None):
         # Lab callers share the session and take turns. Others must not overlap.
-        if not self.busy.acquire(self.lab, *([self.timeout] if self.lab else [])):
+        if not self.busy.acquire(self.lab, *([QUEUE_SECONDS] if self.lab else [])):
             raise EngineError("conflict")
         try:
-            if (
-                self.state not in (State.READY, State.DEGRADED)
-                or not isinstance(body, (Distance, Rollout, Control, *(LAB if self.lab else ())))
-                or body.op == "stop"
-            ):
+            service = permitted(body, self.mode)
+            # The two closed operations travel too, so that the worker's own refusal stays testable.
+            closed = isinstance(body, Control) and body.op in ("learning.train", "document.write")
+            if (self.state not in (State.READY, State.DEGRADED) or isinstance(body, Document)
+                    or not (closed or service)):
                 raise EngineError("permission")
             if not self.lab and self.project.validate().revision != self.scope.revision:
                 raise EngineError("conflict")
@@ -243,7 +245,10 @@ class Worker:
                     or self.project.resolve(body.artifact) != points
                 ):
                     raise EngineError("permission")
-            return self._exchange(body, timeout or self.timeout)
+            reply = self._exchange(body, timeout or service and service.seconds or self.timeout)
+            if service and type(reply) is not service.reply:
+                raise EngineError("transport")
+            return reply
         except BaseException as exc:
             # The worker keeps its session after these refusals.
             refused = ("permission", "capability", *(("conflict", "asset") if self.lab else ()))

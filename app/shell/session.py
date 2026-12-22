@@ -34,6 +34,7 @@ from ...settings import load_settings
 from ...simulation.run import Run
 from ...utils.engine_errors import EngineError, classify
 from ...utils.engine_helpers import atomic_write, digest, project_path
+from .studio import Studio
 
 log = logging.getLogger("sengine.editor")
 
@@ -102,6 +103,7 @@ class Session(QObject):
         self.watch.timeout.connect(self._watch)
         self.watch.start()
         self._last_state = None
+        self.studio = Studio(self)
 
     def _clear(self):
         self.handle = self.info = self.asset = self.path = self.saved = None
@@ -225,6 +227,7 @@ class Session(QObject):
     def configure(self, link):
         self.link = link
         self.connection.emit()
+        self.studio.changed.emit()
         if self.project and not link.missing():
             self.submit("Start SLAI worker", self._renew, lambda _: self._resume_document())
 
@@ -265,6 +268,7 @@ class Session(QObject):
         self.prefs.remember(self.project.root)
         log.info("opened project %s", self.project.root)
         self.run_settings = self.prefs.run_settings(self.project.manifest.project)
+        self.studio.open(self.project)
         self.opened.emit()
         self.files.emit()
         if self.link.missing():
@@ -288,7 +292,7 @@ class Session(QObject):
             return
         self.stop()
         self.epoch += 1
-        documents, project = self.documents, self.project
+        documents, project, end_jobs = self.documents, self.project, self.studio.release()
         if self.queue:
             self.worker.cancel()
         self.project = self.documents = self.worker = None
@@ -296,6 +300,7 @@ class Session(QObject):
 
         def work():
             try:
+                end_jobs()
                 documents.close()
             finally:
                 project.close()
@@ -311,6 +316,7 @@ class Session(QObject):
         self.watch.stop()
         self.close_project()
         self.pool.shutdown(wait=True)
+        self.studio.shutdown()
 
     def sgeo_files(self):
         if self.project is None:
