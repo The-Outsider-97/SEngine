@@ -25,6 +25,16 @@ $wheel = (Get-ChildItem "$base\dist\sengine-*.whl").FullName
 
 `requirements-training.txt` adds PyTorch, OpenCV and Gymnasium, which SLAI's Learning Agent imports. Without training you can use the smaller `requirements-worker.txt`. The Training workspace then names the missing package.
 
+To update, close the editor, get the new source, build the wheel and install it over the old one. The version number stays the same between development builds, so pip replaces the files only with `--force-reinstall`:
+
+```powershell
+& "$base\editor\Scripts\python" -m pip wheel --no-deps . -w "$base\dist"
+$wheel = (Get-ChildItem "$base\dist\sengine-*.whl").FullName
+& "$base\editor\Scripts\python" -m pip install --no-deps --force-reinstall $wheel
+& "$base\worker\Scripts\python" -m pip install --no-deps --force-reinstall $wheel
+& "$base\worker\Scripts\python" -m pip install -r requirements-training.txt
+```
+
 On Linux follow the [worker setup](SLAI_INTEGRATION.md) and add `[editor]` to the wheel in the editor environment.
 
 On first start open **SLAI connection**. Choose the SLAI folder, the Python of the worker environment and a Governance key file. **Create a new key** writes a private one. Keep the key with the worker state: Governance records depend on it. The same values can come from the command line:
