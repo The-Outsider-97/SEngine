@@ -285,7 +285,7 @@ class Viewport(QOpenGLWidget):
                        "Empty scene. Drag an asset here or use File > Import SGEO.")
         elif self.session.info is None:
             p.setPen(QColor(theme.MUTED))
-            text = "Opening document…" if self.session.job else "No document is open."
+            text = "Opening document…" if self.session.job else "No document is open. Double-click a file in the Asset Browser."
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, text)
 
     def _draw_axes(self, p, w, h):
