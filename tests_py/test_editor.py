@@ -42,6 +42,7 @@ class Window:
         key = self.base / "governance.key"
         if not key.exists():
             key.write_text(secrets.token_hex(32))
+            key.chmod(0o600)
         link = dict(
             slai_root=Path(os.environ["SLAI_ROOT"]), worker_python=Path(os.environ["SLAI_WORKER_PYTHON"]),
             key_file=key, state_dir=self.base / "state",
