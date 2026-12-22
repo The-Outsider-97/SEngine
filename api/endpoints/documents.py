@@ -1,11 +1,13 @@
 """Host-side document session. No caller path is sent to SLAI."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Lock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from ...assets.catalog import register
-from ...commands.dispatcher import commit
+from ...commands.dispatcher import authorize, commit, restore
+from ...commands.transactions import History
 from ...domain.contracts.asset import ArtifactRef
 from ...domain.contracts.project import Handle
 from ...geometry.document_client import exchange
@@ -23,52 +25,94 @@ class Documents:
         self.guard = Lock()
         self.pending = None
         self.closed = False
-        self.undo_stack = []
-        self.redo_stack = []
+        self.history = History()
+        self.latest = (None, None)
 
     def _start(self):
         if self.closed:
             raise EngineError("conflict")
         manifest = self.project.validate()
-        if self.worker.process and self.worker.scope.revision != manifest.revision:
-            self.worker.stop()
         self.worker.start()
         return manifest
 
     def inspect_file(self, relative, *, adopt=False):
         if adopt and not self.worker.edit_documents:
             raise EngineError("permission")
-        path = project_path(self.project.root, relative, file=True)
+        data = self.read(project_path(self.project.root, relative, file=True))
+        info = self.inspect_bytes(data)
+        if not adopt:
+            return info
+        return publish(self.project, None, info, data)
+
+    @staticmethod
+    def read(path):
+        """Bytes of one SGEO file chosen by the operator, inside the project or not."""
         if path.suffix.lower() != ".sgeo":
             raise EngineError("asset")
         with regular_input(path, limit=16 << 20) as (stream, stat):
             if stat.st_nlink != 1:
                 raise EngineError("permission")
-            data = stream.read((16 << 20) + 1)
+            return stream.read((16 << 20) + 1)
+
+    def _stage(self, data, info=None):
+        """Address bytes that the project does not hold, for this session only."""
         m = self._start()
-        stage = Handle(
+        return Handle(
             project=m.project,
             revision=m.revision,
             producer=self.project.run,
             size=len(data),
-            reference=ArtifactRef(artifact_id=uuid4(), revision=1, sha256=digest(data)),
+            reference=ArtifactRef(
+                artifact_id=info.document if info else uuid4(),
+                revision=info.revision if info else 1,
+                sha256=digest(data),
+            ),
         )
-        reply, _, _ = exchange(
-            self.worker, Document(op="sgeo.inspect", artifact=stage), import_data=data
+
+    def inspect_bytes(self, data):
+        return exchange(
+            self.worker,
+            Document(op="sgeo.inspect", artifact=self._stage(data)),
+            import_data=data,
+        ).info
+
+    def preview(self, data, segments=16):
+        """Compile a file without adopting it, for thumbnails and drag previews."""
+        info = self.inspect_bytes(data)
+        reply = exchange(
+            self.worker,
+            Document(op="sgeo.compile", artifact=self._stage(data, info), segments=segments),
+            import_data=data,
         )
-        if not adopt:
-            return reply.info
-        return publish(self.project, None, reply.info, data)
+        return register(reply.info, reply.payload, segments, self.worker.hello.commit)
+
+    def copy(self, data, name, *, approved=False):
+        """Adopt a copy with its own identity, at revision one."""
+        authorize(self.worker, approved)
+        reply = exchange(
+            self.worker,
+            Document(op="sgeo.copy", artifact=self._stage(data), name=name),
+            import_data=data,
+        )
+        return publish(self.project, None, reply.info, reply.source)
+
+    def evaluate(self, handle, time):
+        """SLAI's own animated pose, in document units, keyed by object."""
+        self._start()
+        reply = exchange(
+            self.worker, Document(op="sgeo.evaluate", artifact=handle, time=float(time))
+        )
+        return {
+            UUID(oid): (tuple(pose["world"]), pose["visible"])
+            for oid, pose in json.loads(reply.payload).items()
+        }
 
     def inspect(self, handle):
         self._start()
-        return exchange(self.worker, Document(op="sgeo.inspect", artifact=handle))[
-            0
-        ].info
+        return exchange(self.worker, Document(op="sgeo.inspect", artifact=handle)).info
 
     def save(self, handle, relative, *, expected=None, approved=False):
-        if not self.worker.edit_documents or approved is not True:
-            raise EngineError("permission")
+        authorize(self.worker, approved)
         info = self.inspect(handle)
         if (info.document, info.revision) != (
             handle.reference.artifact_id,
@@ -87,15 +131,15 @@ class Documents:
         check()
         if head(m, handle.reference.artifact_id) != handle:
             raise EngineError("conflict")
-        reply, _, blob = exchange(
+        reply = exchange(
             self.worker, Document(op="sgeo.compile", artifact=handle, segments=segments)
         )
         check()
-        asset = register(reply.info, blob, segments, self.worker.hello.commit)
+        asset = register(reply.info, reply.payload, segments, self.worker.hello.commit)
         check()
         if self.project.validate() != m or self.worker.cancelled.is_set():
             raise EngineError("conflict")
-        return asset, reply
+        return asset, reply.result
 
     def submit(self, handle, segments=32):
         with self.guard:
@@ -113,32 +157,34 @@ class Documents:
                 self.signal.set()
                 self.worker.cancel()
 
-    def edit(self, handle, changes, *, approved=False):
-        self._start()
-        updated, undo = commit(self.worker, handle, tuple(changes), approved)
-        self.undo_stack.append((updated, undo))
-        self.redo_stack.clear()
-        return updated
+    def _committed(self, result):
+        self.latest = result
+        self.history.prune(self.project.manifest.artifacts)
+        return result[0]
 
-    def _restore(self, src, dst, approved):
-        if not src:
-            raise EngineError("conflict")
+    def edit(self, handle, changes, *, approved=False, merge=None):
+        """One batch, one revision, one undo step. `merge` holds the bytes to import."""
+        authorize(self.worker, approved)
         self._start()
-        handle, changes = src[-1]
-        updated, inverse = commit(self.worker, handle, changes, approved)
-        src.pop()
-        for i in reversed(range(len(src))):
-            if src[i][0].reference.artifact_id == updated.reference.artifact_id:
-                src[i] = (updated, src[i][1])
-                break
-        dst.append((updated, inverse))
-        return updated
+        other = self._stage(merge) if merge is not None else None
+        result = commit(
+            self.worker, handle, tuple(changes), approved, other=other, other_data=merge
+        )
+        self.history.record(handle, result[0])
+        return self._committed(result)
+
+    def _restore(self, stack, approved):
+        self._start()
+        current, target = self.history.next(stack)
+        result = restore(self.worker, current, target, approved)
+        self.history.moved(stack, result[0])
+        return self._committed(result)
 
     def undo(self, *, approved=False):
-        return self._restore(self.undo_stack, self.redo_stack, approved)
+        return self._restore(self.history.undo, approved)
 
     def redo(self, *, approved=False):
-        return self._restore(self.redo_stack, self.undo_stack, approved)
+        return self._restore(self.history.redo, approved)
 
     def close(self):
         self.closed = True

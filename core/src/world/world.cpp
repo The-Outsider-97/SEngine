@@ -41,7 +41,9 @@ void validate(const Scene &scene, Id world) {
               throw Error("invalid vertex");
       } else if (!e.hull.empty())
         throw Error("unexpected vertices");
-      if (e.shape == "none" && (e.mass || e.trigger || e.hinge))
+      if (e.kinematic && (e.mass || e.hinge || e.parent))
+        throw Error("kinematic body requires a massless root");
+      if (e.shape == "none" && (e.mass || e.trigger || e.hinge || e.kinematic))
         throw Error("body requires collider");
       if (e.shape != "none") {
         for (auto x : e.size)
@@ -64,7 +66,7 @@ void validate(const Scene &scene, Id world) {
         auto &a = lookup(scene, world, *p);
         if (++depth > 32)
           throw Error("cycle or hierarchy depth");
-        if (e.shape != "none" && (a.scale != 1 || (!e.mass && a.mass)))
+        if (e.shape != "none" && (a.scale != 1 || (!e.mass && a.mass) || a.kinematic))
           throw Error("invalid collider ancestry");
         p = a.parent;
       }

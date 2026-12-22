@@ -1,3 +1,4 @@
+#include "slai_engine/animation.hpp"
 #include "slai_engine/runtime.hpp"
 #include "slai_engine/serialization.hpp"
 #include <cmath>
@@ -15,7 +16,89 @@ template <class F> void reject(F f) {
   }
   throw std::runtime_error("accepted invalid input");
 }
+bool near(double a, double b, double tolerance = 1e-9) {
+  return std::abs(a - b) < tolerance;
+}
+Matrix at(double x, double y, double z) {
+  return {1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1};
+}
+void rigs() {
+  const double quarter = std::acos(-1.) / 2;
+  std::vector<Node> nodes{{-1, at(0, 0, 1)}, {0, at(1, 0, 0)}, {1, at(1, 0, 0)}};
+  std::vector<Joint> joints{{0, JointKind::revolute, {0, 0, 2}, -2, 2, 0},
+                            {1, JointKind::prismatic, {1, 0, 0}, 0, 1, .5}};
+  Track swing;
+  swing.node = 0;
+  swing.property = Property::joint;
+  swing.keys = {{0, {0}}, {2, {quarter}}};
+  Rig rig(nodes, joints, {swing});
+  auto pose = rig.evaluate(0);
+  expect(near(pose.world[2][3], 2.5) && near(pose.world[2][11], 1));
+  pose = rig.evaluate(5);
+  expect(near(pose.world[2][3], 0) && near(pose.world[2][7], 2.5));
+  pose = rig.evaluate(1, {{1, 1}});
+  expect(near(pose.world[2][3], 3 * std::cos(quarter / 2)) && near(pose.joints[1], 1));
+  reject([&] { rig.evaluate(0, {{1, 2}}); });
+  reject([&] { rig.evaluate(0, {{2, 0}}); });
+  reject([&] { rig.evaluate(-1); });
+  auto window = swing;
+  window.start = 1;
+  window.span = 2;
+  window.repeat = 2;
+  window.playback = Playback::pingpong;
+  Rig looped(nodes, joints, {window});
+  expect(near(looped.evaluate(.5).joints[0], 0));
+  expect(near(looped.evaluate(4).joints[0], quarter / 2));
+  expect(near(looped.evaluate(5).joints[0], 0));
+  auto bad = swing;
+  bad.keys = {{1, {0}}, {1, {1}}};
+  reject([&] { Rig(nodes, joints, {bad}); });
+  bad = swing;
+  bad.node = 2;
+  reject([&] { Rig(nodes, joints, {bad}); });
+  auto cycle = nodes;
+  cycle[0].parent = 2;
+  reject([&] { Rig(cycle, joints, {}); });
+}
+void kinematics() {
+  Config config;
+  config.gravity = {0, 0, 0};
+  Runtime world(config);
+  Entity pusher, ball;
+  pusher.instance = "pusher";
+  pusher.shape = ball.shape = "box";
+  pusher.kinematic = true;
+  pusher.position = {-1, 0, 0};
+  ball.instance = "ball";
+  ball.mass = 1;
+  auto ids = world.apply(world.snapshot().stamp, {{{}, pusher}, {{}, ball}});
+  world.start();
+  auto still = world.step(world.snapshot().stamp, 30);
+  expect(near(still.poses[1].world[3], 0) && still.stats.contacts == 0);
+  reject([&] { world.step(still.stamp, 1, {}, {{ids[1], at(0, 0, 0)}}); });
+  auto skew = at(0, 0, 0);
+  skew[1] = .5;
+  reject([&] { world.step(still.stamp, 1, {}, {{ids[0], skew}}); });
+  expect(world.snapshot().stamp == still.stamp);
+  bool touched = false;
+  for (int i = 1; i <= 60; i++) {
+    auto s = world.step(world.snapshot().stamp, 1, {}, {{ids[0], at(-1 + i / 60., 0, 0)}});
+    touched |= s.stats.contacts > 0 && s.stats.kinetic > 0;
+    expect(near(s.poses[0].world[3], -1 + i / 60.));
+  }
+  expect(touched && world.snapshot().poses[1].world[3] > .1);
+  world.reset();
+  expect(near(world.snapshot().poses[0].world[3], -1));
+  pusher.instance = "heavy";
+  pusher.mass = 1;
+  world.stop();
+  reject([&] { world.apply(world.snapshot().stamp, {{{}, pusher}}); });
+  config.gravity = {0, 0, NAN};
+  reject([&] { Runtime bad(config); });
+}
 int main() try {
+  rigs();
+  kinematics();
   reject([] { Runtime bad({0, 0}); });
   Runtime r;
   Entity a;

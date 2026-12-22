@@ -1,15 +1,33 @@
 """Serialized transfers share the session deadline, scope and cancellation."""
 
 import os
+from dataclasses import dataclass
 
-from ..api.contracts.requests import Document
+from ..api.contracts.requests import Batch, Document
+from ..api.contracts.responses import DocumentResult
+from ..domain.contracts.asset import Changes, DocumentInfo, Merge
 from ..integrations.slai.client import State
 from ..utils.engine_errors import EngineError
 from ..utils.engine_helpers import digest
 from ..utils.host import read_at, write_at
 
 
-def exchange(worker, body: Document, *, import_data=None, deadline_ns=None):
+# Bytes from outside the project may be read or copied, but only a merge may
+# bring them into an existing document.
+IMPORTS = ("sgeo.inspect", "sgeo.compile", "sgeo.copy")
+
+
+@dataclass(frozen=True)
+class Reply:
+    result: DocumentResult
+    info: DocumentInfo
+    source: bytes
+    payload: bytes
+
+
+def exchange(
+    worker, body: Document, *, changes=(), import_data=None, other_data=None, deadline_ns=None
+):
     if not worker.busy.acquire(False):
         raise EngineError("conflict")
     try:
@@ -19,15 +37,33 @@ def exchange(worker, body: Document, *, import_data=None, deadline_ns=None):
         if project.validate().revision != worker.scope.revision:
             raise EngineError("conflict")
         if import_data is not None:
-            if body.op != "sgeo.inspect":
+            if body.op not in IMPORTS:
                 raise EngineError("permission")
             data = import_data
         else:
             data = project.resolve(body.artifact)
+        parts = [data]
+        if other_data is not None:
+            if not any(isinstance(c, Merge) for c in changes):
+                raise EngineError("permission")
+            parts.append(other_data)
+        elif body.other is not None:
+            parts.append(project.resolve(body.other))
+        if changes:
+            raw = Changes.dump_json(tuple(changes), exclude_none=False)
+            if len(raw) > 8 << 20:
+                raise EngineError("capability")
+            body = body.model_copy(
+                update={"batch": Batch(size=len(raw), sha256=digest(raw))}
+            )
+            parts.append(raw)
         fd = worker.transfer
         os.ftruncate(fd, 0)
-        if write_at(fd, data, 0) != len(data):
-            raise EngineError("transport")
+        offset = 0
+        for part in parts:
+            if write_at(fd, part, offset) != len(part):
+                raise EngineError("transport")
+            offset += len(part)
         from ..api.transport.client import remaining
 
         timeout = (
@@ -38,18 +74,24 @@ def exchange(worker, body: Document, *, import_data=None, deadline_ns=None):
         result = worker._exchange(body, timeout)
         size = result.source_size
         source = read_at(fd, size, 0)
-        blob = read_at(fd, result.compiled_size, size)
+        raw = read_at(fd, result.info_size, size)
+        blob = read_at(fd, result.compiled_size, size + result.info_size)
         if (
             len(source) != size
+            or len(raw) != result.info_size
             or len(blob) != result.compiled_size
-            or digest(source) != result.info.sha256
+            or digest(source) != result.source_hash
+            or digest(raw) != result.info_hash
             or digest(blob) != result.compiled_hash
-            or body.op != "sgeo.edit"
+            or body.op not in ("sgeo.edit", "sgeo.copy")
             and data != source
         ):
             raise EngineError("asset")
+        info = DocumentInfo.model_validate_json(raw)
+        if info.sha256 != result.source_hash:
+            raise EngineError("asset")
         project.validate()
-        return result, source, blob
+        return Reply(result, info, source, blob)
     except BaseException as exc:
         if not isinstance(exc, EngineError) or exc.code not in (
             "permission",
@@ -73,7 +115,7 @@ class DocumentPort:
     def validate(self, scope, document, *, deadline_ns):
         if self.worker.state != State.READY or self.worker.scope != scope:
             raise EngineError("permission")
-        response, _, _ = exchange(
+        response = exchange(
             self.worker,
             Document(op="sgeo.inspect", artifact=document),
             deadline_ns=deadline_ns,

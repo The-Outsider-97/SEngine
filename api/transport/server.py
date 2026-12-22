@@ -26,8 +26,15 @@ class Session:
         ):
             raise EngineError("transport")
         scope = (msg.session, msg.scope)
-        if self.bound is not None and scope != self.bound:
-            raise EngineError("permission")
+        if self.bound is not None:
+            session, last = self.bound
+            # Only the revision may move, and only forwards, as the host publishes.
+            if (
+                msg.session != session
+                or msg.scope.revision < last.revision
+                or msg.scope.model_copy(update={"revision": last.revision}) != last
+            ):
+                raise EngineError("permission")
         if not 0 < msg.deadline_ns - time.monotonic_ns() <= 3600 * 10**9:
             raise EngineError("timeout")
         self.bound = scope

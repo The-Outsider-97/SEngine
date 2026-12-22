@@ -1,6 +1,7 @@
 #include "slai_engine/runtime.hpp"
 #include "slai_engine/physics.hpp"
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 namespace se {
 namespace {
@@ -12,6 +13,9 @@ Id unique() {
 Runtime::Runtime(Config c) : cfg(c) {
   if (!(c.dt >= .0001 && c.dt <= .05 && c.substeps >= 1 && c.substeps <= 16))
     throw Error("invalid step configuration");
+  for (double x : c.gravity)
+    if (!(std::abs(x) <= 100))
+      throw Error("invalid gravity");
   install({}, {unique(), 0, 0, 0});
 }
 Runtime::~Runtime() = default;
@@ -37,7 +41,7 @@ void Runtime::install(Scene s, Stamp v) {
 }
 std::vector<Handle> Runtime::apply(Stamp v, const std::vector<Edit> &edits) {
   require(v);
-  if (v.run || edits.empty() || edits.size() > 128)
+  if (v.run || edits.empty() || edits.size() > slot_budget)
     throw Conflict("invalid authoring batch");
   Scene s = scene;
   std::vector<Handle> result;
@@ -56,7 +60,7 @@ std::vector<Handle> Runtime::apply(Stamp v, const std::vector<Edit> &edits) {
       Id i = 0;
       while (i < s.size() && s[i].entity)
         i++;
-      if (i >= 128)
+      if (i >= slot_budget)
         throw Error("entity budget");
       if (i == s.size())
         s.emplace_back();
@@ -111,16 +115,18 @@ Snapshot Runtime::snapshot() const {
   check();
   return latest;
 }
-Snapshot Runtime::step(Stamp v, int n, const std::vector<Force> &forces) {
+Snapshot Runtime::step(Stamp v, int n, const std::vector<Force> &forces,
+                       const std::vector<Motion> &motions) {
   require(v);
-  if (!v.run || n < 1 || n > 10000 || forces.size() > 128)
+  if (!v.run || n < 1 || n > 10000 || forces.size() > slot_budget ||
+      motions.size() > slot_budget)
     throw Error("invalid step job");
   std::vector<Event> events;
   for (int i = 0; i < n; ++i) {
     if (cancelled.exchange(false))
       throw Conflict("job cancelled between ticks");
     try {
-      backend->advance(scene, v.world, forces);
+      backend->advance(scene, v.world, forces, motions);
       ++v.tick;
       latest = backend->observe(scene, v);
       if (events.size() + latest.events.size() > 65536)

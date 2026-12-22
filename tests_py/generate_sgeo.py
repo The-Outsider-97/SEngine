@@ -114,23 +114,88 @@ archive(
 )
 d = sgeo.new()
 i = d.add_box(width=1, depth=2, height=3)
+follower = d.add_box(width=1, depth=1, height=1)
 d.set_animation(
     {
         "duration": 1,
         "tracks": [
             {
                 "object_id": i,
-                "property": "translation",
+                "property": "rotation_angle",
+                "axis": [0, 0, 1],
                 "interpolation": "linear",
                 "keyframes": [
-                    {"time": 0, "value": [0, 0, 0]},
-                    {"time": 1, "value": [1, 0, 0]},
+                    {"time": 0, "value": 0},
+                    {"time": 1, "value": 1},
                 ],
             }
         ],
-    }
+        # Couplings need SLAI's solver, so native playback must refuse them.
+        "drivers": [
+            {
+                "source_object_id": i,
+                "source_property": "rotation_angle",
+                "target_object_id": follower,
+                "target_property": "rotation_angle",
+                "axis": [0, 0, 1],
+                "factor": 2,
+            }
+        ],
+    },
+    version=2,
 )
 d.save(root / "animated.sgeo")
+
+# Every feature that native playback reproduces, in centimetres.
+d = sgeo.new("Arm", unit="cm")
+steel = d.add_material("steel", metallic=1.0, roughness=0.3)
+base = d.add_cylinder(20, 10, name="base", material=steel)
+turn = [0.6, -0.8, 0, 0, 0.8, 0.6, 0, 0, 0, 0, 1, 15, 0, 0, 0, 1]
+arm = d.add_box(size=(60, 10, 10), name="arm", parent=base, transform=turn)
+slide = d.add_box(size=(20, 5, 5), name="slide", parent=arm, position=(40, 0, 0))
+lamp = d.add_sphere(5, name="lamp", parent=slide, position=(0, 0, 10))
+pole = d.add_box(size=(5, 5, 100), name="pole", position=(100, 0, 0))
+half = [0.7071067811865476, 0, 0, 0.7071067811865476]
+d.set_animation(
+    {
+        "duration": 8,
+        "joints": [
+            {"id": sgeo.new().document_id, "object_id": arm, "kind": "revolute",
+             "axis": [0, 0, 1], "lower": -2, "upper": 2, "value": 0.25},
+            {"id": sgeo.new().document_id, "object_id": slide, "kind": "prismatic",
+             "axis": [2, 0, 0], "lower": 0, "upper": 30, "value": 5},
+            {"id": sgeo.new().document_id, "object_id": lamp, "kind": "fixed"},
+        ],
+        "tracks": [
+            {"object_id": arm, "property": "joint", "interpolation": "cubic", "keyframes": [
+                {"time": 0, "value": 0, "in_tangent": 0, "out_tangent": 0.5},
+                {"time": 2, "value": 1.5, "in_tangent": 0.1, "out_tangent": -0.4},
+                {"time": 5, "value": -1, "in_tangent": 0, "out_tangent": 0}]},
+            {"object_id": lamp, "property": "visibility", "interpolation": "step", "keyframes": [
+                {"time": 0, "value": True}, {"time": 3, "value": False}, {"time": 4, "value": True}]},
+            {"object_id": pole, "property": "rotation_quaternion", "interpolation": "slerp", "keyframes": [
+                {"time": 1, "value": [1, 0, 0, 0]}, {"time": 6, "value": half}]},
+            {"object_id": pole, "property": "scale", "interpolation": "linear", "keyframes": [
+                {"time": 0, "value": [1, 1, 1]}, {"time": 8, "value": [1, 2, 0.5]}]},
+        ],
+        "clips": [
+            {"id": "5d0e3f0a-0000-4000-8000-000000000001", "duration": 1.5, "tracks": [
+                {"property": "joint", "interpolation": "linear", "keyframes": [
+                    {"time": 0, "value": 0}, {"time": 1, "value": 30}]}]},
+            {"id": "5d0e3f0a-0000-4000-8000-000000000002", "duration": 2, "tracks": [
+                {"property": "translation", "interpolation": "linear", "keyframes": [
+                    {"time": 0.5, "value": [0, 0, 0]}, {"time": 2, "value": [0, 50, 10]}]}]},
+        ],
+        "instances": [
+            {"id": sgeo.new().document_id, "clip_id": "5d0e3f0a-0000-4000-8000-000000000001",
+             "object_id": slide, "start": 1, "speed": 0.75, "playback": "pingpong", "repeat": 3},
+            {"id": sgeo.new().document_id, "clip_id": "5d0e3f0a-0000-4000-8000-000000000002",
+             "object_id": pole, "start": 2, "speed": 1, "playback": "reverse", "repeat": 1},
+        ],
+    },
+    version=2,
+)
+d.save(root / "rig.sgeo")
 
 
 # Identical document, revision, object and image IDs. Only texture bytes differ.

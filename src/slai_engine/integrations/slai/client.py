@@ -131,12 +131,15 @@ class Worker:
                 if (
                     self.process.poll() is None
                     and not self.cancelled.is_set()
-                    and self.scope.revision == manifest.revision
+                    and self.scope.revision <= manifest.revision
                 ):
+                    # The project only validates at revisions this process published.
+                    self.scope = self.scope.model_copy(
+                        update={"revision": manifest.revision}
+                    )
                     return self.report
-                changed = self.scope.revision != manifest.revision
                 self._dispose()
-                self.state = State.STOPPED if changed else State.FAILED
+                self.state = State.FAILED
             if self.state == State.FAILED:
                 if self.restarts >= 1:
                     raise EngineError("capability")

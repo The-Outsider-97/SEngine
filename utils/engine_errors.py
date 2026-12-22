@@ -80,6 +80,13 @@ REASONS = MappingProxyType({
     "digest_mismatch": Reason("asset", "File content differs from the trusted manifest."),
     "durability": Reason("storage", "Replacement completed but directory sync failed. Check the destination before retrying."),
     "short_write": Reason("storage", "The complete output could not be staged. Check storage capacity."),
+    "run_bodies": Reason("validation", "Give at least one object a rigid body or a collider."),
+    "run_clip": Reason("validation", "Activate an animation clip with keys before running this scenario."),
+    "run_length": Reason("capability", "Shorten the run or use a larger fixed step."),
+    "body_shape": Reason("validation", "A rigid body needs a collider."),
+    "body_mesh": Reason("validation", "The object has no mesh to fit. Set a box or sphere size."),
+    "body_nested": Reason("validation", "An object carried by a moving body cannot have its own collider."),
+    "body_scale": Reason("validation", "A collider cannot be mirrored, sheared or scaled by animation."),
     "invalid_envelope": Reason("validation", "Invalid engine error envelope."),
 })
 

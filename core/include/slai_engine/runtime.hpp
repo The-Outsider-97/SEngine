@@ -33,7 +33,8 @@ public:
   void pause();
   void cancel() noexcept { cancelled.store(true); }
   Snapshot snapshot() const;
-  Snapshot step(Stamp, int, const std::vector<Force> &actions = {});
+  Snapshot step(Stamp, int, const std::vector<Force> &actions = {},
+                const std::vector<Motion> &motions = {});
   int pump();
   std::optional<Hit> ray(Vec, Vec) const;
   int render_probe() const;

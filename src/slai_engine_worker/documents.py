@@ -6,24 +6,31 @@ from uuid import UUID
 
 from slai_engine.api.contracts.responses import DocumentResult
 from slai_engine.api.transport.client import remaining
-from slai_engine.domain.contracts.asset import DocumentInfo, ObjectInfo
+from slai_engine.domain.contracts.asset import Changes, DocumentInfo, Material, ObjectInfo
 from slai_engine.utils.engine_errors import EngineError
 from slai_engine.utils.engine_helpers import canonical_bytes, digest
 from slai_engine.utils.host import write_at
 
 from slai_engine.assets import cache, compiler
 
+from . import animation, editing
 from .artifact_bridge import source_bytes
+
+REQUESTED = {
+    "sgeo.edit": {"batch"},
+    "sgeo.evaluate": {"time"},
+    "sgeo.copy": {"name"},
+}
 
 
 def inspect_document(doc, data):
-    if len(doc) > 64 or len(doc.materials()) > 128 or len(doc.images()) > 64:
+    if len(doc) > 256 or len(doc.materials()) > 128 or len(doc.images()) > 64:
         raise EngineError("capability")
     report = doc.validate("strict", max_issues=32, raise_on_error=True)
     exclusions = set()
-    animation = doc.animation()
-    if animation is not None:
-        exclusions.add("animation")
+    spec = doc.animation()
+    if spec is not None:
+        exclusions |= animation.exclusions(spec)
     if doc.modifiers():
         exclusions.add("modifier graph")
     if doc.unit not in ("m", "cm", "mm"):
@@ -58,12 +65,12 @@ def inspect_document(doc, data):
                 family=optional(obj.get("family_id")),
                 material=optional(obj.get("material")),
                 kind=kind,
-                local=tuple(obj["transform"]),
+                local=tuple(map(float, obj["transform"])),
+                component=editing.component(obj),
+                source=editing.source(obj),
             )
         )
-    if not any(o.kind != "group" for o in objects):
-        exclusions.add("no surface")
-    info = DocumentInfo(
+    return DocumentInfo(
         document=UUID(doc.document_id),
         revision=doc.revision,
         sha256=digest(data),
@@ -71,15 +78,36 @@ def inspect_document(doc, data):
         requires=tuple(doc.manifest()["requires"]),
         unit=doc.unit,
         objects=tuple(objects),
-        materials=tuple(UUID(m["id"]) for m in doc.materials()),
+        materials=tuple(
+            Material(
+                id=UUID(m["id"]),
+                name=m["name"],
+                base_color=tuple(map(float, m["base_color"])),
+                metallic=float(m["metallic"]),
+                roughness=float(m["roughness"]),
+                emissive=tuple(map(float, m["emissive"])),
+                textures=tuple(sorted(m.get("textures", {}))),
+            )
+            for m in (doc.get_material(k["id"], resolved=True) for k in doc.materials())
+        ),
         bounds=doc.bounds(),
         diagnostics=tuple(i.code for i in report.issues),
-        animation=tuple(sorted(animation or {})),
+        animation=tuple(sorted(spec or {})),
         exclusions=tuple(sorted(exclusions)),
+        name=doc.name,
+        rig=animation.read(doc),
     )
-    if len(canonical_bytes(info.model_dump(mode="json"))) > 58000:
-        raise EngineError("capability")
-    return info
+
+
+def evaluate(doc, time):
+    """SLAI's own pose at a time, as the reference for native playback."""
+    pose = doc.evaluate(time)
+    return canonical_bytes(
+        {
+            oid: {"world": list(map(float, pose.world_transform(oid))), "visible": pose.visible(oid)}
+            for oid in doc.query_ids()
+        }
+    )
 
 
 def process(msg, fd, editable, commit, verified):
@@ -90,22 +118,36 @@ def process(msg, fd, editable, commit, verified):
 
     body = msg.body
     edit = body.op == "sgeo.edit"
-    if bool(body.changes) != edit or edit and not editable:
+    writes = edit or body.op == "sgeo.copy"
+    given = {k for k in ("batch", "time", "name") if getattr(body, k) is not None}
+    if (
+        given != REQUESTED.get(body.op, set())
+        or body.other is not None
+        and not edit
+        or writes
+        and not editable
+    ):
         raise EngineError("permission")
     start = perf_counter_ns()
-    data = source_bytes(msg, fd)
+    data, other, batch = source_bytes(msg, fd)
     ref = body.artifact.reference
 
     def response(info, validated, compiled=b"", hit=False):
         remaining(msg.deadline_ns)
+        raw = info.model_dump_json().encode()
+        if len(raw) > 4 << 20:
+            raise EngineError("capability")
         os.ftruncate(fd, 0)
-        if write_at(fd, data, 0) != len(data) or write_at(
-            fd, compiled, len(data)
-        ) != len(compiled):
-            raise EngineError("transport")
+        offset = 0
+        for part in (data, raw, compiled):
+            if write_at(fd, part, offset) != len(part):
+                raise EngineError("transport")
+            offset += len(part)
         return DocumentResult(
             op=body.op,
-            info=info,
+            source_hash=info.sha256,
+            info_size=len(raw),
+            info_hash=digest(raw),
             source_size=len(data),
             compiled_size=len(compiled),
             compiled_hash=digest(compiled),
@@ -130,18 +172,26 @@ def process(msg, fd, editable, commit, verified):
     def load(data, mode="read"):
         return SGEODocument.from_bytes(data, mode=mode, max_unpacked=32 << 20)
 
-    with load(data, "write" if edit else "read") as doc:
+    with load(data, "write" if writes else "read") as doc:
         info = inspect_document(doc, data)
-        if body.op != "sgeo.inspect" and (info.document, info.revision) != (
-            ref.artifact_id,
-            ref.revision,
-        ):
+        if body.op not in ("sgeo.inspect", "sgeo.copy") and (
+            info.document,
+            info.revision,
+        ) != (ref.artifact_id, ref.revision):
             raise EngineError("conflict")
-        if edit:
-            doc.apply(
-                [c.model_dump(mode="json") for c in body.changes],
-                expected_revision=ref.revision,
-            )
+        if body.op == "sgeo.evaluate":
+            return response(info, perf_counter_ns(), evaluate(doc, body.time))
+        if writes:
+            if edit:
+                doc = editing.apply(
+                    doc,
+                    Changes.validate_json(batch),
+                    load(other) if other is not None else None,
+                )
+                expected = ref.revision + 1
+            else:
+                doc = doc.copy(fresh_id=True, name=body.name)
+                expected = 1
             doc.validate(raise_on_error=True)
             data = doc.dumps()
             if len(data) > 16 << 20:
@@ -149,14 +199,14 @@ def process(msg, fd, editable, commit, verified):
             with load(data) as saved:
                 if (
                     saved.as_dict() != doc.as_dict()
-                    or saved.revision != ref.revision + 1
+                    or saved.revision != expected
                 ):
                     raise EngineError("conflict")
                 info = inspect_document(saved, data)
         validated = perf_counter_ns()
         compiled = b""
         hit = False
-        if body.op != "sgeo.inspect":
+        if body.op in ("sgeo.compile", "sgeo.edit"):
             if info.exclusions:
                 raise EngineError("capability")
             identity = compiler.key(info, body.segments, commit)

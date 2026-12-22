@@ -1,3 +1,4 @@
+#include "slai_engine/animation.hpp"
 #include "slai_engine/rendering.hpp"
 #include "slai_engine/runtime.hpp"
 #include "slai_engine/serialization.hpp"
@@ -21,6 +22,18 @@ void copy_buffer(std::vector<std::array<T, N>> &out,
       out[i][j] = x;
     }
 }
+// One owned copy per call. Callers never see solver or snapshot memory.
+template <class Get>
+py::array_t<double> table(size_t rows, size_t columns, Get get) {
+  py::array_t<double> out({rows, columns});
+  auto view = out.mutable_unchecked<2>();
+  for (size_t i = 0; i < rows; i++) {
+    const double *row = get(i);
+    for (size_t j = 0; j < columns; j++)
+      view(i, j) = row[j];
+  }
+  return out;
+}
 using Reals = py::array_t<double, py::array::c_style>;
 using Indices = py::array_t<std::uint32_t, py::array::c_style>;
 PYBIND11_MODULE(_native, m) {
@@ -35,7 +48,8 @@ PYBIND11_MODULE(_native, m) {
       .def(py::init<>())
       .def_readwrite("dt", &Config::dt)
       .def_readwrite("substeps", &Config::substeps)
-      .def_readwrite("seed", &Config::seed);
+      .def_readwrite("seed", &Config::seed)
+      .def_readwrite("gravity", &Config::gravity);
   py::class_<StaticMesh, std::shared_ptr<StaticMesh>>(m, "StaticMesh")
       .def(py::init([](Reals positions, Indices faces, Reals normals, Reals uv,
                        std::string material) {
@@ -81,6 +95,7 @@ PYBIND11_MODULE(_native, m) {
       .def_readwrite("restitution", &Entity::restitution)
       .def_readwrite("trigger", &Entity::trigger)
       .def_readwrite("hinge", &Entity::hinge)
+      .def_readwrite("kinematic", &Entity::kinematic)
       .def_readwrite("anchor", &Entity::anchor)
       .def_readwrite("axis", &Entity::axis)
       .def_readwrite("limit", &Entity::limit);
@@ -111,7 +126,25 @@ PYBIND11_MODULE(_native, m) {
       .def_property_readonly("kind", [](const Event &v) { return v.kind; })
       .def_property_readonly("a", [](const Event &v) { return v.a; })
       .def_property_readonly("b", [](const Event &v) { return v.b; });
+  py::class_<Stats>(m, "Stats")
+      .def_readonly("contacts", &Stats::contacts)
+      .def_readonly("depth", &Stats::depth)
+      .def_readonly("kinetic", &Stats::kinetic)
+      .def_readonly("potential", &Stats::potential);
   py::class_<Snapshot>(m, "Snapshot")
+      .def_property_readonly("stats", [](const Snapshot &v) { return v.stats; })
+      .def("ids", [](const Snapshot &v) {
+        std::vector<Handle> ids;
+        for (auto &p : v.poses)
+          ids.push_back(p.id);
+        return ids;
+      })
+      .def("matrices", [](const Snapshot &v) {
+        return table(v.poses.size(), 16, [&](size_t i) { return v.poses[i].world.data(); });
+      })
+      .def("velocities", [](const Snapshot &v) {
+        return table(v.poses.size(), 3, [&](size_t i) { return v.poses[i].velocity.data(); });
+      })
       .def_property_readonly("stamp", [](const Snapshot &v) { return v.stamp; })
       .def_property_readonly("poses", [](const Snapshot &v) { return v.poses; })
       .def_property_readonly("events",
@@ -129,6 +162,60 @@ PYBIND11_MODULE(_native, m) {
       .def_property_readonly("body", [](const Force &v) { return v.body; })
       .def_property_readonly("newtons",
                              [](const Force &v) { return v.newtons; });
+  m.attr("SLOT_BUDGET") = slot_budget;
+  py::class_<Motion>(m, "Motion")
+      .def(py::init<Handle, Matrix>())
+      .def_property_readonly("body", [](const Motion &v) { return v.body; })
+      .def_property_readonly("world", [](const Motion &v) { return v.world; });
+  py::enum_<Property>(m, "Property")
+      .value("translation", Property::translation)
+      .value("rotation_angle", Property::angle)
+      .value("rotation_quaternion", Property::quaternion)
+      .value("scale", Property::scale)
+      .value("visibility", Property::visibility)
+      .value("joint", Property::joint);
+  py::enum_<Blend>(m, "Blend")
+      .value("step", Blend::step)
+      .value("linear", Blend::linear)
+      .value("cubic", Blend::cubic)
+      .value("slerp", Blend::slerp);
+  py::enum_<Playback>(m, "Playback")
+      .value("once", Playback::once)
+      .value("reverse", Playback::reverse)
+      .value("loop", Playback::loop)
+      .value("pingpong", Playback::pingpong);
+  py::enum_<JointKind>(m, "JointKind")
+      .value("fixed", JointKind::fixed)
+      .value("revolute", JointKind::revolute)
+      .value("prismatic", JointKind::prismatic);
+  py::class_<Key>(m, "Key")
+      .def(py::init<double, Value, Value, Value>(), py::arg("time"), py::arg("value"),
+           py::arg("in_tangent") = Value{}, py::arg("out_tangent") = Value{});
+  py::class_<Track>(m, "Track")
+      .def(py::init<>())
+      .def_readwrite("node", &Track::node)
+      .def_readwrite("property", &Track::property)
+      .def_readwrite("blend", &Track::blend)
+      .def_readwrite("axis", &Track::axis)
+      .def_readwrite("keys", &Track::keys)
+      .def_readwrite("start", &Track::start)
+      .def_readwrite("speed", &Track::speed)
+      .def_readwrite("span", &Track::span)
+      .def_readwrite("repeat", &Track::repeat)
+      .def_readwrite("playback", &Track::playback);
+  py::class_<Joint>(m, "Joint")
+      .def(py::init<int, JointKind, Vec, double, double, double>(), py::arg("node"),
+           py::arg("kind"), py::arg("axis") = Vec{0, 0, 1}, py::arg("lower") = 0,
+           py::arg("upper") = 0, py::arg("value") = 0);
+  py::class_<Node>(m, "Node").def(py::init<int, Matrix>());
+  py::class_<Rig>(m, "Rig")
+      .def(py::init<std::vector<Node>, std::vector<Joint>, std::vector<Track>>())
+      .def("evaluate", [](const Rig &rig, double time, const std::map<int, double> &overrides) {
+        auto pose = rig.evaluate(time, overrides);
+        return py::make_tuple(
+            table(pose.world.size(), 16, [&](size_t i) { return pose.world[i].data(); }),
+            pose.visible, pose.joints);
+      }, py::arg("time"), py::arg("overrides") = std::map<int, double>{});
   py::class_<Runtime>(m, "Runtime")
       .def(py::init<Config>(), py::arg("config") = Config{})
       .def("apply", &Runtime::apply)
@@ -145,5 +232,6 @@ PYBIND11_MODULE(_native, m) {
       .def("render_probe", &Runtime::render_probe)
       .def("step", &Runtime::step, py::arg("stamp"), py::arg("count") = 1,
            py::arg("actions") = std::vector<Force>{},
+           py::arg("motions") = std::vector<Motion>{},
            py::call_guard<py::gil_scoped_release>());
 }

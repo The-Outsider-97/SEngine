@@ -18,6 +18,32 @@ def matrix(doc, oid):
     return world
 
 
+def split(world):
+    """Rigid frame and the remaining linear part, with frame @ linear == world.
+
+    Mirrored, sheared or stretched objects keep world axes and bake the whole linear part.
+    """
+    linear = world[:3, :3]
+    frame = np.eye(4)
+    frame[:3, 3] = world[:3, 3]
+    det = np.linalg.det(linear)
+    scale = np.cbrt(det)
+    if det <= 0 or np.abs(linear.T @ linear / scale**2 - np.eye(3)).max() > 1e-9:
+        return frame, linear
+    u, _, vt = np.linalg.svd(linear)
+    frame[:3, :3] = u @ vt
+    return frame, frame[:3, :3].T @ linear
+
+
+def euler(rotation):
+    """Intrinsic xyz angles, the native entity convention."""
+    r = np.asarray(rotation)
+    y = np.arcsin(np.clip(r[0, 2], -1, 1))
+    if abs(r[0, 2]) > 1 - 1e-12:
+        return (np.arctan2(r[2, 1], r[1, 1]), y, 0.0)
+    return (np.arctan2(-r[1, 2], r[2, 2]), y, np.arctan2(-r[0, 1], r[0, 0]))
+
+
 def normals(v, f):
     if (
         not len(v)
@@ -40,13 +66,12 @@ def normals(v, f):
     return cross / length[:, None]
 
 
-def evaluate(doc, oid, world, segments):
+def evaluate(doc, oid, linear, segments):
     mesh = doc.tessellate(
         oid, radial_segments=segments, latitude_bands=segments // 2, uvs=True
     )
     if max(len(mesh["vertices"]), len(mesh["faces"])) > 500000:
         raise ValueError("mesh quota")
-    linear = world[:3, :3]
     v = np.asarray(mesh["vertices"], dtype="<f8") @ linear.T * metres(1, doc.unit)
     f = np.asarray(mesh["faces"], dtype="<u4")
     if np.linalg.det(linear) < 0:
