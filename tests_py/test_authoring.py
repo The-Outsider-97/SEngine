@@ -148,6 +148,47 @@ class Editing(AuthoringCase):
         self.assertTrue(any("needs a rule" in e for e in self.errors()))
         w.notes.clear()
 
+    def test_a_game_with_stages(self):
+        w, s, p = self.w, self.w.studio, self.panel
+        name = self.make()
+        self.pick(p.goal, "Make events")
+        self.pick(p.event_object, "Palm")
+        for box, value in zip(p.event_center.boxes, (0.75, 0.0, 1.5)):
+            self.number(box, value)
+        self.number(p.event_half.boxes[1], 0.4)
+        self.pick(p.event_ends, "The episode goes on")  # refused: something has to win
+        self.assertTrue(any("needs an event that wins" in e for e in self.errors()))
+        w.notes.clear()
+        self.pick(p.add_event, "Object enters")
+        self.pick(p.event_object, "Palm")
+        for box, value in zip(p.event_center.boxes, (1.15, 0.0, 0.9)):
+            self.number(box, value)
+        self.number(p.event_half.boxes[1], 0.4)
+        self.pick(p.event_after, "Finish")
+        self.pick(p.event_ends, "The episode is won")
+        p.events.setCurrentItem(p.events.topLevelItem(0))
+        self.pick(p.event_ends, "The episode goes on")
+        p.event_name.setText("Lift")
+        p.event_name.editingFinished.emit()
+        self.pick(p.add_event, "Two objects")
+        self.pick(p.event_other, "Crate")
+        self.pick(p.event_ends, "The episode is lost")
+        self.ready()
+        d = s.bench.rows[name]
+        self.assertEqual([(e.name, e.when.kind, e.after, e.ends) for e in d.events],
+                         [("Lift", "zone", None, ""), ("Event 2", "zone", 0, "won"), ("Event 3", "touch", None, "lost")])
+        self.shot("stages")
+        self.workspace("game")
+        self.pick(w.shell.match.driver, "Reference")
+        w.trigger("round")
+        now = s.round
+        w.until(lambda: now.view is not None and now.view.measures["event.1"])
+        self.assertIn("Lift", w.shell.stage.caption.text())
+        self.shot("stages-game")
+        w.until(lambda: now.state == "finished")
+        self.assertEqual(now.view.outcome, "won")
+        self.assertEqual(self.errors(), [])
+
     def test_scene_edits_reach_the_task(self):
         w, s = self.w, self.w.studio
         name = self.make()

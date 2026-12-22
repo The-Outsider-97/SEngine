@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBox
 from ...domain.contracts.behavior import Binding, Bindings
 from ...games.game_project import standard
 from ...domain.contracts.environment import task_key
+from ...simulation.tasks import task_type
 from ..shell.studio import SPEEDS
 from .charts import NAMES
 from .fields import Choice, Number, Section, note
@@ -181,7 +182,11 @@ class Scorecard(QWidget):
         if view:
             rows = [("Decisions", f"{view.decisions} of {now.parameters.horizon}"), ("Reward", f"{view.reward:.3f}")]
             rows += [(f"  {k}", f"{v:.3f}") for k, v in view.totals.items()]
+            events = task_type(now.parameters).plan.definition.events if now.parameters.task == "authored" else ()
+            rows += [(e.name, "yes" if view.measures[f"event.{i + 1}"] else "no") for i, e in enumerate(events)]
             for k, v in view.measures.items():
+                if k.startswith("event."):
+                    continue
                 rows.append((k.replace(".", " ").capitalize(), f"{v:.3f} {unit_of(k, now.environment)}"))
             counts = view.counts
             rows += [("Actions executed", counts.get("executed", 0)), ("Actions refused", counts.get("rejected", 0)),

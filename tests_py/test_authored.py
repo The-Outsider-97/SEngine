@@ -19,7 +19,8 @@ from slai_engine.assets import library
 from slai_engine.bootstrap import main
 from slai_engine.domain.contracts.asset import Add, Animate, Body, Collider, Component
 from slai_engine.domain.contracts.authored import (
-    Compiled, Contacts, Definition, JointGoal, Motor, Range, ReachGoal, Start, SurviveGoal, Thruster, Zone,
+    Compiled, Contacts, Definition, Event, EventsGoal, JointGoal, Motor, Range, ReachGoal, Start, SurviveGoal, Thruster,
+    Timer, Touch, Zone,
 )
 from slai_engine.domain.contracts.rig import Joint, Rig
 from slai_engine.domain.contracts.experiment import Axis, ExperimentSpec, PolicyVersion
@@ -306,6 +307,63 @@ class Tasks(SceneCase):
             mask = task.mask()
             task.step(2 if mask[2] else 0)  # shoulder down
         self.assertEqual(task.outcome, "left-zone")
+
+    def stages(self, **values):
+        arm = self.arm
+
+        def zone(x, z):
+            return Zone(object=arm["Palm"], center=(x, 0.0, z), half=(0.09, 0.3, 0.09))
+
+        return self.reach(**{**dict(goal=EventsGoal(), rules=(), events=(
+            Event(name="Above", when=zone(0.75, 1.5)),
+            Event(name="Too early", when=zone(1.15, 0.9), ends="", reward=0.0),
+            Event(name="Down", when=zone(1.15, 0.9), after=0, ends="won", reward=2.0),
+            Event(name="Hit the crate", when=Touch(object=arm["Palm"], other=arm["Crate"]), ends="lost"))), **values})
+
+    def test_events_form_stages(self):
+        compiled, kind = assemble(self.cell, self.stages())
+        parameters = compiled.parameters()
+        self.assertEqual(kind.environment.outcomes, ("won", "lost", "timeout"))
+        good, luck = (baseline(parameters, c, "fixed", FIXED_SEEDS[:3]) for c in ("reference", "random"))
+        self.assertEqual((good.success, luck.success), (1.0, 0.0))
+        task = make(parameters)
+        task.reset(5)
+        drive(task, chooser("reference", 5))
+        first = task.measures()
+        self.assertEqual((task.outcome, first["event.1"], first["event.3"]), ("won", 1.0, 1.0))
+        self.assertGreaterEqual(task.totals["events"], 3.0)
+        # The second place alone does not win: the stage before it has to happen first.
+        skipped, _ = assemble(self.cell, self.stages(events=(
+            Event(name="Never", when=Timer(seconds=400)), Event(name="Now", when=Timer(seconds=1.0), reward=0.5),
+            Event(name="End", when=Timer(seconds=2.0), after=1, ends="lost"),
+            Event(name="Win", when=Timer(seconds=0.0), after=0, ends="won"))))
+        task = make(skipped.parameters())
+        task.reset(1)
+        while not task.done:
+            task.step(0)
+        self.assertEqual((task.outcome, task.success, task.decisions), ("lost", False, 20))
+        self.assertAlmostEqual(task.totals["events"], 0.5)
+        self.assertLess(task.totals["failure"], 0)
+
+    def test_a_branch_has_its_own_events(self):
+        compiled, _ = assemble(self.cell, self.stages())
+        task = make(compiled.parameters())
+        task.reset(5)
+        for _ in range(4):
+            task.step(task.reference())
+        twin = task.branch()
+        drive(twin, chooser("reference", 5))
+        self.assertTrue(twin.success)
+        self.assertEqual(task.happened, [False] * 4)
+        drive(task, chooser("reference", 5))
+        self.assertEqual(task.trajectory, twin.trajectory)
+
+    def test_events_must_make_sense(self):
+        for wrong in (dict(events=()), dict(events=(Event(name="a", when=Timer(seconds=1), after=0, ends="won"),))):
+            with self.assertRaises(ValueError):
+                self.stages(**wrong)
+        self.refused("environment_still", lambda: assemble(self.cell, self.stages(events=(
+            Event(name="a", when=Touch(object=self.arm["Ground"], other=self.arm["Palm"]), ends="won"),))))
 
     def test_parameters_change_the_physics(self):
         compiled, _kept = assemble(self.cell, self.environments()[1][1])

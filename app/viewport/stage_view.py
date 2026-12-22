@@ -32,7 +32,8 @@ COLOURS = {  # linear base colour, metallic, roughness
     "pedestal": ((0.05, 0.06, 0.07), 0.4, 0.45), "crate": ((0.36, 0.20, 0.09), 0.0, 0.8),
     "shoulder": ((0.90, 0.22, 0.03), 0.1, 0.4), "elbow": ((0.90, 0.22, 0.03), 0.1, 0.4),
     "wrist": ((0.10, 0.11, 0.12), 0.5, 0.35), "ball": ((0.90, 0.22, 0.03), 0.1, 0.4),
-    "target": ((0.02, 0.55, 0.45), 0.0, 0.5),
+    "target": ((0.02, 0.55, 0.45), 0.0, 0.5), "zone ": ((0.10, 0.28, 0.75), 0.0, 0.6),
+    "zone won": ((0.02, 0.55, 0.45), 0.0, 0.6), "zone lost": ((0.75, 0.08, 0.05), 0.0, 0.6),
 }
 
 
@@ -100,15 +101,15 @@ def shape_mesh(solid):
     return cuboid(solid.size)
 
 
-def scene_model(asset, tolerance, goal):
-    """The authored geometry itself, with the target as one more object."""
-    marker = model((), goal, tolerance)
+def scene_model(asset, tolerance, goal, zones=()):
+    """The authored geometry itself, with the target and the event zones as more objects."""
+    marker = model((), goal, tolerance, zones)
     return SimpleNamespace(
         index=SimpleNamespace(surfaces=[*asset.index.surfaces, *marker.index.surfaces]),
         buffers={**asset.buffers, **marker.buffers}, textures=asset.textures)
 
 
-def model(solids, goal, tolerance):
+def model(solids, goal, tolerance, zones=()):
     """The solids as renderer input. A target line gets a flat strip as wide as the tolerance, a point a ball."""
     surfaces, buffers = [], {}
 
@@ -133,6 +134,8 @@ def model(solids, goal, tolerance):
         point = np.ndim(goal) == 1
         add("goal", ball(2 * tolerance) if point else cuboid((2 * tolerance, 1.2, 0.004)), COLOURS["target"],
             0.55 if point else 0.8, 0.8)
+    for i, zone in enumerate(zones):
+        add(f"zone {i}", cuboid(np.maximum(2 * np.array(zone.half), 0.01)), COLOURS[f"zone {zone.ends}"], 0.22, 0.5)
     return SimpleNamespace(index=SimpleNamespace(surfaces=surfaces), buffers=buffers, textures={})
 
 
@@ -157,18 +160,19 @@ class StageView(QOpenGLWidget):
 
     # ---- Content ----
 
-    def set_model(self, solids, goal, tolerance, box, scene=None, mounts=None):
+    def set_model(self, solids, goal, tolerance, box, scene=None, mounts=None, zones=()):
         """Show other solids. `box` is what the camera should fit.
 
         With `scene` its own geometry is drawn, held by the solids as `mounts` says.
         """
         fresh = box != self.box
-        self.asset = scene_model(scene, tolerance, goal) if scene is not None else model(solids, goal, tolerance)
+        self.asset = scene_model(scene, tolerance, goal, zones) if scene is not None \
+            else model(solids, goal, tolerance, zones)
         self.mounts = mounts if scene is not None else None
-        self.extra = None
-        if goal is not None:
-            self.extra = np.eye(4)
-            self.extra[:3, 3] = goal if np.ndim(goal) == 1 else (goal, 0, 0.003)
+        spots = ([goal if np.ndim(goal) == 1 else (goal, 0, 0.003)] if goal is not None else []) + [z.center for z in zones]
+        self.extra = np.tile(np.eye(4), (len(spots), 1, 1))
+        if spots:
+            self.extra[:, :3, 3] = spots
         if fresh:
             self.box = box
             self.home()
@@ -176,7 +180,7 @@ class StageView(QOpenGLWidget):
     def set_pose(self, matrices):
         if self.mounts is not None:
             matrices = self.mounts.place(matrices)
-        self.matrices = matrices if self.extra is None else np.concatenate((matrices, self.extra[None]))
+        self.matrices = matrices if self.extra is None else np.concatenate((matrices, self.extra))
         self.update()
 
     def clear(self):
@@ -313,6 +317,9 @@ def frame_of(compiled, poses, scene, mounts):
     goal = compiled.definition.goal
     if goal.kind == "reach":
         points += [np.subtract(goal.center, goal.half), np.add(goal.center, goal.half)]
+    for e in compiled.definition.events:
+        if e.when.kind == "zone":
+            points += [np.subtract(e.when.center, e.when.half), np.add(e.when.center, e.when.half)]
     parts = compiled.scene.parts
     if scene is not None:
         placed = mounts.place(poses)
@@ -414,7 +421,9 @@ class Stage(QWidget):
         # One box for one environment: the camera stays when only the target or the replay changes.
         if (compiled.key, scene is None) not in self.boxes:
             self.boxes = {(compiled.key, scene is None): frame_of(compiled, poses, scene, mounts)}
-        self.view.set_model(solids, goal, parameters.tolerance, self.boxes[compiled.key, scene is None], scene, mounts)
+        self.view.set_model(solids, goal, parameters.tolerance, self.boxes[compiled.key, scene is None], scene, mounts,
+                            [SimpleNamespace(center=e.when.center, half=e.when.half, ends=e.ends)
+                             for e in compiled.definition.events if e.when.kind == "zone"])
 
     def _seen(self):
         """The authored geometry of what is on show may have arrived."""
@@ -510,6 +519,9 @@ class Stage(QWidget):
             names = {"starting": "Starting", "running": "Playing", "paused": "Paused", "failed": "Failed",
                      "thinking": "Simulation Agent is trying every action", "finished": "Round over"}
             text = names.get(now.state, "")
+            if now.state in ("running", "paused") and now.view and now.parameters.task == "authored":
+                events = task_type(now.parameters).plan.definition.events
+                text += "".join(f" · {e.name}" for i, e in enumerate(events) if now.view.measures[f"event.{i + 1}"])
             if now.state == "finished":
                 text = f"{now.view.outcome.replace('-', ' ').capitalize()} · reward {now.view.reward:.2f}"
             self.caption.setText(text)

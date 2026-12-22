@@ -7,6 +7,7 @@ are computed one by one, so an episode repeats bit for bit on the same build.
 import math
 import threading
 from collections import deque
+from typing import NamedTuple
 from weakref import WeakValueDictionary
 
 from .. import _native as native
@@ -69,6 +70,15 @@ def moved(part, value):
             (z * x * k - y * s, z * y * k + x * s, c + z * z * k, 0), (0, 0, 0, 1.0))
 
 
+class Aim(NamedTuple):
+    """What the goal asks for at this moment: a point of a part at a place, or a joint at a value."""
+
+    kind: str  # point or joint
+    part: int
+    point: tuple  # in the frame of the part
+    target: object
+
+
 class Plan:
     """Everything about a compiled environment that does not change between episodes."""
 
@@ -82,6 +92,7 @@ class Plan:
         self.dt = d.decision_ticks / d.rate
         sensed = [i for i, _ in self.motors]
         for oid in (*d.watch, *(r.joint for r in d.rules if r.kind == "range"),
+                    *(e.when.joint for e in d.events if e.when.kind == "range"),
                     *((d.goal.joint,) if d.goal.kind == "joint" else ())):
             if self.scene.joint(oid) not in sensed:
                 sensed.append(self.scene.joint(oid))
@@ -94,16 +105,41 @@ class Plan:
         if d.goal.kind == "reach":
             part, frame = self.mounted(d.goal.object)
             self.tip = part, place(frame, d.goal.point)
-        self.above = {i for i in self.line(self.tip[0])} if self.tip else set()
+        self.events = [self.noticed(e) for e in d.events]
+        # Which kinds of aim can occur decides what the policy has to sense.
+        aims = {"reach": {"point"}, "joint": {"joint"}, "survive": set()}.get(d.goal.kind)
+        self.aims = aims if aims is not None else {
+            {"zone": "point", "touch": "point", "range": "joint"}.get(e.when.kind) for e in d.events if e.ends != "lost"} - {None}
+        self.lines = {i: set(self.line(i)) for i in range(len(parts))}
         self.free = [i for i, p in enumerate(parts) if p.kind == "free"]
         self.joints = [i for i, p in enumerate(parts) if p.joint]
         # What is worth full scale: the size of the place where targets are.
-        self.reach = max(0.25, *(2 * h for h in d.goal.half)) / 2 if d.goal.kind == "reach" else 1.0
+        self.reach = max(0.25, *(2 * h for h in d.goal.half)) / 2 if d.goal.kind == "reach" else self.spread()
         self.environment = self.describe()
 
     def mounted(self, oid):
         mount = self.scene.mount(oid)
         return mount.part, rigid(mount.position, mount.rotation)
+
+    def noticed(self, event):
+        """An event with its objects resolved to parts and points."""
+        when = event.when
+        if when.kind == "range":
+            return event, self.scene.joint(when.joint), None
+        if when.kind == "time":
+            return event, None, None
+        part, frame = self.mounted(when.object)
+        point = frame[0][3], frame[1][3], frame[2][3]
+        if when.kind == "zone":
+            return event, part, point
+        mount = self.scene.mount(when.other)
+        local = rigid(mount.position, mount.rotation)
+        return event, part, (point, mount.part, (local[0][3], local[1][3], local[2][3]),
+                             set(self.scene.solids(when.object)), set(self.scene.solids(when.other)))
+
+    def spread(self):
+        centers = [e.when.center for e in self.definition.events if e.when.kind == "zone"]
+        return max([0.25, *(math.dist(a, b) / 2 for a in centers for b in centers)]) if centers else 1.0
 
     def line(self, part):
         while part is not None:
@@ -131,34 +167,37 @@ class Plan:
         for i, t in self.thrusters:
             for axis in t.axes:
                 terms.append(Term(name=f"{parts[i].name}.v{axis}", unit="m/s", scale=1.0))
-                if d.goal.kind != "reach":
+                if "point" not in self.aims:
                     terms.append(Term(name=f"{parts[i].name}.{axis}", unit="m", scale=1.0))
                 for way, sign in (("up", "+"), ("down", "-")):
                     actions.append(Action(name=f"{parts[i].name}.{axis}-{way}",
                                           label=f"Push {self.title(t.body)} {axis.upper()}{sign}"))
-        if d.goal.kind == "reach":
+        if "point" in self.aims:
             terms += [Term(name=f"target.d{a}", unit="m", scale=self.reach) for a in "xyz"]
             terms.append(Term(name="target.distance", unit="m", scale=self.reach))
             for i, m in self.motors:
                 turns = parts[i].kind == "hinge"
                 terms.append(Term(name=f"{parts[i].name}.approach", unit="m", scale=max(1e-3, m.step * (
                     2 * self.reach if turns else 1.0))))
-            if d.clearance:
+            if d.clearance and d.goal.kind == "reach":
                 terms.append(Term(name="clearance.down", unit="m", scale=RAY))
-        elif d.goal.kind == "joint":
-            p = parts[self.scene.joint(d.goal.joint)]
-            terms.append(Term(name="target.error", unit="rad" if p.kind == "hinge" else "m",
-                              scale=max(1e-3, min(1.0, (p.upper - p.lower) / 4))))
+        if "joint" in self.aims:
+            aimed = [self.scene.joint(d.goal.joint)] if d.goal.kind == "joint" else [
+                part for e, part, _ in self.events if e.when.kind == "range" and e.ends != "lost"]
+            wide = max(parts[i].upper - parts[i].lower for i in aimed)
+            terms.append(Term(name="target.error", unit="rad" if parts[aimed[0]].kind == "hinge" else "m",
+                              scale=max(1e-3, min(1.0, wide / 4))))
+        terms += [Term(name=f"event.{i + 1}", unit="1", scale=1.0) for i in range(len(self.events))]
         if len(terms) > 64:
             raise EngineError("validation", reason="environment_rules")
-        wins = {"reach": "reached", "joint": "reached", "survive": "survived"}[d.goal.kind]
+        wins = {"reach": "reached", "joint": "reached", "survive": "survived", "events": "won"}[d.goal.kind]
         kinds = {"contact": "collision", "range": "out-of-range", "zone": "left-zone"}
         losses = dict.fromkeys(kinds[r.kind] for r in d.rules)
         return Environment(
             id=self.compiled.task, version=1, engine=ENGINE, timestep=1 / d.rate, substeps=4,
             decision_ticks=d.decision_ticks, observation=tuple(terms), actions=tuple(actions),
-            reward=("progress", "success", "failure", "time", "effort"),
-            outcomes=tuple(dict.fromkeys((wins, *losses, "timeout"))), origin=self.compiled.key,
+            reward=("progress", "success", "failure", "time", "effort", *(("events",) if d.events else ())),
+            outcomes=tuple(dict.fromkeys((wins, *losses, *(e.ends for e in d.events if e.ends), "timeout"))), origin=self.compiled.key,
             limits="Rigid solids with the box, sphere or convex colliders of the scene. Ideal joints with the given "
                    "damping. Motors are position servos with an effort limit and cancel gravity on their own joint.")
 
@@ -171,7 +210,7 @@ class Authored(Task):
 
     parameters = AuthoredParameters
     plan: Plan
-    wins = ("reached", "survived")
+    wins = ("reached", "survived", "won")
 
     def __init__(self, parameters):
         if parameters.environment != self.plan.compiled.key:
@@ -278,11 +317,71 @@ class Authored(Task):
                         for i, _ in self.plan.motors]
         self.waiting = deque([0] * self.settings.latency)
         self.push = self.failed = None
+        self.happened = [False] * len(self.plan.events)
+        self.fresh = []  # events of the present decision
+        self.ended = None
         self.read()
+        self.aim = self.aimed()
         self.distance = self.nearest = self.gap()
+
+    def aimed(self):
+        """What to go for now. With events it is the first one that can happen and does not lose."""
+        plan, goal = self.plan, self.plan.goal
+        if goal.kind == "reach":
+            return Aim("point", *plan.tip, self.target)
+        if goal.kind == "joint":
+            return Aim("joint", plan.scene.joint(goal.joint), None, self.target)
+        if goal.kind != "events":
+            return None
+        for i, (event, part, point) in enumerate(plan.events):
+            when = event.when
+            if event.ends == "lost" or self.happened[i] or not self.open(event):
+                continue
+            if when.kind == "zone":
+                return Aim("point", part, point, when.center)
+            if when.kind == "touch":
+                own, other, at, _, _ = point
+                return Aim("point", part, own, place(self.frame(other), at) if other is not None else at)
+            if when.kind == "range":
+                return Aim("joint", part, None, (when.lower + when.upper) / 2)
+        return None
+
+    def open(self, event):
+        return event.after is None or self.happened[event.after]
+
+    def notice(self, events):
+        """Mark the events that happen in this tick. True when one of them ends the episode."""
+        plan = self.plan
+        if not plan.events or all(self.happened):
+            return False
+        table = self.snap.joints().tolist()
+        frames = self.snap.matrices().tolist()
+        pairs = [self.pair(e) for e in events if e.kind == "contact.enter"]
+        for i, (event, part, point) in enumerate(plan.events):
+            when = event.when
+            if self.happened[i] or not self.open(event):
+                continue
+            if when.kind == "time":
+                now = self.snap.stamp.tick * self.environment.timestep >= when.seconds - 1e-9
+            elif when.kind == "range":
+                now = when.lower <= table[self.row[part]][0] <= when.upper
+            elif when.kind == "zone":
+                at = place(rows(frames[self.row[part]]), point)
+                now = all(abs(a - c) <= h for a, c, h in zip(at, when.center, when.half))
+            else:
+                one, two = point[3], point[4]
+                now = any(a in one and b in two or a in two and b in one for a, b in pairs)
+            if now:
+                self.happened[i] = True
+                self.fresh.append(i)
+                if event.ends:
+                    self.ended = event.ends
+                    return True
+        return False
 
     def copied(self, twin):
         twin.command, twin.waiting = list(self.command), deque(self.waiting)
+        twin.happened, twin.fresh = list(self.happened), list(self.fresh)
         world = {h.slot: h for h in twin.snap.ids()}
         twin.handles = [world[h.slot] for h in self.handles]
 
@@ -334,15 +433,16 @@ class Authored(Task):
         return rows(self.frames[self.row[part]])
 
     def tip(self):
-        part, point = self.plan.tip
-        return place(self.frame(part), point)
+        return place(self.frame(self.aim.part), self.aim.point)
 
     def gap(self):
         """How far the goal is: metres, radians, or for survival the way to the nearest broken rule."""
-        if self.plan.goal.kind == "reach":
-            return math.dist(self.tip(), self.target)
-        if self.plan.goal.kind == "joint":
-            return abs(self.target - self.table[self.row[self.plan.scene.joint(self.plan.goal.joint)]][0])
+        if self.aim is not None:
+            if self.aim.kind == "point":
+                return math.dist(self.tip(), self.aim.target)
+            return abs(self.aim.target - self.table[self.row[self.aim.part]][0])
+        if self.plan.goal.kind == "events":
+            return 0.0
         worst = 0.0
         for i, r in self.plan.ranges:
             middle, half = (r.upper + r.lower) / 2, (r.upper - r.lower) / 2
@@ -366,30 +466,34 @@ class Authored(Task):
             for axis in t.axes:
                 k = AXES[axis]
                 out.append(self.speeds[self.row[i]][k])
-                if plan.goal.kind != "reach":
+                if "point" not in plan.aims:
                     out.append(at[4 * k + 3] - self.rest[i][k][3])
-        if plan.goal.kind == "reach":
+        if self.aim is not None and self.aim.kind == "point":
             tip = self.tip()
-            gap = tuple(b - a for a, b in zip(tip, self.target))
+            gap = tuple(b - a for a, b in zip(tip, self.aim.target))
             distance = math.sqrt(gap[0] ** 2 + gap[1] ** 2 + gap[2] ** 2)
             out += [*gap, distance]
             near = min(1.0, distance / (3 * self.settings.tolerance))
             unit = tuple(g / distance for g in gap) if distance > 1e-9 else (0.0, 0.0, 0.0)
             for i, m in plan.motors:
                 out.append(self.pull(i, tip, unit) * m.step * near)
-            if plan.definition.clearance:
+            if plan.definition.clearance and plan.goal.kind == "reach":
                 hit = self.world.ray(tip, (0, 0, -1))
                 out.append(RAY if hit is None else min(RAY, hit.distance))
-        elif plan.goal.kind == "joint":
-            out.append(self.target - self.table[self.row[plan.scene.joint(plan.goal.joint)]][0])
+        elif "point" in plan.aims:
+            out += [0.0] * (4 + len(plan.motors))
+        if "joint" in plan.aims:
+            out.append(self.aim.target - self.table[self.row[self.aim.part]][0]
+                       if self.aim is not None and self.aim.kind == "joint" else 0.0)
+        out += [float(h) for h in self.happened]
         if noise:
-            out = [v + noise * t.scale * float(self.rng.standard_normal())
+            out = [v + noise * t.scale * float(self.rng.standard_normal()) if t.unit != "1" else v
                    for v, t in zip(out, self.environment.observation)]
         return tuple(out)
 
     def way(self, joint, tip):
         """How the reaching point moves for each unit of a joint."""
-        if joint not in self.plan.above:
+        if joint not in self.plan.lines[self.aim.part]:
             return 0.0, 0.0, 0.0
         frame, part = self.frame(joint), self.plan.scene.parts[joint]
         axis = aim(frame, part.axis)
@@ -422,17 +526,26 @@ class Authored(Task):
 
     def stop_tick(self, events):
         self.failed = self.broken(events)
-        return self.failed is not None
+        return self.failed is not None or self.notice(events)
 
     def score(self, action, events):
         self.read()
         w, goal = self.plan.definition.rewards, self.plan.goal.kind
+        if self.fresh:  # another aim: progress starts again from here
+            self.aim = self.aimed()
+            self.distance = self.gap()
+        elif self.aim is not None and self.plan.goal.kind == "events":
+            self.aim = self.aimed()  # an object to touch may have moved
         before, self.distance = self.distance, self.gap()
         self.nearest = min(self.nearest, self.distance)
-        inside = goal != "survive" and self.distance <= self.settings.tolerance
+        inside = goal in ("reach", "joint") and self.distance <= self.settings.tolerance
         self.streak = self.streak + 1 if inside else 0
         outcome = self.failed
-        if outcome is None and goal != "survive" and self.streak >= self.plan.definition.dwell:
+        if self.ended == "lost" and outcome is None:
+            self.failed = outcome = "lost"
+        elif outcome is None:
+            outcome = self.ended
+        if outcome is None and goal in ("reach", "joint") and self.streak >= self.plan.definition.dwell:
             outcome = "reached"
         if outcome is None and goal == "survive" and self.decisions >= self.settings.horizon:
             outcome = "survived"
@@ -443,11 +556,17 @@ class Authored(Task):
         if self.plan.thrusters:
             load += 1.0 if self.push else 0.0
         progress = max(-10.0, min(10.0, before - self.distance))
+        paid = {}
+        if self.plan.events:
+            made = [self.plan.events[i][0] for i in self.fresh]
+            self.events += [(self.snap.stamp.tick, "event", e.name, "") for e in made]
+            paid["events"] = math.fsum(e.reward for e in made if e.ends != "lost")
+            self.fresh = []
         return {"progress": max(-3.0, min(3.0, w.progress * progress)),
                 "success": w.success if outcome in self.wins else 0.0,
                 "failure": -w.failure if self.failed else 0.0,
                 "time": w.time if goal == "survive" else -w.time,
-                "effort": -w.effort * min(load, 100.0)}, outcome
+                "effort": -w.effort * min(load, 100.0), **paid}, outcome
 
     def name(self, handle):
         return self.plan.scene.parts[self.slots[handle.slot]].name
@@ -456,11 +575,12 @@ class Authored(Task):
         parts = self.plan.scene.parts
         out = {"distance": self.distance, "nearest": self.nearest}
         out.update({f"{parts[i].name}.angle": self.table[self.row[i]][0] for i in self.plan.sensed})
-        if self.plan.tip:
+        if self.aim is not None and self.aim.kind == "point":
             out.update({f"point.{a}": v for a, v in zip("xyz", self.tip())})
-            out.update({f"target.{a}": v for a, v in zip("xyz", self.target)})
-        elif self.plan.goal.kind == "joint":
-            out["target"] = self.target
+            out.update({f"target.{a}": v for a, v in zip("xyz", self.aim.target)})
+        elif self.aim is not None:
+            out["target"] = self.aim.target
+        out.update({f"event.{i + 1}": float(h) for i, h in enumerate(self.happened)})
         return out
 
     # ---- Comparison controller ----
@@ -469,12 +589,13 @@ class Authored(Task):
         """A rule-based controller without learning: close the gap, or look ahead to stay inside the rules."""
         self.observe()
         mask, plan = self.mask(), self.plan
-        if plan.goal.kind == "survive":
-            return self.ahead(mask)
+        aim = self.aim
+        if aim is None:
+            return self.ahead(mask) if plan.goal.kind == "survive" else 0
         best, choice = 0.0, 0
-        if plan.goal.kind == "reach":
+        if aim.kind == "point":
             tip = self.tip()
-            gap = tuple(b - a for a, b in zip(tip, self.target))
+            gap = tuple(b - a for a, b in zip(tip, aim.target))
             ways = [self.way(i, tip) for i, _ in plan.motors]
             left = gap  # when every joint has caught up with its command
             for (i, _), way, command in zip(plan.motors, ways, self.command):
@@ -502,11 +623,11 @@ class Authored(Task):
                         best, choice = abs(stop), action + (stop < 0)
                     action += 2
             return choice
-        part = plan.scene.joint(plan.goal.joint)
-        gap = self.target - self.table[self.row[part]][0]
+        part = aim.part
+        gap = aim.target - self.table[self.row[part]][0]
         for k, (i, m) in enumerate(plan.motors):
             if i == part:
-                lead = self.target - self.command[k]
+                lead = aim.target - self.command[k]
                 action = 1 + 2 * k + (lead < 0)
                 return action if abs(lead) > 0.5 * m.step and mask[action] else 0
         return self.ahead(mask) if abs(gap) > 0.5 * self.settings.tolerance else 0

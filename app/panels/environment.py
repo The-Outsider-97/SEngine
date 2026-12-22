@@ -8,13 +8,18 @@ import math
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from ...domain.contracts.authored import (
-    Contacts, Definition, JointGoal, Motor, Range, ReachGoal, Rewards, Start, SurviveGoal, Thruster, Zone,
+    Contacts, Definition, Event, EventsGoal, JointGoal, Motor, Range, ReachGoal, Rewards, Start, SurviveGoal, Thruster,
+    Timer, Touch, Zone,
 )
 from .fields import Choice, Number, Section, Vector, note
 from .task_form import fill, limits, table
 
-GOALS = (("Bring a point to a target", "reach"), ("Bring a joint to a value", "joint"), ("Last until the end", "survive"))
+GOALS = (("Bring a point to a target", "reach"), ("Bring a joint to a value", "joint"), ("Last until the end", "survive"),
+         ("Make events happen", "events"))
 RULES = {"contact": "Touches something", "range": "Joint leaves a range", "zone": "Object leaves a box"}
+EVENTS = {"zone": "Object enters a box", "range": "Joint is in a range", "touch": "Two objects touch",
+          "time": "Time has passed"}
+ENDS = (("The episode goes on", ""), ("The episode is won", "won"), ("The episode is lost", "lost"))
 REWARDS = (("progress", "Progress", "For each metre or radian closer to the target"),
            ("success", "Success", "Once, when the goal is reached"), ("failure", "Failure", "Once, when a rule is broken"),
            ("time", "Time", "Cost of each decision, or its pay when the goal is to last"),
@@ -31,7 +36,7 @@ class EnvironmentPanel(QWidget):
     def __init__(self, studio):
         super().__init__(objectName="panel")
         self.studio, self.bench = studio, studio.bench
-        self.joint = self.body = self.rule = None  # what the operator is looking at
+        self.joint = self.body = self.rule = self.chosen_event = None  # what the operator is looking at
         box = QVBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(0)
@@ -40,7 +45,7 @@ class EnvironmentPanel(QWidget):
         inside = QVBoxLayout(self.parts)
         inside.setContentsMargins(0, 0, 0, 0)
         inside.setSpacing(0)
-        for build in (self._goal, self._actions, self._rules, self._sensors, self._rewards, self._start, self._check):
+        for build in (self._goal, self._actions, self._events, self._rules, self._sensors, self._rewards, self._start, self._check):
             section = build()
             section.set_open(build in (self._goal, self._check))  # the rest has working values already
             inside.addWidget(section)
@@ -188,6 +193,56 @@ class EnvironmentPanel(QWidget):
         self.ticks = self._field(s, "Decide every", "decision_ticks", 0, 1, " ticks")
         self.pace = note()
         s.form.addRow(self.pace)
+        return s
+
+    def _events(self):
+        s = Section("Events")
+        self.events = table(["Event", "After", "Ends"], "Events")
+        self.events.setFixedHeight(112)
+        self.events.currentItemChanged.connect(lambda *_: self._event_chosen())
+        s.form.addRow(self.events)
+        self.add_event = Choice("Add event")
+        self.add_event.chosen.connect(self._add_event)
+        self.drop_event = QPushButton("Remove")
+        self.drop_event.setAccessibleName("Remove event")
+        self.drop_event.clicked.connect(self._drop_event)
+        row = QWidget()
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.addWidget(self.add_event, 1)
+        line.addWidget(self.drop_event)
+        s.form.addRow(row)
+        self.event_name = QLineEdit()
+        self.event_name.setMaxLength(40)
+        self.event_name.setAccessibleName("Event name")
+        self.event_name.editingFinished.connect(self._rename_event)
+        self.event_object = Choice("Event object")
+        self.event_object.chosen.connect(lambda v: self._set_when(**{
+            "joint" if self._shown_event().when.kind == "range" else "object": v}))
+        self.event_other = Choice("Touches")
+        self.event_other.chosen.connect(lambda v: self._set_when(other=v))
+        self.event_center = Vector("Event box centre", decimals=3, step=0.05)
+        self.event_center.edited.connect(lambda i, v: self._set_when(center=tuple(self.event_center.exact())))
+        self.event_half = Vector("Event box half size", low=0, decimals=3, step=0.05)
+        self.event_half.edited.connect(lambda i, v: self._set_when(half=tuple(self.event_half.exact())))
+        self.event_rows = {"name": [s.row("Name", self.event_name), self.event_name],
+                           "object": [s.row("Object", self.event_object), self.event_object],
+                           "touch": [s.row("Touches", self.event_other), self.event_other],
+                           "zone": [s.row("Centre (m)", self.event_center), self.event_center,
+                                    s.row("Half (m)", self.event_half), self.event_half]}
+        self.event_low = self._number(s, "Lowest", -1000, 1000, 3, 0.05, "", lambda v: self._set_when(lower=v))
+        self.event_high = self._number(s, "Highest", -1000, 1000, 3, 0.05, "", lambda v: self._set_when(upper=v))
+        self.event_time = self._number(s, "Seconds", 0, 400, 2, 0.5, " s", lambda v: self._set_when(seconds=v))
+        self.event_rows["range"] = [self.event_low, self.event_low.name_label, self.event_high, self.event_high.name_label]
+        self.event_rows["time"] = [self.event_time, self.event_time.name_label]
+        self.event_after = Choice("Only after")
+        self.event_after.chosen.connect(lambda v: self._set_event(after=v))
+        self.event_ends = Choice("What it does")
+        self.event_ends.chosen.connect(lambda v: self._set_event(ends=v))
+        self.event_reward = Number("Event reward", *limits(Event, "reward"), 3, 0.1, True)
+        self.event_reward.edited.connect(lambda v: self._set_event(reward=v))
+        for text, w in (("Only after", self.event_after), ("Then", self.event_ends), ("Reward", self.event_reward)):
+            self.event_rows["name"] += [s.row(text, w), w]
         return s
 
     def _rules(self):
@@ -340,7 +395,17 @@ class EnvironmentPanel(QWidget):
         d = self.definition
         if kind == d.goal.kind:
             return
-        if kind == "survive":
+        if kind == "events":
+            if any(e.ends == "won" for e in d.events):
+                self.edit(goal=EventsGoal())
+                return
+            made = self._new_event("zone", "Finish") or self._new_event("range", "Finish")
+            if made is None or len(d.events) >= 8:
+                self.studio.session.noticed.emit("warning", "Let one of the events win the episode first.")
+                self.refresh()
+                return
+            self.edit(goal=EventsGoal(), events=(*d.events, made.model_copy(update={"ends": "won"})))
+        elif kind == "survive":
             if not d.rules:
                 joints = self._joints()
                 if not joints:
@@ -464,6 +529,80 @@ class EnvironmentPanel(QWidget):
         else:
             self._set_rule(object=oid, center=self.bench.place(self.name, oid))
 
+    def _shown_event(self):
+        events = self.definition.events if self.definition is not None else ()
+        return events[self.chosen_event] if self.chosen_event is not None and self.chosen_event < len(events) else None
+
+    def _event_chosen(self):
+        item = self.events.currentItem()
+        self.chosen_event = item.data(0, 0x0100) if item else None
+        self._show_event()
+
+    def _held(self):
+        """Objects that the motors carry, else those that are pushed, else everything that moves."""
+        d, moving = self.definition, self._moving()
+        driven = {self.scene.joint(m.joint) for m in d.motors} - {None}
+        return [o for _, o in moving if driven & set(self._line(o))] or [t.body for t in d.thrusters] or [o for _, o in moving]
+
+    def _new_event(self, kind, name):
+        joints, held, solid = self._joints(), self._held(), self._solid()
+        if kind == "zone" and held:
+            when = Zone(object=held[-1], center=self.bench.place(self.name, held[-1]), half=(0.2, 0.2, 0.2))
+        elif kind == "range" and joints:
+            part = self._part(joints[0][1])
+            when = Range(joint=part.object, lower=part.lower, upper=(part.lower + part.upper) / 2)
+        elif kind == "touch":
+            one = next((o for o in reversed(held) if self.scene.solids(o)), None)
+            two = next((o for _, o in solid if one is not None and not set(self.scene.solids(o)) & set(self.scene.solids(one))), None)
+            if two is None:
+                return None
+            when = Touch(object=one, other=two)
+        elif kind == "time":
+            when = Timer(seconds=1.0)
+        else:
+            return None
+        return Event(name=name, when=when)
+
+    def _add_event(self, kind):
+        d = self.definition
+        made = self._new_event(kind, f"Event {len(d.events) + 1}")
+        if made is None:
+            self.studio.session.noticed.emit("warning", "This scene has nothing that such an event could watch.")
+            self.refresh()
+        elif self.bench.edit(self.name, events=(*d.events, made)):
+            self.events.setCurrentItem(self.events.topLevelItem(len(d.events)))
+
+    def _drop_event(self):
+        """Later events that waited for this one then wait for what it waited for."""
+        d, gone = self.definition, self.chosen_event
+        after = d.events[gone].after
+        left = []
+        for i, e in enumerate(d.events):
+            if i != gone:
+                wait = after if e.after == gone else e.after
+                left.append(e.model_copy(update={"after": wait - 1 if wait is not None and wait > gone else wait}))
+        self.edit(events=tuple(left))
+
+    def _set_event(self, **values):
+        self.edit(events=tuple(self._update(e, **values) if i == self.chosen_event else e
+                               for i, e in enumerate(self.definition.events)))
+
+    def _set_when(self, **values):
+        when = self._shown_event().when
+        if "joint" in values:
+            part = self._part(values["joint"])
+            values = dict(joint=part.object, lower=part.lower, upper=(part.lower + part.upper) / 2)
+        elif when.kind == "range":
+            values = {k: self._raw(when.joint, v) for k, v in values.items()}
+        elif when.kind == "zone" and "object" in values:
+            values["center"] = self.bench.place(self.name, values["object"])
+        self._set_event(when=self._update(when, **values))
+
+    def _rename_event(self):
+        event, text = self._shown_event(), self.event_name.text().strip()
+        if event is not None and text and text != event.name:
+            self._set_event(name=text)
+
     def _watch(self, oid):
         watch = self.definition.watch
         self.edit(watch=tuple(w for w in watch if w != oid) if oid in watch else (*watch, oid))
@@ -496,6 +635,17 @@ class EnvironmentPanel(QWidget):
         names = {m.object: m.name for m in scene.mounts}
         self._show_goal(d)
         self._show_actions(d)
+        self.events.blockSignals(True)
+        fill(self.events, [((e.name, d.events[e.after].name if e.after is not None else "–", e.ends or "–"), i)
+                           for i, e in enumerate(d.events)])
+        self.chosen_event = min(self.chosen_event or 0, len(d.events) - 1) if d.events else None
+        if self.chosen_event is not None:
+            self.events.setCurrentItem(self.events.topLevelItem(self.chosen_event))
+        self.events.blockSignals(False)
+        self.add_event.fill([("Add an event…", None), *((t, k) for k, t in EVENTS.items())], None)
+        self.add_event.setCurrentIndex(0)
+        self.add_event.setEnabled(len(d.events) < 8)
+        self._show_event()
         fill_rules = [((RULES[r.kind], ", ".join(names.get(o, "not in the scene") for o in (
             r.objects if r.kind == "contact" else (r.joint if r.kind == "range" else r.object,)))), i)
             for i, r in enumerate(d.rules)]
@@ -554,7 +704,7 @@ class EnvironmentPanel(QWidget):
                 w.show_value(self._shown(goal.joint, value))
             unit = " rad" if self._turns(goal.joint) else " m"
         for w in (self.tolerance, self.tolerance.name_label, self.dwell, self.dwell.name_label):
-            w.setVisible(goal.kind != "survive")
+            w.setVisible(goal.kind in ("reach", "joint"))
         self.tolerance._quiet = True
         self.tolerance.setSuffix(unit)
         self.tolerance._quiet = False
@@ -600,6 +750,36 @@ class EnvironmentPanel(QWidget):
         self.ticks.show_value(d.decision_ticks)
         self.pace.setText(f"{d.actions} actions, {d.rate / d.decision_ticks:.3g} decisions per second, "
                           f"at most {d.horizon * d.decision_ticks / d.rate:.3g} s for an episode.")
+
+    def _show_event(self):
+        event = self._shown_event()
+        kind = event.when.kind if event else None
+        self.drop_event.setEnabled(event is not None)
+        for name, widgets in self.event_rows.items():
+            for w in widgets:
+                w.setVisible(event is not None and (name in ("name", kind) or name == "object" and kind != "time"))
+        if event is None:
+            return
+        when, d = event.when, self.definition
+        if not self.event_name.hasFocus():
+            self.event_name.setText(event.name)
+        if kind == "zone":
+            self.event_object.fill(self._moving(), when.object)
+            self.event_center.show_value(when.center)
+            self.event_half.show_value(when.half)
+        elif kind == "touch":
+            self.event_object.fill([r for r in self._moving() if self.scene.solids(r[1])], when.object)
+            self.event_other.fill(self._solid(), when.other)
+        elif kind == "range":
+            self.event_object.fill(self._joints(), when.joint)
+            for w, value in ((self.event_low, when.lower), (self.event_high, when.upper)):
+                self._unit(w, when.joint)
+                w.show_value(self._shown(when.joint, value))
+        else:
+            self.event_time.show_value(when.seconds)
+        self.event_after.fill([("Nothing", None), *((e.name, i) for i, e in enumerate(d.events[:self.chosen_event]))], event.after)
+        self.event_ends.fill(ENDS, event.ends)
+        self.event_reward.show_value(event.reward)
 
     def _show_rule(self):
         d = self.definition

@@ -100,7 +100,13 @@ class SurviveGoal(Record):
     kind: Literal["survive"] = "survive"
 
 
-Goal = Annotated[ReachGoal | JointGoal | SurviveGoal, Field(discriminator="kind")]
+class EventsGoal(Record):
+    """Make the events happen that end the episode as won."""
+
+    kind: Literal["events"] = "events"
+
+
+Goal = Annotated[ReachGoal | JointGoal | SurviveGoal | EventsGoal, Field(discriminator="kind")]
 
 
 class Contacts(Record):
@@ -137,6 +143,35 @@ class Zone(Record):
 Rule = Annotated[Contacts | Range | Zone, Field(discriminator="kind")]
 
 
+class Touch(Record):
+    """An object makes contact with another one."""
+
+    kind: Literal["touch"] = "touch"
+    object: UUID
+    other: UUID
+
+
+class Timer(Record):
+    """So many seconds of the episode have passed."""
+
+    kind: Literal["time"] = "time"
+    seconds: float = Field(ge=0, le=400)
+
+
+class Event(Record):
+    """Something that is noticed once, then paid for, and that can end the episode.
+
+    A zone notices an object whose origin comes into its box, a range a joint that comes between its
+    values. With `after`, an earlier event in the list has to happen first, so events form stages.
+    """
+
+    name: str = Field(min_length=1, max_length=40)
+    when: Annotated[Zone | Range | Touch | Timer, Field(discriminator="kind")]
+    after: int | None = Field(default=None, ge=0, le=7)
+    reward: Weight = 1.0
+    ends: Literal["", "won", "lost"] = ""
+
+
 class Start(Record):
     """Random start of an episode. Zero everywhere means that only the target changes."""
 
@@ -165,6 +200,7 @@ class Definition(Record):
     thrusters: tuple[Thruster, ...] = Field(default=(), max_length=4)
     goal: Goal
     rules: tuple[Rule, ...] = Field(default=(), max_length=16)
+    events: tuple[Event, ...] = Field(default=(), max_length=8)
     watch: tuple[UUID, ...] = Field(default=(), max_length=8)  # further joints to observe
     clearance: bool = False  # observe the free height below the reaching point
     start: Start = Start()
@@ -189,6 +225,10 @@ class Definition(Record):
             raise ValueError("too many actions")
         if self.goal.kind == "survive" and not self.rules:
             raise ValueError("a survival goal needs a rule that can be broken")
+        if any(e.after is not None and e.after >= i for i, e in enumerate(self.events)):
+            raise ValueError("an event can only wait for an earlier one")
+        if self.goal.kind == "events" and not any(e.ends == "won" for e in self.events):
+            raise ValueError("this goal needs an event that wins")
         if self.goal.kind == "reach" and self.goal.reachable and not self.motors:
             raise ValueError("reachable targets need motors")
         return self
@@ -317,6 +357,7 @@ class Compiled(Record):
             raise ValueError("another document")
         goal = d.goal
         joints = [m.joint for m in d.motors] + list(d.watch) + [r.joint for r in d.rules if r.kind == "range"]
+        joints += [e.when.joint for e in d.events if e.when.kind == "range"]
         if goal.kind == "joint":
             joints.append(goal.joint)
         if any(scene.joint(o) is None for o in joints):
@@ -325,10 +366,14 @@ class Compiled(Record):
             part = scene.parts[scene.joint(goal.joint)]
             if not part.lower <= goal.lower <= goal.upper <= part.upper:
                 raise ValueError("goal outside the joint limits")
-        placed = [r.object for r in d.rules if r.kind == "zone"] + ([goal.object] if goal.kind == "reach" else [])
+        touching = [o for e in d.events if e.when.kind == "touch" for o in (e.when.object, e.when.other)]
+        placed = [r.object for r in d.rules if r.kind == "zone"]
+        placed += [e.when.object for e in d.events if e.when.kind in ("zone", "touch")]
+        placed += ([goal.object] if goal.kind == "reach" else [])
         if any(scene.mount(o) is None or scene.mount(o).part is None for o in placed):
             raise ValueError("the object does not move")
-        if any(not scene.solids(o) for r in d.rules if r.kind == "contact" for o in r.objects):
+        if any(not scene.solids(o) for o in touching) or any(
+                not scene.solids(o) for r in d.rules if r.kind == "contact" for o in r.objects):
             raise ValueError("the object has no solid")
         if any(scene.pushed(t.body) is None for t in d.thrusters):
             raise ValueError("a thruster needs a moving solid")
