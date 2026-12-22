@@ -28,6 +28,22 @@ EXIT_SECONDS = 10
 QUEUE_SECONDS = 120  # how long one lab caller waits for the others
 
 
+_running, _count = set(), threading.Lock()
+
+
+def admit(worker, limit):
+    """Count worker processes of this program against `security.max_workers`."""
+    with _count:
+        if len(_running - {worker}) >= limit:
+            raise EngineError("conflict", reason="worker_limit")
+        _running.add(worker)
+
+
+def dismiss(worker):
+    with _count:
+        _running.discard(worker)
+
+
 class State(str, Enum):
     STOPPED = "stopped"
     STARTING = "starting"
@@ -62,6 +78,7 @@ class Worker:
         self.project = project
         self.hello = identity(settings.lock)
         self.timeout = settings.security.timeout_seconds
+        self.limit = settings.security.max_workers
         self.root = root
         self.python = python
         self.directory = state_dir
@@ -166,6 +183,7 @@ class Worker:
                 self.restarts += 1
             self.state = State.STARTING
             self.cancelled.clear()
+            admit(self, self.limit)
             self.session = uuid4()
             self.seq = 0
             self.scope = Scope(
@@ -212,7 +230,7 @@ class Worker:
             self.report = self._exchange(self.hello, self.timeout)
             self.state = (
                 State.READY
-                if self.report.capabilities["spatial.distance"].status == "ready"
+                if self.report.capabilities["governance"].status == "ready"
                 else State.DEGRADED
             )
             return self.report
@@ -248,6 +266,8 @@ class Worker:
             reply = self._exchange(body, timeout or service and service.seconds or self.timeout)
             if service and type(reply) is not service.reply:
                 raise EngineError("transport")
+            if isinstance(reply, Health):
+                self.report = reply
             return reply
         except BaseException as exc:
             # The worker keeps its session after these refusals.
@@ -279,6 +299,7 @@ class Worker:
             self.child.kill()
             self.child = self.process = None
         self.report = None
+        dismiss(self)
 
     def stop(self):
         if not self.busy.acquire(False):

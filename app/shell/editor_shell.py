@@ -958,7 +958,7 @@ class Shell(QMainWindow):
                          ("train_stop", training), ("trial", idle), ("trial_stop", busy and not training),
                          ("round", studio.lab is not None), ("round_stop", now is not None),
                          ("round_pause", now is not None and now.state in ("running", "paused")),
-                         ("advise", now is not None and now.state in ("running", "paused")
+                         ("advise", now is not None and now.driver == "player" and now.state in ("running", "paused")
                           and not studio.session.link.missing()),
                          ("accept", now is not None and now.advice is not None and now.state == "paused")):
             a[name].setEnabled(on)

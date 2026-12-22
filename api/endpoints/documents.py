@@ -25,8 +25,20 @@ class Documents:
         self.guard = Lock()
         self.pending = None
         self.closed = False
-        self.history = History()
+        self.histories, self.shown, self.edited = {}, None, None
         self.latest = (None, None)
+
+    @property
+    def history(self):
+        """Undo and redo of the shown document. Without a window, of the one edited last."""
+        return self.history_of(self.shown or self.edited)
+
+    def history_of(self, document):
+        return self.histories.setdefault(document, History())
+
+    def show(self, document):
+        """The operator looks at this document. Queued edits of another one do not change that."""
+        self.shown = document
 
     def _start(self):
         if self.closed:
@@ -34,6 +46,13 @@ class Documents:
         manifest = self.project.validate()
         self.worker.start()
         return manifest
+
+    def replace(self, worker):
+        """Continue with another process of the same project. Refused once the session has closed."""
+        with self.guard:
+            if self.closed or worker.project is not self.project:
+                raise EngineError("cancel")
+            self.worker = worker
 
     def inspect_file(self, relative, *, adopt=False):
         if adopt and not self.worker.edit_documents:
@@ -159,7 +178,8 @@ class Documents:
 
     def _committed(self, result):
         self.latest = result
-        self.history.prune(self.project.manifest.artifacts)
+        self.edited = result[0].reference.artifact_id
+        self.history_of(self.edited).prune(self.project.manifest.artifacts)
         return result[0]
 
     def edit(self, handle, changes, *, approved=False, merge=None):
@@ -170,24 +190,28 @@ class Documents:
         result = commit(
             self.worker, handle, tuple(changes), approved, other=other, other_data=merge
         )
-        self.history.record(handle, result[0])
+        self.history_of(handle.reference.artifact_id).record(handle, result[0])
         return self._committed(result)
 
-    def _restore(self, stack, approved):
+    def _restore(self, stack, approved, document):
         self._start()
-        current, target = self.history.next(stack)
+        history = self.history_of(document or self.shown or self.edited)
+        steps = getattr(history, stack)
+        current, target = history.next(steps)
         result = restore(self.worker, current, target, approved)
-        self.history.moved(stack, result[0])
+        history.moved(steps, result[0])
         return self._committed(result)
 
-    def undo(self, *, approved=False):
-        return self._restore(self.history.undo, approved)
+    def undo(self, *, approved=False, document=None):
+        return self._restore("undo", approved, document)
 
-    def redo(self, *, approved=False):
-        return self._restore(self.history.redo, approved)
+    def redo(self, *, approved=False, document=None):
+        return self._restore("redo", approved, document)
 
     def close(self):
-        self.closed = True
+        """End the session and its process. Safe to repeat."""
+        with self.guard:
+            self.closed = True
         self.cancel()
         self.pool.shutdown(wait=True, cancel_futures=True)
         self.worker.stop()

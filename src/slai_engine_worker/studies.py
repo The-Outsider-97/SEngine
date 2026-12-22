@@ -5,6 +5,7 @@ from slai_engine.domain.contracts.environment import DropParameters, ReachParame
 from slai_engine.domain.contracts.training import Score
 from slai_engine.simulation.environment import TaskModel
 from slai_engine.simulation.tasks import TASKS
+from slai_engine.training.dataset import packed
 from slai_engine.utils.engine_errors import EngineError
 
 
@@ -49,7 +50,7 @@ class Studies:
         results = []
         for case in cases:
             raw, = self.rollouts(msg, case.parameters, [(case.seed, full(case))], body.op)
-            results.append(self.result(case.name, raw, True))
+            results.append(self.result(case.name, raw))
         return StudyResult(op=body.op, agent="SimulationAgent", results=tuple(results))
 
     def request(self, parameters, seed, actions, **options):
@@ -76,10 +77,10 @@ class Studies:
         if raw["failures"] or len(raw["results"]) != count:
             raise EngineError("capability")
         return StudyResult(op=msg.body.op, agent="SimulationAgent", results=tuple(
-            self.result(f"{case.name} {i + 1}"[:60], r, i == 0) for i, r in enumerate(raw["results"])))
+            self.result(f"{case.name} {i + 1}"[:60], r) for i, r in enumerate(raw["results"])))
 
     @staticmethod
-    def result(name, raw, actions):
+    def result(name, raw):
         last = raw["trajectory"]["steps"][-1]
         end, meta = raw["terminal_state"], last["metadata"]
         if not end["ended"]:
@@ -87,9 +88,10 @@ class Studies:
         else:
             outcome = meta["outcome"]
         taken = tuple(s["metadata"]["action"] for s in raw["trajectory"]["steps"][1:])
-        return CaseResult(name=name, actions=taken if actions else (), score=Score(
+        return CaseResult(name=name, track=packed(taken), score=Score(
             seed=int(end["seed"]), outcome=outcome, success=bool(end["success"]), reward=end["reward"],
-            decisions=int(end["decisions"]), distance=end["distance"], digest=meta["digest"]))
+            decisions=int(end["decisions"]), distance=end["distance"], digest=meta["digest"],
+            trajectory=meta["trajectory"]))
 
     def analyse(self, msg):
         body = msg.body

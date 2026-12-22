@@ -5,10 +5,29 @@ from pathlib import Path
 
 from ..utils.engine_errors import EngineError
 from ..utils.engine_helpers import atomic_write, canonical_bytes, digest, project_path, regular_input
-from ..utils.host import private_directory
+from ..utils.host import private_directory, settled
 
 LIMIT = 4 * 1024**2
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
+
+
+def sealed(record):
+    """The bytes of a record behind its digest."""
+    body = canonical_bytes(record.model_dump(mode="json"))
+    return b'{"sha256":"' + digest(body).encode() + b'","record":' + body + b"}\n"
+
+
+def unsealed(kind, data):
+    head, tail = b'{"sha256":"', b'","record":'
+    if not data.startswith(head) or data[75:86] != tail or not data.endswith(b"}\n"):
+        raise EngineError("asset")
+    body = data[86:-2]
+    if digest(body) != data[11:75].decode("ascii", "replace"):
+        raise EngineError("asset", reason="digest_mismatch")
+    try:
+        return kind.model_validate_json(body)
+    except ValueError as exc:
+        raise EngineError("asset") from exc
 
 
 class Records:
@@ -27,8 +46,7 @@ class Records:
         if type(record) is not self.kind:
             raise EngineError("validation")
         path = self.path(name)
-        body = canonical_bytes(record.model_dump(mode="json"))
-        data = b'{"sha256":"' + digest(body).encode() + b'","record":' + body + b"}\n"
+        data = sealed(record)
         if len(data) > LIMIT:
             raise EngineError("storage", reason="oversize")
         for parent in reversed([p for p in path.parents if p.is_relative_to(self.root) and p != self.root]):
@@ -38,17 +56,10 @@ class Records:
 
     def load(self, name):
         with regular_input(self.path(name), limit=LIMIT) as (stream, _):
-            data = stream.read()
-        head, tail = b'{"sha256":"', b'","record":'
-        if not data.startswith(head) or data[75:86] != tail or not data.endswith(b"}\n"):
-            raise EngineError("asset")
-        body = data[86:-2]
-        if digest(body) != data[11:75].decode("ascii", "replace"):
-            raise EngineError("asset", reason="digest_mismatch")
-        try:
-            return self.kind.model_validate_json(body)
-        except ValueError as exc:
-            raise EngineError("asset") from exc
+            return unsealed(self.kind, stream.read())
+
+    def remove(self, name):
+        settled(lambda: self.path(name).unlink(missing_ok=True))
 
     def names(self):
         folder = self.root / self.folder

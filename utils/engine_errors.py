@@ -74,7 +74,14 @@ REASONS = MappingProxyType({
     "value": Reason("configuration", "Use a mapping with text keys and supported finite scalar values."),
     "schema": Reason("configuration", "Check the setting names, types and allowed ranges."),
     "training_disabled": Reason("permission", "Training is off. Allow it explicitly before starting a job."),
-    "worker_limit": Reason("configuration", "Reduce training workers to the host worker limit."),
+    "worker_limit": Reason("conflict", "The host limit for SLAI worker processes is reached. Close another one first."),
+    "retired_workers": Reason("configuration", "training.workers never had an effect. Remove it, or set training.lanes."),
+    "lab_busy": Reason("conflict", "Another job of this project is still running."),
+    "proposal": Reason("conflict", "The proposal no longer belongs to this round. Ask for a new one."),
+    "not_player": Reason("conflict", "Proposals belong to rounds that a player controls."),
+    "lane_limit": Reason("configuration", "The job asks for more parallel lanes than training.lanes allows."),
+    "physics_backend": Reason("capability", "This build simulates with mujoco only."),
+    "rendering_backend": Reason("capability", "This build draws with opengl only."),
     "overlap": Reason("configuration", "Use separate, non-nested asset, cache and recovery directories."),
     "project_policy": Reason("permission", "Projects may set only units, asset root and simulation step."),
     "size_mismatch": Reason("asset", "The file size differs from the manifest. Check the asset revision."),
@@ -90,6 +97,7 @@ REASONS = MappingProxyType({
     "body_scale": Reason("validation", "A collider cannot be mirrored, sheared or scaled by animation."),
     "joint_keys": Reason("validation", "Keys of this joint lie outside the new limits."),
     "editor_toolkit": Reason("capability", "Install the editor extra: pip install sengine[editor]."),
+    "other_environment": Reason("asset", "The policy was made for another version of this environment."),
     "file_diverged": Reason("conflict", "The file changed outside SEngine since its last checkpoint."),
     "invalid_envelope": Reason("validation", "Invalid engine error envelope."),
 })
@@ -99,7 +107,7 @@ _SOURCES = frozenset({"defaults", "lock", "user", "project", "environment", "cli
                       "template", "manifest", "model", "report"})
 _FIELDS = frozenset({"engine", "security", "simulation", "physics", "training", "rendering",
                      "asset_root", "cache_root", "recovery_root", "log_level", "units", "backend",
-                     "enabled", "workers", "max_workers", "timeout_seconds", "step_seconds", "schema_version"})
+                     "enabled", "workers", "lanes", "max_workers", "timeout_seconds", "step_seconds", "schema_version"})
 _source = ContextVar("engine_error_source", default=None)
 
 

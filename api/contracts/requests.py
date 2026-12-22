@@ -79,11 +79,30 @@ class Control(Contract):
     op: Literal["stop", "health", "learning.train", "document.write"]
 
 
+class Open(Contract):
+    """Prove one capability now. The reply is the new state of all of them."""
+
+    op: Literal["capability.open"]
+    capability: Literal["simulation.study", "learning.evaluate"]
+
+
 Grant = Annotated[str, Field(min_length=16, max_length=8192, pattern=r"^[A-Za-z0-9_.=-]+$")]
 
 
+class Weights(Contract):
+    """A saved version of another policy of this project that a new policy starts from."""
+
+    model: UUID
+    version: Version
+    policy: Hash
+
+
 class LearningStart(Contract):
-    """Authorise a job for this session. Repeating it for a live job renews the grant."""
+    """Authorise a job for this session. Repeating it for a live job renews the grant.
+
+    `version` continues a saved version of `model`, `origin` copies one into the new `model`. The
+    job only starts if the restored parameters hash to `policy`, or to `origin.policy`.
+    """
 
     op: Literal["learning.start"]
     model: UUID
@@ -93,6 +112,16 @@ class LearningStart(Contract):
     digest: Hash
     schema_hash: Hash
     version: Version | None = None
+    policy: Hash | None = None
+    origin: Weights | None = None
+    renew: bool = False  # only for a job that the worker still holds
+
+    @model_validator(mode="after")
+    def source(self):
+        if (self.version is None) != (self.policy is None) or self.origin and (
+                self.version or self.purpose != "train" or self.origin.model == self.model):
+            raise ValueError("weights source")
+        return self
 
 
 class Lane(Contract):
@@ -137,6 +166,33 @@ class LearningStatus(Contract):
     grant: Grant
 
 
+class LearningStore(Contract):
+    """Saved versions of one policy: which of the named ones exist, or delete them."""
+
+    op: Literal["learning.versions", "learning.prune"]
+    model: UUID
+    versions: tuple[Version, ...] = Field(min_length=1, max_length=32)
+
+
+class LearningExport(Contract):
+    op: Literal["learning.export"]
+    model: UUID
+    version: Version
+    policy: Hash
+
+
+class LearningImport(Contract):
+    """Weights from a policy package. They enter as a new policy and are checked before use."""
+
+    op: Literal["learning.import"]
+    model: UUID
+    version: Version
+    policy: Hash
+    schema_hash: Hash
+    sha256: Hash
+    archive: str = Field(min_length=4, max_length=56000, pattern=r"^[A-Za-z0-9+/]+={0,2}$")
+
+
 Code = Annotated[int, Field(ge=-2, le=31)]  # -1 reference controller, -2 random legal action
 
 
@@ -161,7 +217,7 @@ class Sampling(Contract):
     op: Literal["simulation.sample"]
     schema_hash: Hash
     case: Case
-    samples: int = Field(ge=2, le=200)
+    samples: int = Field(ge=1, le=48)
 
 
 Finite = Annotated[float, Field(ge=-1e12, le=1e12)]
@@ -192,7 +248,7 @@ class Analysis(Contract):
 class Request(Header):
     kind: Literal["request"]
     body: Annotated[
-        Hello | Distance | Rollout | Document | Control | LearningStart | LearningStep | LearningSave
-        | LearningRestore | LearningStatus | Study | Sampling | Analysis,
+        Hello | Distance | Rollout | Document | Control | Open | LearningStart | LearningStep | LearningSave
+        | LearningRestore | LearningStatus | LearningStore | LearningExport | LearningImport | Study | Sampling | Analysis,
         Field(discriminator="op"),
     ]

@@ -14,6 +14,7 @@ Split = Literal["fixed", "held-out"]
 TRAIN_SEEDS = range(0, 1_000_000_000)
 FIXED_SEEDS = range(1_000_000_000, 1_100_000_000)
 HELD_OUT_SEEDS = range(1_100_000_000, 1_200_000_000)
+MANUAL_SAVES = 20  # evaluated versions that an operator may ask for during one job
 
 
 class Learner(Record):
@@ -28,11 +29,17 @@ class Learner(Record):
 
 
 class Budget(Record):
-    """Hard limits of one job. Episodes are simulated in batches of `lanes`."""
+    """Hard limits of one job. Episodes are simulated in batches of `lanes`.
+
+    `minutes` counts active time: baselines, training and evaluations, but no pause. The last
+    evaluation of the chosen version has its own allowance, `final_minutes`. The host and the
+    worker both enforce these limits and the quotas below.
+    """
 
     lanes: int = Field(default=16, ge=1, le=48)
     updates: int = Field(default=100, ge=1, le=5000)
     minutes: float = Field(default=30.0, gt=0, le=720)
+    final_minutes: float = Field(default=5.0, gt=0, le=60)
     evaluate_every: int = Field(default=10, ge=0, le=5000)
     evaluation_episodes: int = Field(default=48, ge=1, le=500)
 
@@ -42,6 +49,20 @@ class Budget(Record):
         if self.evaluate_every and self.updates / self.evaluate_every > 60:
             raise ValueError("too many evaluations")
         return self
+
+    @property
+    def training_episodes(self):
+        return self.updates * self.lanes
+
+    @property
+    def evaluations(self):
+        """Policy evaluations: at the start, on schedule, one cut short, at the end, on held-out seeds and by hand."""
+        return (self.updates // self.evaluate_every if self.evaluate_every else 0) + 4 + MANUAL_SAVES
+
+    @property
+    def seconds(self):
+        """Active time of the whole job, both allowances together."""
+        return (self.minutes + self.final_minutes) * 60
 
 
 class TrainingSpec(Record):
@@ -116,7 +137,8 @@ class Score(Record):
     reward: float
     decisions: int = Field(ge=0)
     distance: float
-    digest: Hash
+    digest: Hash  # final state
+    trajectory: Hash | None = None  # every state, observation, action, reward and the ending, in order
 
 
 class Evaluation(Record):
@@ -127,6 +149,7 @@ class Evaluation(Record):
     scenario: Hash
     policy: PolicyRef | None = None
     scores: tuple[Score, ...] = Field(min_length=1, max_length=2000)
+    verified: int | None = Field(default=None, ge=0)  # episodes that a second simulation repeated exactly
 
     @model_validator(mode="after")
     def identity(self):
@@ -147,6 +170,23 @@ class Evaluation(Record):
         return sum(s.distance for s in self.scores) / len(self.scores)
 
 
+class Origin(Record):
+    """The version whose weights another policy started from."""
+
+    project: UUID
+    model: UUID
+    version: Version
+    scenario: Hash
+
+
+class Build(Record):
+    """The program that produced a result. Exact replay is only promised within one build."""
+
+    platform: str = Field(max_length=80)
+    native: Hash  # the compiled native module
+    numpy: str = Field(max_length=40)
+
+
 class VersionRecord(Record):
     """Project-owned evidence for one saved policy version. Weights stay with the SLAI worker."""
 
@@ -164,6 +204,21 @@ class VersionRecord(Record):
     scenario: Hash
     checkpoint: Checkpoint
     restored_from: Version | None = None
+    origin: Origin | None = None
+    build: Build | None = None
     evaluations: tuple[Evaluation, ...] = Field(max_length=8)
     seconds: float = Field(ge=0)
     stopped: Literal["budget", "time", "user", "running", "failed"]
+
+
+class PolicyPackage(Record):
+    """One version for another project or computer: weights and evidence, no key and no path.
+
+    The digests prove that the file is complete, not who made it. An import therefore measures the
+    policy again and only keeps what it measured itself.
+    """
+
+    format: Literal[1] = 1
+    record: VersionRecord
+    sha256: Hash
+    archive: str = Field(min_length=4, max_length=56000, pattern=r"^[A-Za-z0-9+/]+={0,2}$")

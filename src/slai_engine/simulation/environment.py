@@ -103,7 +103,8 @@ class TaskModel:
         reward, terms, _, _ = task.step(action)
         self.reward += reward
         return TransitionOutcome(state=self.state(), terminal=task.done, metadata={
-            "action": action, "terms": terms, "outcome": task.outcome, "digest": task.digest()})
+            "action": action, "terms": terms, "outcome": task.outcome, "digest": task.digest(),
+            "trajectory": task.trajectory})
 
     def observe(self, *, state):
         return dict(state)

@@ -255,6 +255,14 @@ class Renderer:
         self.meshes, self.textures = used, images
         self.asset = asset
 
+    def unload(self):
+        """Forget the scene. A closed project may not leave its geometry on screen."""
+        for mesh in self.meshes.values():
+            self._release(mesh)
+        for texture in self.textures.values():
+            texture.release()
+        self.meshes, self.textures, self.objects, self.materials, self.asset = {}, {}, [], {}, None
+
     def _mesh(self, v, f, n, uv):
         corners, normals = smooth(np.asarray(v), np.asarray(f), np.asarray(n))
         flat = np.asarray(uv)[np.asarray(f)].reshape(-1, 2) if len(uv) else np.zeros((len(corners), 2))

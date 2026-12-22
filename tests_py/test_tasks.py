@@ -47,8 +47,9 @@ class Determinism(unittest.TestCase):
             self.assertEqual(first[-1], score.digest)
             self.assertEqual(one.totals, two.totals)
             self.assertGreater(len(set(first)), len(first) // 2)
-            self.assertTrue(verify(p, 7, actions, score.digest))
-            self.assertFalse(verify(p, 8, actions[:1], score.digest))
+            self.assertTrue(verify(p, actions, score))
+            self.assertFalse(verify(p, actions[:1], score))
+            self.assertFalse(verify(p, actions, score.model_copy(update={"seed": 8})))
 
     def test_reset_forgets_the_last_episode(self):
         for p in BOTH:
@@ -61,7 +62,15 @@ class Determinism(unittest.TestCase):
         p = ReachParameters(noise=0.05)
         a, b = make(p), make(p)
         self.assertEqual(a.reset(5), b.reset(5))
-        self.assertNotEqual(a.observe(), a.observe())
+        first = a.observe()
+        self.assertEqual(a.observe(), first, "one reading per decision")
+        a.step(0), b.step(0)
+        self.assertEqual(a.observe(), b.observe())
+        self.assertNotEqual(a.observe(), first)
+        # The reference controller sees the same noisy reading, so its episodes repeat too.
+        a.reset(6)
+        score, actions = drive(a, chooser("reference", 6))
+        self.assertTrue(verify(p, actions, score))
         self.assertNotEqual(make(ReachParameters()).reset(5), b.reset(5))
 
     def test_branch_is_isolated(self):

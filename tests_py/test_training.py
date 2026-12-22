@@ -155,7 +155,11 @@ class Learning(LabCase):
         self.assertTrue(seeds[0] == seeds[1] == seeds[2])
         self.assertGreater(found.groups[0].success, found.groups[2].success)
         self.assertTrue(found.verified and Evidence.reproduce(found))
-        self.assertFalse(Evidence.reproduce(found.model_copy(update={"replay": found.replay[:-3]})))
+        group = found.groups[0]
+        cut = group.model_copy(update={"tracks": (group.tracks[0][:-3], *group.tracks[1:])})
+        again = Evidence.reproduce(found.model_copy(update={"groups": (cut, *found.groups[1:])}))
+        self.assertFalse(again)
+        self.assertEqual((again.total, again.tried, again.exact), (60, 60, 59))
         wrong = spec.model_copy(update={"policy": ref.model_copy(update={"parameter_hash": "0" * 64})})
         job = self.lab.experiment(wrong, "Wrong hash")
         self.assertTrue(job.join(60))
@@ -248,7 +252,7 @@ class Control(LabCase):
         spec = small(5000, 8, 0, 4)
         spec = spec.model_copy(update={"budget": spec.budget.model_copy(update={"minutes": 0.05})})
         job = self.run_job(spec)
-        self.assertEqual(job.progress.state, "finished")
+        self.assertEqual(job.progress.state, "timed-out", "a job that ran out of time did not complete")
         self.assertLess(len(job.progress.points), 5000)
         self.assertEqual(self.lab.registry.policy(job.model).best.stopped, "time")
 
@@ -362,6 +366,9 @@ class Authority(LabCase):
         self.refused("permission", other.status)
 
     def test_every_listed_capability_was_proved(self):
+        self.assertEqual(self.lab.capabilities()["learning.train"].status, "ready")
+        for name in ("simulation.study", "learning.evaluate"):
+            self.lab.worker(name)
         proved = self.lab.capabilities()
         for service in SERVICES.values():
             if "train" in service.sessions and service.capability not in ("health", "simulation.rollout"):
@@ -372,9 +379,14 @@ class Authority(LabCase):
 
     def test_evaluation_cannot_learn(self):
         self.job.save()
-        version = self.job.checkpoints[-1].version if self.job.checkpoints else self.job.status().checkpoints[-1].version
+        saved = self.job.checkpoints[-1]
         self.job.stop()
-        judge = LearningJob(self.worker, small(), self.job.model, "evaluate", version)
+        with self.assertRaises(ValueError):  # the exact parameters must be named
+            LearningJob(self.worker, small(), self.job.model, "evaluate", saved.version)
+        self.refused("asset", lambda: LearningJob(
+            self.worker, small(), self.job.model, "evaluate", saved.version, policy="0" * 64))
+        judge = LearningJob(self.worker, small(), self.job.model, "evaluate", saved.version,
+                            policy=saved.policy.parameter_hash)
         self.addCleanup(judge.stop)
         lanes = Lanes(BALL, 2)
         rows = [[uuid4(), 0, 0.0, i] for i in range(2)]
@@ -432,7 +444,7 @@ class Advice(LabCase):
         worker = self.lab.worker("simulation.study")
         play = Play(BALL, 3)
         play.turn(1)
-        advice = Play.advise(worker, play.question())
+        advice = play.ask(worker)
         self.assertEqual({a for a, _ in advice.predictions}, {0, 1, 2})
         # The prediction equals what really happens when the same actions run.
         twin = play.task.branch()
@@ -445,7 +457,7 @@ class Advice(LabCase):
         play.commit(advice, worker)
         self.assertEqual((play.advised, play.task.actions[-1]), (1, advice.action))
         self.refused("conflict", lambda: play.commit(advice, worker))
-        stale = Play.advise(worker, play.question())
+        stale = play.ask(worker)
         play.turn(0)
         before = play.task.digest()
         self.refused("conflict", lambda: play.commit(stale, worker))
@@ -454,7 +466,7 @@ class Advice(LabCase):
     def test_a_dead_worker_makes_its_proposals_worthless(self):
         worker = self.lab.worker("simulation.study")
         play = Play(BALL, 4)
-        advice = Play.advise(worker, play.question())
+        advice = play.ask(worker)
         worker.process.kill()
         worker.process.wait(10)
         self.refused("conflict", lambda: play.commit(advice, worker))

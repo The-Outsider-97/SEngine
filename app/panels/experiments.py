@@ -199,7 +199,8 @@ class Results(QWidget):
             e = self.experiment
             groups, effects, axis = e.groups, e.effects, e.spec.axis
             text = f"{e.name}: {sum(len(g.scores) for g in groups)} episodes in {e.seconds:.1f} s"
-            text += ". First episode reproduced exactly." if e.verified else ". The first episode was NOT reproduced."
+            text += f". {sum(g.verified or 0 for g in e.groups) or int(e.verified)} of {e.episodes} episodes repeated exactly." \
+                + ("" if e.verified else " Do not compare these results.")
             self.line.setText(text)
         else:
             groups, effects = (), ()

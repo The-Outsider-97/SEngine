@@ -124,8 +124,7 @@ class Round(QObject):
         return self._look(blocked)
 
     def _advise(self):
-        worker = self.lab.worker("simulation.study")
-        return Play.advise(worker, self.play.question())
+        return self.lab.advise(self.play)
 
     def _accept(self, advice):
         self.play.commit(advice, self.lab.worker("simulation.study"))
@@ -248,10 +247,11 @@ class Studio(QObject):
     listed = Signal()  # saved policies, experiments or rounds
     staged = Signal()  # another recording to show
     played = Signal()  # round started, moved or ended
-    _poked = Signal(str)
+    _poked = Signal(str, object)
     _ready = Signal(object, object, object)
     _checked = Signal(object, object, object)
     _watched = Signal(object, object, object)
+    _granted = Signal(object, bool, object)
 
     def __init__(self, session):
         super().__init__(session)
@@ -261,6 +261,7 @@ class Studio(QObject):
         self._poked.connect(self._progress, Qt.ConnectionType.QueuedConnection)
         self._ready.connect(self._loaded, Qt.ConnectionType.QueuedConnection)
         self._checked.connect(self._answer, Qt.ConnectionType.QueuedConnection)
+        self._granted.connect(self._permission, Qt.ConnectionType.QueuedConnection)
         self._watched.connect(self._show_watched, Qt.ConnectionType.QueuedConnection)
         self._clear()
 
@@ -287,9 +288,10 @@ class Studio(QObject):
             return bootstrap.make_worker(project, load_settings(project=project.root, **session.options), link.root,
                                          link.python, link.state, link.key, lab=True, training=training)
 
-        allowed = load_settings(project=project.root, **session.options).training.enabled
+        training = load_settings(project=project.root, **session.options).training
+        allowed = training.enabled
         try:
-            self.lab = Lab(project, make, training=allowed)
+            self.lab = Lab(project, make, training=allowed, lanes=training.lanes)
         except EngineError as exc:
             session.noticed.emit("error", f"Policies, experiments and rounds: {exc}")
         self.allowed = allowed
@@ -378,12 +380,29 @@ class Studio(QObject):
     def allow(self, on):
         """The operator's permission to train. It lasts until the project closes."""
         self.end_round()  # a policy round uses the worker process that is replaced
-        try:
-            self.lab.allow_training(on)
+        lab = self.lab
+
+        def execute():
+            error = None
+            try:
+                lab.allow_training(on)
+            except EngineError as exc:
+                error = exc
+            try:
+                self._granted.emit(lab, on, error)
+            except RuntimeError:  # the window is gone
+                pass
+
+        self.pool.submit(execute)  # behind the end of that round
+
+    def _permission(self, lab, on, error):
+        if lab is not self.lab:
+            return
+        if error is None:
             self.allowed = on
             log.warning("training %s by the operator", "allowed" if on else "blocked")
-        except EngineError as exc:
-            self.session.noticed.emit("error", f"Training permission: {exc}")
+        else:
+            self.session.noticed.emit("error", f"Training permission: {error}")
         self.changed.emit()
 
     def guard(self, label, work):
@@ -408,34 +427,40 @@ class Studio(QObject):
         spec = self.learning[self.task].model_copy(update={"parameters": self.current})
         model, version = start or (None, None)
         job = self.guard("Training", lambda: self.lab.train(
-            spec, name, model=model, version=version, changed=lambda: self._poke("train")))
+            spec, name, model=model, version=version, changed=self._poker("train")))
         self.trained.emit()
         return job
 
     def experiment(self, spec, name):
-        job = self.guard("Experiment", lambda: self.lab.experiment(spec, name, changed=lambda: self._poke("test")))
+        job = self.guard("Experiment", lambda: self.lab.experiment(spec, name, changed=self._poker("test")))
         self.tested.emit()
         return job
 
-    def _poke(self, what):
-        try:
-            self._poked.emit(what)
-        except RuntimeError:  # the window is gone
-            pass
+    def _poker(self, what):
+        """Tell the interface thread that a job of this lab moved. A job of a closed project is ignored."""
+        lab = self.lab
 
-    def _progress(self, what):
-        if self.lab is None:
+        def poke():
+            try:
+                self._poked.emit(what, lab)
+            except RuntimeError:  # the window is gone
+                pass
+
+        return poke
+
+    def _progress(self, what, lab):
+        if lab is None or lab is not self.lab or (self.trainer if what == "train" else self.runner) is None:
             return
         if what == "train":
             now = self.trainer.progress
             seen = self._seen.get("train")
-            marks = (self.trainer.id, now.state in ("finished", "stopped", "failed"), now.versions, now.best)
+            marks = (self.trainer.id, now.state in ("finished", "stopped", "timed-out", "failed"), now.versions, now.best)
             if marks != seen:
                 self._seen["train"] = marks
                 self.reload()
                 if marks[1] and (seen is None or not seen[1]):
                     level = "error" if now.state == "failed" else "info"
-                    self.session.noticed.emit(level, f"Training {now.state}. {now.message}".strip())
+                    self.session.noticed.emit(level, f"Training {now.state.replace('-', ' ')}. {now.message}".strip())
             if now.shown and now.shown != self._seen.get("shown"):
                 self._seen["shown"] = now.shown
                 step, split, seed, actions = now.shown
@@ -477,7 +502,7 @@ class Studio(QObject):
         root, project = self.lab.root, self.lab.project.manifest.project
 
         def work():
-            policies = Registry(root).policies()
+            policies = Registry(root, project).policies()
             experiments, bad = Evidence(root).all()
             return policies, experiments, [*(f"{p.name}: {v}" for p in policies for v in p.damaged), *bad], \
                 GameProject(root, project)

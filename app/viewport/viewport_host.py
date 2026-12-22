@@ -140,7 +140,11 @@ class Viewport(QOpenGLWidget):
     def _sync(self):
         """Upload the shown document. Needs the current context."""
         asset = self.session.asset
-        if asset is not None and self.loaded is not asset:
+        if asset is None:
+            if self.loaded is not None:
+                self.renderer.unload()
+                self.loaded = None
+        elif self.loaded is not asset:
             self.renderer.load(asset)
             first = asset.info.document not in self.framed
             self.loaded = asset

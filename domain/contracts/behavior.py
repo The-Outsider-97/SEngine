@@ -7,6 +7,7 @@ from pydantic import Field, model_validator
 
 from .asset import Record
 from .environment import Parameters, TaskId
+from .experiment import PolicyVersion
 from .training import Score
 
 Key = Annotated[str, Field(pattern=r"^([A-Z0-9]|Left|Right|Up|Down)$")]
@@ -38,6 +39,7 @@ class Played(Record):
     advised: int = Field(ge=0)  # how many actions were accepted proposals
     score: Score
     ended: str = Field(max_length=40)
+    policy: PolicyVersion | None = None  # the exact parameters that acted
 
 
 class Game(Record):

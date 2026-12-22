@@ -1,6 +1,7 @@
 """Turns an experiment specification into exact groups of episodes."""
 
 from dataclasses import dataclass
+from math import sqrt
 
 from ..domain.contracts.experiment import TUNABLE
 from ..domain.contracts.training import HELD_OUT_SEEDS
@@ -47,3 +48,11 @@ def plan(spec):
                 value, delta = step(spec, name)
                 out.append(Cell(f"{name} = {value:g}", controller, spec.vary(name, value), name, delta))
     return out
+
+
+def wilson(wins, count, z=1.959964):
+    """95 % interval of a success rate. It stays honest for few episodes and for rates of 0 and 1."""
+    p, d = wins / count, 1 + z * z / count
+    middle = (p + z * z / (2 * count)) / d
+    half = z * sqrt(p * (1 - p) / count + z * z / (4 * count * count)) / d
+    return max(0.0, middle - half), min(1.0, middle + half)

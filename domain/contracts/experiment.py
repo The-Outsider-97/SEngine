@@ -7,7 +7,7 @@ from pydantic import Field, model_validator
 
 from .asset import Hash, Record
 from .environment import Name, Parameters, Seed
-from .training import Score, Version
+from .training import Build, Score, Version
 
 TUNABLE = {"arm-reach": ("tolerance", "payload", "gravity", "torque", "noise"),
            "drop-target": ("tolerance", "force", "gravity")}
@@ -74,6 +74,15 @@ class Group(Record):
     interval: tuple[float, float]  # 95 % interval of the mean reward
     reward: float
     distance: float
+    success_interval: tuple[float, float] | None = None  # 95 % Wilson interval of the success rate
+    tracks: tuple[Annotated[str, Field(pattern=r"^[0-9a-v]{1,200}$")], ...] = ()  # actions of every episode
+    verified: int | None = Field(default=None, ge=0)  # episodes that a second simulation repeated exactly
+
+    @model_validator(mode="after")
+    def coverage(self):
+        if self.tracks and len(self.tracks) != len(self.scores) or (self.verified or 0) > len(self.scores):
+            raise ValueError("episodes and actions differ")
+        return self
 
 
 class Effect(Record):
@@ -98,5 +107,17 @@ class Experiment(Record):
     groups: tuple[Group, ...] = Field(min_length=1, max_length=100)
     effects: tuple[Effect, ...] = Field(default=(), max_length=40)
     replay: tuple[int, ...] = Field(default=(), max_length=200)  # actions of the first episode
-    verified: bool  # the first episode gave the identical final state in this process
+    verified: bool  # every repeated episode was identical. `repeated` says how many that were
     seconds: float = Field(ge=0)
+    schema_hash: Hash | None = None
+    sengine: str | None = Field(default=None, max_length=40)
+    build: Build | None = None
+
+    @property
+    def episodes(self):
+        return sum(len(g.scores) for g in self.groups)
+
+    @property
+    def repeated(self):
+        """Episodes that were simulated twice. Records from before version 0.1.0.dev2 repeated only the first."""
+        return self.episodes if all(g.tracks for g in self.groups) else 1

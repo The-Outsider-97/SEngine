@@ -13,12 +13,12 @@ from ..games.game_project import GameProject
 from ..games.play_session import Play
 from ..projects.project_manager import Project
 from ..settings import load_settings
-from ..training.dataset import verify
+from ..training.dataset import repeat, judge
 from ..training.model_registry import Registry, measured
 from ..utils.engine_errors import EngineError
 from ..utils.engine_helpers import canonical_bytes
 
-COMMANDS = ("train", "experiment", "play", "policies", "reproduce")
+COMMANDS = ("train", "experiment", "play", "policies", "reproduce", "export", "import", "prune")
 TASKS = {"arm-reach": ReachParameters, "drop-target": DropParameters}
 
 
@@ -34,7 +34,10 @@ def parser():
                         ("experiment", "Measure controllers over common episodes"),
                         ("play", "Run one round with a policy or the reference controller"),
                         ("policies", "List saved policy versions and their measured results"),
-                        ("reproduce", "Repeat recorded experiments and rounds bit for bit")):
+                        ("reproduce", "Repeat recorded experiments and rounds bit for bit"),
+                        ("export", "Write one policy version to a portable package"),
+                        ("import", "Add a policy package and measure it again"),
+                        ("prune", "Delete versions of a policy that nothing refers to")):
         sub = commands.add_parser(name, help=about, description=about, allow_abbrev=False)
         sub.add_argument("--project", type=Path, required=True)
         if name in ("policies", "reproduce"):
@@ -43,6 +46,18 @@ def parser():
             sub.add_argument("--" + flag, type=Path, required=True)
         sub.add_argument("--state-dir", type=Path)
         sub.add_argument("--user", type=Path)
+        if name in ("export", "import"):
+            sub.add_argument("--file", type=Path, required=True)
+        if name in ("import", "prune"):
+            sub.add_argument("--enable-training", action="store_true", help="allow changes to policies for this command")
+        if name == "prune":
+            sub.add_argument("--keep", type=int, default=8, help="newest versions to keep in any case")
+        if name in ("export", "prune"):
+            sub.add_argument("--policy", metavar="MODEL[/VERSION]", required=True)
+        if name == "import":
+            sub.add_argument("--name")
+        if name in ("export", "import", "prune"):
+            continue
         sub.add_argument("--task", choices=TASKS)
         sub.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="change one task parameter")
         sub.add_argument("--seed", type=int, default=1)
@@ -89,7 +104,7 @@ def chosen(registry, text):
     model, _, version = text.partition("/")
     policy = registry.policy(UUID(model))
     if version:
-        return registry.records(policy.model).load(version)
+        return registry.load(policy.model, version)
     return policy.best or policy.latest
 
 
@@ -103,7 +118,8 @@ def lab(args, training=False):
     try:
         out = Lab(project, lambda allowed: make_worker(
             project, settings, args.slai_root, args.worker_python, args.state_dir, args.key_file,
-            lab=True, training=allowed), training=training or settings.training.enabled)
+            lab=True, training=allowed), training=training or settings.training.enabled,
+                  lanes=settings.training.lanes)
         try:
             yield out
         finally:
@@ -210,6 +226,30 @@ def play(args):
     return 0
 
 
+def export(args):
+    with lab(args) as service:
+        saved = chosen(service.registry, args.policy)
+        service.export_policy(saved.model, saved.checkpoint.version, args.file.absolute())
+        say(event="exported", model=str(saved.model), version=saved.checkpoint.version, file=args.file.name)
+    return 0
+
+
+def bring(args):
+    with lab(args, args.enable_training) as service:
+        done = service.import_policy(args.file.absolute(), args.name)
+        say(event="imported", model=str(done.record.model), version=done.record.checkpoint.version,
+            confirmed=done.confirmed, episodes=done.episodes, exact=done.exact, equivalent=done.equivalent,
+            results=[evaluation(e) for e in done.record.evaluations])
+    return 0
+
+
+def prune(args):
+    with lab(args, args.enable_training) as service:
+        gone = service.prune(UUID(args.policy.partition("/")[0]), args.keep)
+        say(event="pruned", versions=gone)
+    return 0
+
+
 def policies(args):
     for p in Registry(args.project).policies():
         best = p.best
@@ -237,12 +277,13 @@ def reproduce(args):
     for e in good:
         same = evidence.reproduce(e)
         failed += not same
-        say(experiment=str(e.id), name=e.name, reproduced=same)
+        say(experiment=str(e.id), name=e.name, reproduced=bool(same), episodes=same.total, repeated=same.tried,
+            exact=same.exact, equivalent=same.equivalent)
     for name in bad:
         failed += 1
         say(experiment=name, damaged=True)
     for i, r in enumerate(GameProject(args.project, identity).game.rounds):
-        same = verify(r.parameters, r.score.seed, r.actions, r.score.digest)
+        same = judge(r.score, repeat(r.parameters, r.score.seed, r.actions)) == "exact"
         failed += not same
         say(round=i + 1, driver=r.driver, outcome=r.ended, reproduced=same)
     if failed:
@@ -254,6 +295,6 @@ def main(argv):
     try:
         args = parser().parse_args(argv)
         return {"train": train, "experiment": experiment, "play": play, "policies": policies,
-                "reproduce": reproduce}[args.command](args)
+                "reproduce": reproduce, "export": export, "import": bring, "prune": prune}[args.command](args)
     except ValueError as exc:  # also a rejected contract
         raise EngineError("validation") from exc

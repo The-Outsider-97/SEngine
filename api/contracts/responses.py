@@ -14,12 +14,14 @@ from .requests import Header, Hello, Request
 
 
 class Capability(Contract):
-    status: Literal["ready", "unavailable", "incompatible"]
+    """`deferred` starts and proves itself with the first use."""
+
+    status: Literal["ready", "deferred", "unavailable", "incompatible"]
     reason: str = Field(min_length=1, max_length=128)
 
 
 class Health(Contract):
-    op: Literal["hello", "health"]
+    op: Literal["hello", "health", "capability.open"]
     identity: Hello
     python: str
     executable: str
@@ -118,9 +120,29 @@ class LearnerState(Contract):
     checkpoints: tuple[Checkpoint, ...] = Field(max_length=64)
 
 
+class Stored(Contract):
+    """The named versions that exist, and what the whole policy occupies."""
+
+    op: Literal["learning.versions", "learning.prune", "learning.import"]
+    model: UUID
+    checkpoints: tuple[Checkpoint, ...] = Field(max_length=32)
+    items: int = Field(ge=0)
+    bytes: int = Field(ge=0)
+
+
+class Package(Contract):
+    """One checkpoint of SLAI's checkpoint store as a base64 archive. It holds no key and no path."""
+
+    op: Literal["learning.export"]
+    model: UUID
+    checkpoint: Checkpoint
+    sha256: Hash
+    archive: str = Field(max_length=56000)
+
+
 class CaseResult(Contract):
     name: str
-    actions: tuple[int, ...]
+    track: str = Field(max_length=200)  # executed actions, one base-32 digit each
     score: Score
 
 
@@ -169,6 +191,7 @@ class Response(Header):
     kind: Literal["response"]
     body: Annotated[
         Health | Measurement | Prediction | DocumentResult | Authorised | Decisions | Saved | LearnerState
+        | Stored | Package
         | StudyResult | AnalysisResult | Stopped | Failure,
         Field(discriminator="op"),
     ]
