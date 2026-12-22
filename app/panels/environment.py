@@ -8,15 +8,18 @@ import math
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from ...domain.contracts.authored import (
-    Contacts, Definition, Event, EventsGoal, JointGoal, Motor, Range, ReachGoal, Rewards, Start, SurviveGoal, Thruster,
-    Timer, Touch, Zone,
+    Contacts, Definition, Event, EventsGoal, JointGoal, Motor, Range, ReachGoal, Rewards, Start, Sense, SurviveGoal,
+    Thruster, Tilt, Timer, Touch, Zone,
 )
 from .fields import Choice, Number, Section, Vector, note
+from .movement import Movement, Surroundings
 from .task_form import fill, limits, table
 
 GOALS = (("Bring a point to a target", "reach"), ("Bring a joint to a value", "joint"), ("Last until the end", "survive"),
          ("Make events happen", "events"))
-RULES = {"contact": "Touches something", "range": "Joint leaves a range", "zone": "Object leaves a box"}
+RULES = {"contact": "Touches something", "range": "Joint leaves a range", "zone": "Object leaves a box",
+         "tilt": "Object leans too far"}
+SENSES = (("tilt", "Lean"), ("spin", "Turning"), ("velocity", "Speed"), ("contact", "Touch"), ("bearing", "Way to target"))
 EVENTS = {"zone": "Object enters a box", "range": "Joint is in a range", "touch": "Two objects touch",
           "time": "Time has passed"}
 ENDS = (("The episode goes on", ""), ("The episode is won", "won"), ("The episode is lost", "lost"))
@@ -45,7 +48,8 @@ class EnvironmentPanel(QWidget):
         inside = QVBoxLayout(self.parts)
         inside.setContentsMargins(0, 0, 0, 0)
         inside.setSpacing(0)
-        for build in (self._goal, self._actions, self._events, self._rules, self._sensors, self._rewards, self._start, self._check):
+        for build in (self._goal, self._actions, self._movement, self._events, self._rules, self._sensors, self._rewards, self._start,
+                      self._surroundings, self._check):
             section = build()
             section.set_open(build in (self._goal, self._check))  # the rest has working values already
             inside.addWidget(section)
@@ -190,7 +194,24 @@ class EnvironmentPanel(QWidget):
             row.addWidget(item)
         row.addStretch()
         self.axes_label = s.row("Along", axes)
-        self.push_rows = [self.force, self.force.name_label, axes, self.axes_label]
+        turns = QWidget()
+        row = QHBoxLayout(turns)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.turns = {}
+        for a in "xyz":
+            self.turns[a] = item = QCheckBox(a.upper())
+            item.setAccessibleName(f"Turn about {a.upper()}")
+            item.clicked.connect(self._turning)
+            row.addWidget(item)
+        row.addStretch()
+        self.turns_label = s.row("Turns", turns)
+        self.torque = self._number(s, "Torque", 0.001, 10000, 3, 0.5, " N m", lambda v: self._set_push(torque=v))
+        self.own = QCheckBox("In its own axes")
+        self.own.setToolTip("Forward stays forward for the body when it turns")
+        self.own.clicked.connect(lambda on: self._set_push(own=on))
+        s.row("", self.own)
+        self.push_rows = [self.force, self.force.name_label, axes, self.axes_label, turns, self.turns_label, self.own]
+        self.torque_rows = [self.torque, self.torque.name_label]
         self.rate = Choice("Physics rate")
         self.rate.chosen.connect(lambda v: self.edit(rate=v))
         s.row("Physics", self.rate)
@@ -198,6 +219,14 @@ class EnvironmentPanel(QWidget):
         self.pace = note()
         s.form.addRow(self.pace)
         return s
+
+    def _movement(self):
+        self.movement = Movement(self)
+        return self.movement
+
+    def _surroundings(self):
+        self.surroundings = Surroundings(self)
+        return self.surroundings
 
     def _events(self):
         s = Section("Events")
@@ -276,6 +305,8 @@ class EnvironmentPanel(QWidget):
         self.rule_half.edited.connect(lambda i, v: self._set_rule(half=tuple(self.rule_half.exact())))
         self.zone_rows = [s.row("Centre (m)", self.rule_center), self.rule_center, s.row("Half (m)", self.rule_half),
                           self.rule_half]
+        self.rule_tilt = self._number(s, "Leans over", 0.5, 177, 1, 5, " °", lambda v: self._set_rule(limit=math.radians(v)))
+        self.tilt_rows = [self.rule_tilt, self.rule_tilt.name_label]
         self.range_rows = [self.rule_low, self.rule_low.name_label, self.rule_high, self.rule_high.name_label]
         return s
 
@@ -287,6 +318,21 @@ class EnvironmentPanel(QWidget):
         self.clearance = QCheckBox("Free height below the point")
         self.clearance.clicked.connect(lambda on: self.edit(clearance=on))
         s.form.addRow("", self.clearance)
+        self.sensing = None
+        self.sensed = Choice("Object to sense")
+        self.sensed.chosen.connect(lambda v: (setattr(self, "sensing", v), self.refresh()))
+        s.row("Object", self.sensed)
+        self.senses = {}
+        for start in (0, 3):
+            holder = QWidget()
+            row = QHBoxLayout(holder)
+            row.setContentsMargins(0, 0, 0, 0)
+            for kind, text in SENSES[start:start + 3]:
+                self.senses[kind] = item = QCheckBox(text)
+                item.clicked.connect(lambda on, k=kind: self._sense(k, on))
+                row.addWidget(item)
+            row.addStretch()
+            s.row("Senses" if not start else "", holder)
         self.terms = table(["Sensor", "Unit", "Full scale"], "Observations")
         self.terms.setFixedHeight(150)
         s.form.addRow(self.terms)
@@ -392,6 +438,11 @@ class EnvironmentPanel(QWidget):
                 out.append((m.name, m.object))
         return out
 
+    def _free(self):
+        """Free bodies first, then everything else that moves."""
+        rows = self._moving()
+        return sorted(rows, key=lambda r: self.scene.parts[self.scene.mount(r[1]).part].kind != "free")
+
     def _solid(self):
         return [(m.name, m.object) for m in self.scene.mounts if self.scene.solids(m.object)] if self.scene else []
 
@@ -457,7 +508,7 @@ class EnvironmentPanel(QWidget):
         if on:
             part = self._part(oid)
             step = min(0.1, (part.upper - part.lower) / 30)
-            self.edit(motors=(*d.motors, Motor(joint=oid, step=step, lead=5 * step, effort=self.bench.load_of(self.name, oid))))
+            self.edit(passive=tuple(p for p in d.passive if p.joint != oid), motors=(*d.motors, Motor(joint=oid, step=step, lead=5 * step, effort=self.bench.load_of(self.name, oid))))
         else:
             self.edit(motors=tuple(m for m in d.motors if m.joint != oid))
         self.refresh()
@@ -482,10 +533,26 @@ class EnvironmentPanel(QWidget):
 
     def _axes(self):
         chosen = tuple(a for a, w in self.axes.items() if w.isChecked())
-        if chosen:
+        if chosen or any(w.isChecked() for w in self.turns.values()):
             self._set_push(axes=chosen)
         else:  # no axis means no push
             self._push(False)
+
+    def _turning(self):
+        chosen = tuple(a for a, w in self.turns.items() if w.isChecked())
+        now = next(t for t in self.definition.thrusters if t.body == self.body)
+        if chosen or now.axes:
+            size = max(self.scene.parts[self.scene.pushed(self.body)].half)
+            self._set_push(turns=chosen, torque=(now.torque or min(1e4, max(0.001, round(now.force * size, 3)))) if chosen else 0.0)
+            self.refresh()
+        else:
+            self._push(False)
+
+    def _sense(self, kind, on):
+        d, oid = self.definition, self.sensing
+        rest = tuple(x for x in d.senses if (x.object, x.kind) != (oid, kind))
+        self.edit(senses=(*rest, Sense(object=oid, kind=kind)) if on else rest)
+        self.refresh()
 
     def _rule_chosen(self):
         item = self.rules.currentItem()
@@ -501,6 +568,9 @@ class EnvironmentPanel(QWidget):
             joints = self._joints()
             part = self._part(joints[0][1]) if joints else None
             made = Range(joint=part.object, lower=part.lower, upper=part.upper) if part else None
+        elif kind == "tilt":
+            free = self._free()
+            made = Tilt(object=free[0][1], limit=0.8) if free else None
         else:
             moving = self._moving()
             made = Zone(object=moving[-1][1], center=self.bench.place(self.name, moving[-1][1]), half=(1.0, 1.0, 1.0)) \
@@ -530,6 +600,8 @@ class EnvironmentPanel(QWidget):
             rules = list(self.definition.rules)
             rules[self.rule] = Range(joint=oid, lower=part.lower, upper=part.upper)
             self.edit(rules=tuple(rules))
+        elif kind == "tilt":
+            self._set_rule(object=oid)
         else:
             self._set_rule(object=oid, center=self.bench.place(self.name, oid))
 
@@ -669,6 +741,13 @@ class EnvironmentPanel(QWidget):
         self.watched.setCurrentIndex(0)
         self.clearance.setChecked(d.clearance)
         self.clearance.setEnabled(d.goal.kind == "reach")
+        moving = self._free()
+        if self.sensing not in [o for _, o in moving]:
+            self.sensing = next((x.object for x in d.senses), moving[0][1] if moving else None)
+        self.sensed.fill([(f"{n} (sensed)" if any(x.object == o for x in d.senses) else n, o) for n, o in moving], self.sensing)
+        for kind, w in self.senses.items():
+            w.setChecked(any((x.object, x.kind) == (self.sensing, kind) for x in d.senses))
+            w.setEnabled(self.sensing is not None and (kind != "contact" or bool(scene.solids(self.sensing))))
         environment = studio.environment
         fill(self.terms, [((t.name.replace(".", " "), t.unit, f"{t.scale:.3g}"), None) for t in environment.observation]
              if environment else [])
@@ -681,6 +760,7 @@ class EnvironmentPanel(QWidget):
             w.setVisible(free)
         for w, field in ((self.gravity, "gravity"), (self.damping, "damping"), (self.density, "density")):
             w.show_value(getattr(d, field))
+        self.surroundings.display(d)
         self._show_check(problem)
 
     def _show_goal(self, d):
@@ -741,6 +821,7 @@ class EnvironmentPanel(QWidget):
         if d.clip not in [v for _, v in rows]:
             rows.append(("Clip that is not in the scene", d.clip))
         self.clip.fill(rows, d.clip)
+        self.movement.display(d, clips)
         self.clip.setEnabled(len(rows) > 1)
         bodies, pushed = self._pushable(), {t.body: t for t in d.thrusters}
         known = [o for _, o in bodies]
@@ -757,6 +838,12 @@ class EnvironmentPanel(QWidget):
             self.force.show_value(thruster.force)
             for a, w in self.axes.items():
                 w.setChecked(a in thruster.axes)
+            for a, w in self.turns.items():
+                w.setChecked(a in thruster.turns)
+            self.own.setChecked(thruster.own)
+            self.torque.show_value(thruster.torque)
+        for w in self.torque_rows:
+            w.setVisible(thruster is not None and bool(thruster.turns))
         self.rate.fill([(f"{r} ticks per second", r) for r in (30, 60, 120, 240)], d.rate)
         self.ticks.show_value(d.decision_ticks)
         self.pace.setText(f"{d.actions} actions, {d.rate / d.decision_ticks:.3g} decisions per second, "
@@ -803,6 +890,8 @@ class EnvironmentPanel(QWidget):
             w.setVisible(kind == "range")
         for w in self.zone_rows:
             w.setVisible(kind == "zone")
+        for w in self.tilt_rows:
+            w.setVisible(kind == "tilt")
         if kind == "contact":
             many = len(rule.objects) > 1
             self.rule_object.fill(([("Several objects", None)] if many else []) + self._solid(),
@@ -812,6 +901,9 @@ class EnvironmentPanel(QWidget):
             for w, value in ((self.rule_low, rule.lower), (self.rule_high, rule.upper)):
                 self._unit(w, rule.joint)
                 w.show_value(self._shown(rule.joint, value))
+        elif kind == "tilt":
+            self.rule_object.fill(self._free(), rule.object)
+            self.rule_tilt.show_value(math.degrees(rule.limit))
         elif kind == "zone":
             self.rule_object.fill(self._moving(), rule.object)
             self.rule_center.show_value(rule.center)

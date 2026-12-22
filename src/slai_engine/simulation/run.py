@@ -17,6 +17,7 @@ RECORD_LIMIT = 256 << 20  # bytes of recorded poses and measurements
 EVENT_LIMIT = 100_000  # recorded contacts. Later ones are only counted
 POINT_LIMIT = 500_000  # recorded contact points, 40 bytes each. Later ticks only count them
 TICK_BYTES = 480  # one tick beside its poses
+AIR = (1.204, 1.8e-5)  # kg/m³ and Pa s at 20 °C
 PUSH_SECONDS = 0.2
 PUSH = (10.0, 18.0)  # metres per second squared
 
@@ -41,6 +42,29 @@ class Tick:
     kinetic: float
     potential: float
     step_ns: int
+
+
+THIN = 1 / 3  # a part thinner than this, compared with its width, meets the air as a wing
+
+
+def surroundings(settings):
+    """The native configuration for the settings of a run."""
+    config = native.Config()
+    config.dt, config.seed, config.grip = settings.dt, settings.seed, settings.grip
+    config.gravity = (0.0, 0.0, settings.gravity)
+    if settings.air:
+        turn = np.radians(settings.wind_angle)
+        config.density, config.viscosity = AIR
+        config.wind = (settings.wind * np.cos(turn), settings.wind * np.sin(turn), 0.0)
+    return config
+
+
+def thin(shape, half, hull=None):
+    """Whether a solid is flat enough to feel lift."""
+    if shape in ("none", "sphere"):
+        return False
+    size = np.sort(np.ptp(np.asarray(hull), axis=0) if hull is not None and len(hull) else np.asarray(half))
+    return bool(size[0] < THIN * size[1])
 
 
 def _rigid(matrix):
@@ -107,10 +131,7 @@ class Run:
             self.carrier[n] = where[above]
             if oid in where and oid not in dynamic:
                 raise EngineError("validation", reason="body_nested")
-        config = native.Config()
-        config.dt, config.seed = self.settings.dt, self.settings.seed
-        config.gravity = (0.0, 0.0, self.settings.gravity)
-        self.world = native.Runtime(config)
+        self.world = native.Runtime(surroundings(self.settings))
         self.joints = []  # parts with a physical joint
         edits, offsets = [], []
         # With a clip, bodies start where the clip starts.
@@ -136,6 +157,7 @@ class Run:
                 entity.restitution = part.body.restitution
                 if part.body.dynamic:
                     entity.mass = part.body.mass
+                    entity.wing = float(self.settings.air and thin(part.shape, part.size, part.hull))
             edits.append(native.Edit(None, entity))
             offsets.append(offset)
         self.handles = self.world.apply(self.world.snapshot().stamp, edits)

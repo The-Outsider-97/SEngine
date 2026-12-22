@@ -2,6 +2,7 @@
 
 import unittest
 from unittest import mock
+from uuid import uuid4
 
 import numpy as np
 
@@ -13,8 +14,9 @@ if test_studio.test_editor.TOOLKIT:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QFileDialog, QMessageBox, QScrollArea
 
-    from slai_engine.domain.contracts.asset import Remove
+    from slai_engine.domain.contracts.asset import Add, Animate, Body, Collider, Component, Remove
     from slai_engine.domain.contracts.environment import task_key
+    from slai_engine.domain.contracts.rig import Clip, Joint, Keyframe, Rig, Track
     from slai_engine.editor.panels.fields import Section
 
 LEFT = Qt.MouseButton.LeftButton if test_studio.test_editor.TOOLKIT else None
@@ -56,6 +58,113 @@ class AuthoringCase(test_studio.StudioCase):
         choice.setCurrentIndex(i)
         choice.activated.emit(i)
         self.w.spin()
+
+
+class Moving(AuthoringCase):
+    def creature(self):
+        """A free body with two legs and a wing, and a clip in which the legs swing."""
+        def at(x=0.0, y=0.0, z=0.0):
+            return (1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, z, 0.0, 0.0, 0.0, 1.0)
+
+        s, box = self.w.session, Component(collider=Collider(type="box"))
+        ids = {n: uuid4() for n in ("Torso", "Left hip", "Left leg", "Right hip", "Right leg", "Wing root", "Blade")}
+        made = [Add(op="add", id=ids["Torso"], name="Torso", shape="box", size=(0.4, 0.3, 0.2), transform=at(-1.5, -1.5, 0.52),
+                    component=Component(body=Body(mass=2.0), collider=Collider(type="box")))]
+        for side, x in (("Left", -0.12), ("Right", 0.12)):
+            made += [Add(op="add", id=ids[f"{side} hip"], name=f"{side} hip", parent=ids["Torso"], shape="group",
+                         transform=at(x, 0, -0.1)),
+                     Add(op="add", id=ids[f"{side} leg"], name=f"{side} leg", parent=ids[f"{side} hip"], shape="box",
+                         size=(0.1, 0.16, 0.38), transform=at(0, 0, -0.21), component=box)]
+        made += [Add(op="add", id=ids["Wing root"], name="Wing root", parent=ids["Torso"], shape="group", transform=at(0.2, 0, 0.1)),
+                 Add(op="add", id=ids["Blade"], name="Blade", parent=ids["Wing root"], shape="box", size=(0.3, 0.2, 0.01),
+                     transform=at(0.17), component=box)]
+        joints = tuple(Joint(object=ids[n], kind="revolute", axis=a, lower=-0.8, upper=0.8) for n, a in (
+            ("Left hip", (1.0, 0.0, 0.0)), ("Right hip", (1.0, 0.0, 0.0)), ("Wing root", (0.0, 1.0, 0.0))))
+        swing = Clip(id=uuid4(), name="Stride", duration=1.0, tracks=tuple(
+            Track(object=ids[n], property="joint", keys=tuple(Keyframe(time=t, value=(v * way,)) for t, v in (
+                (0.0, 0.0), (0.25, 0.4), (0.75, -0.4), (1.0, 0.0)))) for n, way in (("Left hip", 1), ("Right hip", -1))))
+        rig = s.info.rig
+        made.append(Animate(op="animate", value=Rig(joints=(*rig.joints, *joints), clips=(*rig.clips, swing), active=rig.active)))
+        self.assertTrue(s.edit("Add creature", made))
+        self.w.settle(True)
+        return ids
+
+    def test_a_creature_is_set_up_in_the_window(self):
+        w, s, p = self.w, self.w.studio, self.panel
+        ids = self.creature()
+        name = self.make()
+        for section in p.parts.findChildren(Section):
+            section.set_open(True)
+        move = p.movement
+        for joint in ("Left hip", "Right hip", "Wing root"):
+            self.pick(p.joints, joint)
+            if p.motor.isChecked():
+                p.motor.click()
+                w.spin()
+        self.pick(move.add, "Stride")
+        self.pick(move.add, "Stride")
+        self.assertEqual([m.name for m in s.bench.rows[name].moves], ["Stride", "Stride 2"])
+        move.moves.setCurrentItem(move.moves.topLevelItem(1))
+        self.number(move.speed, -1.0)
+        self.number(move.fade, 0.3)
+        for joint in ("Left hip", "Right hip"):
+            self.pick(move.joints, joint)
+            self.pick(move.role, "Carries")
+        self.pick(move.joints, "Wing root")
+        self.pick(move.role, "Hangs")
+        self.number(move.stiffness, 0.4)
+        self.pick(move.bodies, "Torso")
+        self.click(move.upright)
+        self.click(move.heading)
+        self.click(move.carried)
+        around = p.surroundings
+        self.assertTrue(around.grip.isChecked(), "new tasks have firm contacts")
+        self.click(around.air)
+        self.pick(around.wings, "Blade")
+        self.number(around.gain, 5.0)
+        self.number(around.wind.boxes[0], 2.0)
+        self.pick(p.sensed, "Torso")
+        for kind in ("tilt", "spin", "velocity"):
+            self.click(p.senses[kind])
+        self.pick(p.sensed, "Left leg")
+        self.click(p.senses["contact"])
+        self.pick(p.add_rule, "Object leans")
+        self.number(p.rule_tilt, 60.0)
+        self.pick(p.bodies, "Torso")
+        self.click(p.push)
+        self.click(p.turns["z"])
+        self.click(p.own)
+        d = s.bench.rows[name]
+        self.assertEqual([(m.speed, m.blend) for m in d.moves], [(1.0, 0.15), (-1.0, 0.3)])
+        self.assertEqual(set(d.loaded), {ids["Left hip"], ids["Right hip"]})
+        self.assertEqual([(x.joint, x.stiffness) for x in d.passive], [(ids["Wing root"], 0.4)])
+        balance, = d.balance
+        self.assertTrue(balance.torque and balance.lift and balance.heading)
+        self.assertEqual((d.air.wings, d.air.gain, d.air.wind), ((ids["Blade"],), 5.0, (2.0, 0.0, 0.0)))
+        self.assertEqual({x.kind for x in d.senses}, {"tilt", "spin", "velocity", "contact"})
+        self.assertAlmostEqual(d.rules[-1].limit, np.radians(60))
+        self.assertEqual((d.thrusters[0].turns, d.thrusters[0].own), (("z",), True))
+        self.ready()
+        names = {a.label for a in s.environment.actions}
+        self.assertTrue({"Stride", "Stride 2", "Turn Torso Z+"} <= names, names)
+        w.spin(0.1)
+        area = w.shell.lesson.findChild(QScrollArea)
+        self.assertLessEqual(area.widget().minimumSizeHint().width(), area.viewport().width(), "nothing is cut off")
+        area.ensureWidgetVisible(move)
+        self.shot("movement")
+        area.ensureWidgetVisible(around)
+        self.shot("air")
+        # Everything can be taken back again.
+        self.click(move.drop)
+        self.click(around.air)
+        self.click(move.upright)
+        self.click(move.carried)
+        self.pick(move.joints, "Wing root")
+        self.pick(move.role, "Follows")
+        d = s.bench.rows[name]
+        self.assertEqual((len(d.moves), d.air, d.balance, d.passive), (1, None, (), ()))
+        self.ready()
+        self.assertEqual(self.errors(), [])
 
 
 class Editing(AuthoringCase):

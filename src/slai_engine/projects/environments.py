@@ -53,7 +53,7 @@ def draft(asset, name):
     """
     scene = compile_scene(asset)
     parts = scene.parts
-    values = dict(id=uuid4(), name=name, document=asset.info.document)
+    values = dict(id=uuid4(), name=name, document=asset.info.document, grip=True)
     joints = [i for i, p in enumerate(parts) if p.joint][:12]
     if joints:
         motors = []
