@@ -5,6 +5,7 @@ import io
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -561,8 +562,11 @@ class Boundaries(unittest.TestCase):
     def test_the_default_state_folder_is_not_too_deep(self):
         """SLAI's checkpoint paths once passed the 260 characters that Windows allows."""
         name = "a" * 64 + "-lab"
-        bench = self.bench(state="b" * max(1, 130 - len(str(self.base)) - len(name)) + "/" + name)
-        bench.state.parent.mkdir()
+        parent = self.base.resolve() / ("b" * max(1, 130 - len(str(self.base)) - len(name)))
+        parent.mkdir()
+        # Runs after the worker has gone. The ordinary cleanup cannot reach these paths on Windows.
+        self.addCleanup(lambda: shutil.rmtree(host.long_path(parent)))
+        bench = self.bench(state=f"{parent.name}/{name}")
         job = bench.lab.train(small(1, 2, 0, 2), "Deep")
         self.assertTrue(job.join(120))
         self.assertEqual(job.progress.state, "finished", job.progress.message)

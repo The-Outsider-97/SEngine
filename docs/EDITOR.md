@@ -25,7 +25,7 @@ $wheel = (Get-ChildItem "$base\dist\sengine-*.whl").FullName
 
 `requirements-training.txt` adds PyTorch, OpenCV and Gymnasium, which SLAI's Learning Agent imports. Without training you can use the smaller `requirements-worker.txt`. The Training workspace then names the missing package.
 
-To update, close the editor, get the new source, build the wheel and install it over the old one. The version number stays the same between development builds, so pip replaces the files only with `--force-reinstall`:
+To update, close the editor, get the new source, delete the generated folder `build\lib` so that removed files do not enter the wheel, then build the wheel and install it over the old one. The version number stays the same between development builds, so pip replaces the files only with `--force-reinstall`:
 
 ```powershell
 & "$base\editor\Scripts\python" -m pip wheel --no-deps . -w "$base\dist"
