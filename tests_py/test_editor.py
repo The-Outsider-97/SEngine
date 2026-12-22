@@ -686,7 +686,9 @@ class Preview(EditorCase):
             w.view.camera = w.view.camera.orbit(0.05, 0)
             w.view.grabFramebuffer()
             times.append(w.view.frame_ms)
-        self.assertLess(np.median(times), 33)
+        # 30 frames per second on a graphics card. Software drawing only has to stay usable.
+        software = any(n in w.view.info["GL_RENDERER"].lower() for n in ("llvmpipe", "softpipe", "swrast"))
+        self.assertLess(np.median(times), 250 if software else 33)
 
     def test_simulation(self):
         w, s = self.w, self.w.session
