@@ -7,11 +7,11 @@ A listed operation still needs its capability, which the worker proves by using 
 from dataclasses import dataclass
 
 from .requests import (
-    Analysis, Control, Distance, Document, LearningExport, LearningImport, LearningRestore, LearningSave,
+    Analysis, Control, Distance, Document, EnvironmentPart, LearningExport, LearningImport, LearningRestore, LearningSave,
     LearningStart, LearningStatus, LearningStep, LearningStore, Open, Rollout, Sampling, Study,
 )
 from .responses import (
-    AnalysisResult, Authorised, Decisions, DocumentResult, Health, LearnerState, Measurement, Package, Prediction,
+    AnalysisResult, Authorised, Decisions, DocumentResult, EnvironmentState, Health, LearnerState, Measurement, Package, Prediction,
     Saved, Stored, StudyResult,
 )
 
@@ -52,6 +52,8 @@ def listed(*rows):
 SERVICES = listed(
     Service("health", "health", "GovernanceAgent", Control, Health, EVERY, "none, reads state only"),
     Service("capability.open", "governance", "GovernanceAgent", Open, Health, LABS, GATE, NATIVE, 120),
+    Service("environment.load", "governance", "SEngine environments", EnvironmentPart, EnvironmentState, LABS,
+            "healthy Governance gate and the digest of the whole environment", NATIVE),
     Service("spatial.distance", "spatial.distance", "SpatialAgent", Distance, Measurement, EVERY, GATE),
     Service("simulation.rollout", "simulation.rollout", "SimulationAgent", Rollout, Prediction, EVERY, GATE, NATIVE),
     *(Service(f"sgeo.{name}", f"sgeo.{name}", "SGEO services", Document, DocumentResult,

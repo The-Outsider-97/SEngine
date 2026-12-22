@@ -120,6 +120,12 @@ class LearnerState(Contract):
     checkpoints: tuple[Checkpoint, ...] = Field(max_length=64)
 
 
+class EnvironmentState(Contract):
+    op: Literal["environment.load"]
+    key: Hash
+    ready: bool  # all pieces arrived and the environment can be used
+
+
 class Stored(Contract):
     """The named versions that exist, and what the whole policy occupies."""
 
@@ -191,7 +197,7 @@ class Response(Header):
     kind: Literal["response"]
     body: Annotated[
         Health | Measurement | Prediction | DocumentResult | Authorised | Decisions | Saved | LearnerState
-        | Stored | Package
+        | Stored | Package | EnvironmentState
         | StudyResult | AnalysisResult | Stopped | Failure,
         Field(discriminator="op"),
     ]

@@ -12,13 +12,14 @@ from ...experiments.evidence import Evidence
 from ...experiments.runner import Runner
 from ...games.game_project import GameProject
 from ...integrations.slai.client import State
+from ...projects.environments import Environments
 from ...simulation.tasks import environment_of
 from ...training.environment_adapter import LearningJob
 from ...training import portable
 from ...training.model_registry import Registry
 from ...training.trainer import Trainer
 from ...utils.engine_errors import EngineError
-from ..contracts.requests import Open
+from ..contracts.requests import PIECE, EnvironmentPart, Open
 
 
 POLICIES = 3  # policy sessions beside one job. The worker holds four learning sessions in all.
@@ -44,6 +45,8 @@ class Lab:
         self._tickets = set()
         self.project, self.root = project, project.root
         self.make_worker, self.training = make_worker, training is True
+        self.environments = Environments(self.root)
+        self._sent = (None, set())  # worker session and the environments it has
         self.registry = Registry(self.root, project.manifest.project)
         self.evidence = Evidence(self.root)
         self.game = GameProject(self.root, project.manifest.project)
@@ -79,8 +82,11 @@ class Lab:
 
     # ---- Worker ----
 
-    def worker(self, capability):
-        """The running lab worker, if it can prove `capability`. A failed one is replaced here only."""
+    def worker(self, capability, parameters=None):
+        """The running lab worker, if it can prove `capability`. A failed one is replaced here only.
+
+        With `parameters` it also has the environment that they belong to.
+        """
         with self._lock:
             if self.closed:
                 raise EngineError("cancel")
@@ -97,7 +103,30 @@ class Lab:
         report = worker.report
         if report is None or report.capabilities[capability].status != "ready":
             raise EngineError("capability")
+        if parameters is not None and parameters.task == "authored":
+            with self._lock:
+                self._provide(worker, self.environments.get(parameters.environment))
         return worker
+
+    def _provide(self, worker, compiled):
+        """Send a frozen environment once for each worker process."""
+        session, sent = self._sent
+        if session != worker.session:
+            sent = set()
+            self._sent = (worker.session, sent)
+        if compiled.key in sent:
+            return
+        text = compiled.data.decode("ascii")
+        pieces = [text[i:i + PIECE] for i in range(0, len(text), PIECE)]
+        for i, piece in enumerate(pieces):
+            reply = worker.call(EnvironmentPart(op="environment.load", key=compiled.key, index=i, count=len(pieces),
+                                                text=piece))
+            if reply.key != compiled.key:
+                raise EngineError("transport")
+            if reply.ready:
+                sent.add(compiled.key)
+                return
+        raise EngineError("transport")
 
     @property
     def process(self):
@@ -161,7 +190,7 @@ class Lab:
         spec = TrainingSpec(parameters=saved.spec.parameters, learner=saved.spec.learner, budget=Budget())
         ticket = self.admit("policy")
         try:
-            return LearningJob(self.worker("learning.evaluate"), spec, model, "evaluate", version,
+            return LearningJob(self.worker("learning.evaluate", spec.parameters), spec, model, "evaluate", version,
                                policy=saved.checkpoint.policy.parameter_hash, release=ticket.release)
         except BaseException:
             ticket.release()
@@ -171,7 +200,7 @@ class Lab:
         """Simulate every legal action of a round and issue the best one as a proposal."""
         ticket = self.admit("question")
         try:
-            return play.ask(self.worker("simulation.study"))
+            return play.ask(self.worker("simulation.study", play.parameters))
         finally:
             ticket.release()
 

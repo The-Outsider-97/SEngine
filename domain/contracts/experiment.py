@@ -10,7 +10,8 @@ from .environment import Name, Parameters, Seed
 from .training import Build, Score, Version
 
 TUNABLE = {"arm-reach": ("tolerance", "payload", "gravity", "torque", "noise"),
-           "drop-target": ("tolerance", "force", "gravity")}
+           "drop-target": ("tolerance", "force", "gravity"),
+           "authored": ("tolerance", "gravity", "mass", "friction", "strength", "noise", "spread")}
 
 
 class Axis(Record):

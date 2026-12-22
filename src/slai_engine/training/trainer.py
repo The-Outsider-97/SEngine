@@ -212,7 +212,7 @@ class Trainer:
     def _train(self):
         budget = self.spec.budget
         self.deadline = budget.minutes * 60
-        worker = self.lab.worker("learning.train")
+        worker = self.lab.worker("learning.train", self.spec.parameters)
         self.registry.reconcile(worker)
         self.job = LearningJob(worker, self.spec, self.model, "train", self.version, policy=self.policy,
                                origin=self.weights)

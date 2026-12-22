@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import Field, model_validator
 
 from .asset import Hash, Record
+from .authored import Compiled
 from .environment import DropParameters, Parameters, Seed
 
 Version = Annotated[str, Field(pattern=r"^s\d{8}-[0-9a-f]{12}$")]
@@ -221,4 +222,5 @@ class PolicyPackage(Record):
     format: Literal[1] = 1
     record: VersionRecord
     sha256: Hash
+    environment: Compiled | None = None  # what a user-defined task needs to run elsewhere
     archive: str = Field(min_length=4, max_length=56000, pattern=r"^[A-Za-z0-9+/]+={0,2}$")

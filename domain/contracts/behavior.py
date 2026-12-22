@@ -47,5 +47,5 @@ class Game(Record):
 
     format: Literal[1] = 1
     project: UUID
-    bindings: tuple[Bindings, ...] = Field(default=(), max_length=8)
+    bindings: tuple[Bindings, ...] = Field(default=(), max_length=72)
     rounds: tuple[Played, ...] = Field(default=(), max_length=200)

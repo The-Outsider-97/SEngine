@@ -40,7 +40,9 @@ def export(lab, model, version, path):
         op="learning.export", model=model, version=version, policy=record.checkpoint.policy.parameter_hash))
     if reply.checkpoint.policy != record.checkpoint.policy:
         raise EngineError("asset")
-    package = PolicyPackage(record=record, sha256=reply.sha256, archive=reply.archive)
+    settings = record.spec.parameters
+    package = PolicyPackage(record=record, sha256=reply.sha256, archive=reply.archive, environment=lab.environments.get(
+        settings.environment) if settings.task == "authored" else None)
     atomic_write(path, sealed(package))
     return package
 
@@ -54,13 +56,17 @@ def bring(lab, path, name=None, gate=lambda: None):
     """Add a packaged version as a new policy of this project, with evidence measured here."""
     package = read(path)
     old = package.record
+    if package.environment is not None:
+        if old.spec.parameters.task != "authored" or package.environment.key != old.spec.parameters.environment:
+            raise EngineError("asset", reason="other_environment")
+        lab.environments.keep(package.environment)
     environment = environment_of(old.spec.parameters)
     if (not bound(old) or old.checkpoint.schema_hash != environment.schema
             or old.scenario != scenario_hash(environment, old.spec.parameters)):
         raise EngineError("asset", reason="other_environment")
     began, model, version = time.monotonic(), uuid4(), old.checkpoint.version
     policy = old.checkpoint.policy
-    worker = lab.worker("learning.train")
+    worker = lab.worker("learning.train", old.spec.parameters)
     found, = worker.call(LearningImport(
         op="learning.import", model=model, version=version, policy=policy.parameter_hash,
         schema_hash=environment.schema, sha256=package.sha256, archive=package.archive)).checkpoints

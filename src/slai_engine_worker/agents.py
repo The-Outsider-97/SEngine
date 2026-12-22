@@ -18,6 +18,7 @@ from slai_engine.utils.engine_helpers import canonical_bytes, digest
 from slai_engine.utils.host import owner
 
 from .artifact_bridge import verify_points
+from .environments import Loaded
 
 
 log = logging.getLogger("sengine.worker")
@@ -33,6 +34,7 @@ class Services:
         self.identity = identity
         self.mode = mode
         self.learning = self.studies = None
+        self.environments = Loaded()
         self.factory = None
         self.registered = ()
         self.policy = None
@@ -304,6 +306,9 @@ class Services:
         if op == "capability.open":
             self.open(msg.body.capability, msg)
             return self.health(op)
+        if op == "environment.load":
+            self.check_gate()
+            return self.environments.add(msg.body)
         if op == "simulation.rollout":
             return self.rollout(msg)
         if self.caps[service.capability].status != "ready":

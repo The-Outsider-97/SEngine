@@ -93,7 +93,7 @@ class Runner:
 
     def _measure(self):
         began = time.monotonic()
-        self.worker = self.lab.worker("simulation.study")
+        self.worker = self.lab.worker("simulation.study", self.spec.parameters)
         groups = []
         for cell in self.cells:
             self._gate()
@@ -142,7 +142,7 @@ class Runner:
             if learned.checkpoint.policy.parameter_hash != wanted.parameter_hash:
                 raise EngineError("asset")
             spec = TrainingSpec(parameters=learned.spec.parameters, learner=learned.spec.learner, budget=Budget())
-            self.job = LearningJob(self.lab.worker("learning.evaluate"), spec, wanted.model, "evaluate", wanted.version,
+            self.job = LearningJob(self.lab.worker("learning.evaluate", spec.parameters), spec, wanted.model, "evaluate", wanted.version,
                                    policy=wanted.parameter_hash)
         if cell.parameters.horizon > self.job.spec.parameters.horizon:
             raise EngineError("validation")

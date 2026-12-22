@@ -462,6 +462,15 @@ def task_type(parameters):
     return TASKS[parameters.task]
 
 
+def task_named(task):
+    """The same for the name of a task."""
+    if task in TASKS:
+        return TASKS[task]
+    from .authored import task_named
+
+    return task_named(task)
+
+
 def environment_of(parameters):
     """What a policy for these parameters observes and may do."""
     return task_type(parameters).environment

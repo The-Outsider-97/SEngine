@@ -12,6 +12,7 @@ from ...domain.contracts.training import TrainingSpec, Version
 from ...settings import Contract
 
 Coordinate = Annotated[float, Field(ge=-1e9, le=1e9)]
+PIECE = 24_000  # characters of an environment in one frame, which quoting can double
 Point = tuple[Coordinate, Coordinate, Coordinate]
 
 
@@ -84,6 +85,22 @@ class Open(Contract):
 
     op: Literal["capability.open"]
     capability: Literal["simulation.study", "learning.evaluate"]
+
+
+class EnvironmentPart(Contract):
+    """One piece of a frozen environment. It can be used once the pieces hash to `key`."""
+
+    op: Literal["environment.load"]
+    key: Hash
+    index: int = Field(ge=0, le=31)
+    count: int = Field(ge=1, le=32)
+    text: str = Field(min_length=1, max_length=PIECE)  # canonical JSON, which is ASCII
+
+    @model_validator(mode="after")
+    def place(self):
+        if self.index >= self.count or not self.text.isascii():
+            raise ValueError("environment piece")
+        return self
 
 
 Grant = Annotated[str, Field(min_length=16, max_length=8192, pattern=r"^[A-Za-z0-9_.=-]+$")]
@@ -248,7 +265,7 @@ class Analysis(Contract):
 class Request(Header):
     kind: Literal["request"]
     body: Annotated[
-        Hello | Distance | Rollout | Document | Control | Open | LearningStart | LearningStep | LearningSave
+        Hello | Distance | Rollout | Document | Control | Open | EnvironmentPart | LearningStart | LearningStep | LearningSave
         | LearningRestore | LearningStatus | LearningStore | LearningExport | LearningImport | Study | Sampling | Analysis,
         Field(discriminator="op"),
     ]

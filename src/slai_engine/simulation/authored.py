@@ -7,16 +7,16 @@ are computed one by one, so an episode repeats bit for bit on the same build.
 import math
 import threading
 from collections import deque
+from weakref import WeakValueDictionary
 
 from .. import _native as native
-from .._native import Conflict, Drive, Edit, Force
+from .._native import Drive, Edit, Force
 from ..domain.contracts.authored import Compiled
-from ..domain.contracts.environment import Action, AuthoredParameters, Environment, Term, task_key
+from ..domain.contracts.environment import Action, AuthoredParameters, Environment, Term
 from ..utils.engine_errors import EngineError
 from .scene import build
 from .tasks import ENGINE, Task
 
-LIMIT = 64  # compiled environments in one process
 TRIES = 400  # draws of one target
 AXES = {"x": 0, "y": 1, "z": 2}
 RAY = 1.0
@@ -114,10 +114,13 @@ class Plan:
         d, parts = self.definition, self.scene.parts
         terms, actions = [], [Action(name="hold", label="Hold")]
         steps = {i: m for i, m in self.motors}
+        rules = {i: r for i, r in self.ranges}
         for i in self.sensed:
             p, turns = parts[i], parts[i].kind == "hinge"
             span = max(abs(p.lower), abs(p.upper), 1e-3)
-            step = steps[i].step / self.dt if i in steps else span
+            if i in rules:  # full scale is where the rule breaks, the values beyond never matter
+                span = max(abs(rules[i].lower), abs(rules[i].upper), 1e-3)
+            step = steps[i].step / self.dt if i in steps else 1.25 * span
             terms.append(Term(name=f"{p.name}.angle", unit="rad" if turns else "m", scale=min(span, 2.0)))
             terms.append(Term(name=f"{p.name}.rate", unit="rad/s" if turns else "m/s", scale=max(step, 1e-3) * 2))
             if i in steps:
@@ -533,39 +536,30 @@ class Authored(Task):
 
 # ---- Registry ----
 
-_known, _lock = {}, threading.Lock()
+# By full identity and by short name. An environment stays as long as a project or a job holds its class.
+_known, _named, _lock = WeakValueDictionary(), WeakValueDictionary(), threading.Lock()
 
 
 def register(compiled: Compiled):
-    """Make an environment usable in this process. The same one may be registered again."""
+    """Make an environment usable in this process, for as long as the caller keeps the returned class."""
     with _lock:
         found = _known.get(compiled.key)
         if found is None:
-            if len(_known) >= LIMIT:
-                raise EngineError("capability", reason="environment_quota")
             plan = Plan(compiled)
-            found = _known[compiled.key] = type("Authored", (Authored,), {"plan": plan, "environment": plan.environment})
+            found = type("Authored", (Authored,), {"plan": plan, "environment": plan.environment})
+            _known[compiled.key] = _named[compiled.task] = found
         return found
 
 
-def forget(key):
-    with _lock:
-        _known.pop(key, None)
-
-
-def known(key):
-    return key in _known
-
-
 def task_class(parameters):
-    found = _known.get(parameters.environment)
+    return _held(_known.get(parameters.environment))
+
+
+def task_named(task):
+    return _held(_named.get(task))
+
+
+def _held(found):
     if found is None:
         raise EngineError("reference", reason="environment_missing")
     return found
-
-
-def compiled_of(parameters):
-    return task_class(parameters).plan.compiled
-
-
-__all__ = ["Authored", "Conflict", "compiled_of", "forget", "known", "register", "task_class", "task_key"]

@@ -1,10 +1,10 @@
 """Governed experiments on SLAI's SimulationAgent with the registered native tasks."""
 
 from slai_engine.api.contracts.responses import AnalysisResult, CaseResult, StudyResult, Summary
-from slai_engine.domain.contracts.environment import DropParameters, ReachParameters
+from slai_engine.domain.contracts.environment import DropParameters, ReachParameters, task_key
 from slai_engine.domain.contracts.training import Score
 from slai_engine.simulation.environment import TaskModel
-from slai_engine.simulation.tasks import TASKS
+from slai_engine.simulation.tasks import environment_of, task_type
 from slai_engine.training.dataset import packed
 from slai_engine.utils.engine_errors import EngineError
 
@@ -14,9 +14,16 @@ class Studies:
         self.services = services
         self.agent = services.factory.create("simulation", scope_id="lab")
         self.models = {}
-        for task in TASKS:
-            self.models[task] = TaskModel(task)
-            self.agent.register_model(self.models[task])
+
+    def model(self, parameters):
+        """The agent's model of one task. It is registered with its first use."""
+        name = task_key(parameters)
+        if name not in self.models:
+            fixed = {"environment": parameters.environment} if parameters.task == "authored" else {}
+            model = TaskModel(task_type(parameters), fixed)
+            self.agent.register_model(model)
+            self.models[name] = model
+        return self.models[name]
 
     def execute(self, msg, payload, numbers, purpose):
         """One governed call. Returns the agent's plain mapping."""
@@ -43,7 +50,7 @@ class Studies:
         if body.op == "simulation.analyse":
             return self.analyse(msg)
         cases = body.cases if body.op == "simulation.study" else (body.case,)
-        if any(body.schema_hash != TASKS[c.parameters.task].environment.schema for c in cases):
+        if any(body.schema_hash != environment_of(c.parameters).schema for c in cases):
             raise EngineError("asset")
         if body.op == "simulation.sample":
             return self.sample(msg)
@@ -54,10 +61,11 @@ class Studies:
         return StudyResult(op=body.op, agent="SimulationAgent", results=tuple(results))
 
     def request(self, parameters, seed, actions, **options):
-        return dict(model_id=f"sengine.{parameters.task}", simulation=dict(
+        model = self.model(parameters)
+        return dict(model_id=model.model_id, simulation=dict(
             initial_state={"seed": seed}, actions=list(actions), mode="stochastic", seed=max(seed, 0),
-            time_step=self.models[parameters.task].dt, timeout_seconds=60.0,
-            parameters={k: v for k, v in parameters.model_dump().items() if k != "task"}, **options))
+            time_step=model.dt, timeout_seconds=60.0,
+            parameters={k: v for k, v in parameters.model_dump().items() if k not in ("task", "environment")}, **options))
 
     def rollouts(self, msg, parameters, runs, purpose):
         out = []
