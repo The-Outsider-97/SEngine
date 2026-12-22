@@ -572,12 +572,20 @@ class Shell(QMainWindow):
     def _panel_bars(self):
         return [bar for bar in self.findChildren(QTabBar) if bar.parent() is self]
 
+    def _drop_bars(self):
+        """Qt forgets the bars of a layout it replaces, but leaves them on the screen."""
+        for bar in self._panel_bars():
+            bar.hide()
+
+    def _restore(self, state):
+        self._drop_bars()
+        return self.restoreState(state, LAYOUT_VERSION)
+
     def default_layout(self, workspace):
         for dock in self.docks.values():
             dock.setFloating(False)
             self.removeDockWidget(dock)
-        for bar in self._panel_bars():  # Qt forgets the bars of removed panels, but leaves them on the screen
-            bar.hide()
+        self._drop_bars()
         for name, dock in self.docks.items():
             if name not in workspace.panels:
                 # Saved layouts only stay exact when they know every panel, hidden ones too.
@@ -640,7 +648,7 @@ class Shell(QMainWindow):
             if key in workspace.panels:
                 dock.setWindowTitle(workspace.panels[key][1])
         stored = self.prefs.layout(f"layout.{name}")
-        if not (stored and self.restoreState(stored, LAYOUT_VERSION)):
+        if not (stored and self._restore(stored)):
             self.default_layout(workspace)
         for key, dock in self.docks.items():
             if key not in workspace.panels:
@@ -672,7 +680,7 @@ class Shell(QMainWindow):
                 dock.hide()
         else:
             state, self.large = self.large, None
-            self.restoreState(state, LAYOUT_VERSION)
+            self._restore(state)
         self.actions_["large"].setChecked(self.large is not None)
         self._tabs_later()
 

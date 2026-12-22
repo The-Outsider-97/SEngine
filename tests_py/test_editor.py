@@ -267,6 +267,29 @@ class Offline(EditorCase):
         w.spin()
         self.assertTrue(shell.docks["outliner"].isVisible())
 
+    def test_no_leftover_tab_bars(self):
+        """Coming back to a workspace once left the previous one's tabs on top of the panels."""
+        shell = self.w.shell
+
+        def shown():
+            self.w.spin(0.2)
+            return [[b.tabText(i) for i in range(b.count())] for b in shell._panel_bars()
+                    if b.isVisible() and b.count()]
+
+        names = tuple(shell.tabs)
+        first = {}
+        for name in names:
+            shell.set_workspace(name)
+            first[name] = shown()
+            self.assertEqual(len(first[name]), 1, (name, first[name]))
+        for name in names * 2:
+            shell.set_workspace(name)
+            self.assertEqual(shown(), first[name], name)
+        shell.toggle_large()
+        self.assertEqual(shown(), [])
+        shell.toggle_large()
+        self.assertEqual(shown(), first[names[-1]])
+
     def test_window(self):
         w = self.w
         shell = w.shell
