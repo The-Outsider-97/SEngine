@@ -164,10 +164,10 @@ class Results(QWidget):
         charts = self.charts = QHBoxLayout(inside)
         charts.setContentsMargins(0, 0, 0, 0)
         empty = "Run an experiment, or choose a saved one."
-        self.success = Dots("Successful episodes with 95 % interval", "%", (0, 1), empty)
-        self.reward = Dots("Mean reward with 95 % interval", empty=empty)
-        self.success_line = Lines("Successful episodes with 95 % interval", "", "%", (0, 1))
-        self.reward_line = Lines("Mean reward with 95 % interval", "")
+        self.success = Dots("Success, 95 % interval", "%", (0, 1), empty)
+        self.reward = Dots("Mean reward, 95 % interval", empty=empty)
+        self.success_line = Lines("Success, 95 % interval", "", "%", (0, 1))
+        self.reward_line = Lines("Mean reward, 95 % interval", "")
         for w in (self.success, self.success_line, self.reward, self.reward_line):
             charts.addWidget(w, 1)
         row.addWidget(scroll(inside), 5)

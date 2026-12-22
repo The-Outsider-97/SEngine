@@ -4,9 +4,16 @@ Work on branch `implementation/phase-08-12`, 22 December 2026. Baseline: `main` 
 
 ## Results
 
-@@RESULTS@@
+Clean clone of commit `0c9fcd9`, one wheel (SHA-256 `193ef4983e8370be…`), fresh environments. After it only two chart titles and documents changed, and the window tests of those charts ran again.
 
-**Not verified yet:** GitHub Actions cannot start jobs because the account is locked by a billing issue. macOS is not supported. @@WINDOWS@@
+| System | Python tests | Native tests |
+| --- | --- | --- |
+| Linux container, 4 cores, CPython 3.12.3, Mesa software OpenGL on a virtual display, real SLAI worker with PyTorch | 278 tests: 275 passed, 3 skipped, 0 failed | 2 of 2 |
+| The same, CPython 3.10.22 and 3.11.18, no worker and no display | 278 tests each: 124 passed, 154 skipped because they need the worker or a display, 0 failed | built with the wheel |
+
+Two of the three skipped tests ran separately and passed: the SPADRA assets (SPADRA `39fb5b1`) and a worker without PyTorch. The third checks a process rule that exists only on Windows. The modules without a window ran three at a time, those with a window one after the other. The baseline had 196 tests, all of which passed here too before the work began, apart from the same skips. SLAI's own suites were run for [phase 07](training-07.md#results) at the same pin and not again.
+
+**Not verified yet:** GitHub Actions cannot start jobs because the account is locked by a billing issue. macOS is not supported. The installation and the tests on Windows wait for the computer to be free. Until then the Windows results of [phase 07](training-07.md) are the last ones.
 
 Commands, with `SLAI_ROOT` and `SLAI_WORKER_PYTHON` set as in the [setup](../SLAI_INTEGRATION.md#linux-installation) and a display for the window tests:
 
@@ -38,11 +45,11 @@ Installed command line, default specification, 48 episodes per evaluation, seeds
 | Made from | built in | built in | `environment draft` of the library scene | a scene and definition written for the test |
 | Runs | 1 | 1 | 3, seeds 1 to 3 | 3, seeds 1 to 3 |
 | Policy before training, fixed seeds | 0 % | 0 % | 0 % | 0 % |
-| **Selected version, held-out** | **98 %** | **100 %** | **100 %, 100 %, 100 %** | **@@BAL@@** |
+| **Selected version, held-out** | **98 %** | **100 %** | **100 %, 100 %, 100 %** | **100 %, 100 %, 100 %** |
 | Random controller, held-out | 0 % | 15 % | 4 % | 0 % |
 | Reference controller, held-out | 98 % | 100 % | 100 % | 100 % |
 | Refused decisions | 0 | 0 | 0 | 0 |
-| Time of one run | 109 s | 40 s | 100 to 117 s | @@BALT@@ |
+| Time of one run | 109 s | 40 s | 100 to 117 s | 168 to 180 s |
 
 The two built-in tasks end with the same parameter hashes as in [phase 07](training-07.md#training-runs), `02d240610d5b0578…` and `af2c16498863466977…`. The changes to the native engine, the tasks and the trainer did not move a single bit of them. All held-out episodes of the policies were repeated with identical states, contacts, observations and rewards. No policy here is better than the reference controller, and none is claimed to be. Three runs are few: they show that learning is not luck of one seed, not how often it fails.
 
