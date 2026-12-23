@@ -24,6 +24,7 @@ from slai_engine.utils.engine_errors import EngineError
 from slai_engine.assets import library
 from slai_engine.rigging.animation import Player, clip_of
 from slai_engine.simulation import report
+from slai_engine.simulation.acting import Acting, actions, creature, resolved
 from slai_engine.simulation.articulated import run_of
 from slai_engine.simulation.live import LiveRun
 from slai_engine.simulation.run import Run
@@ -144,6 +145,93 @@ class Simulation(unittest.TestCase):
         with self.assertRaises(EngineError) as err:
             Run(d.compile(bare)[0], RunSettings())
         self.assertEqual(err.exception.reason, "run_bodies")
+
+    def test_the_automatic_run_takes_what_the_tests_refuse(self):
+        """Solids carried by a moving body, no joints, no clip: one kind of run for every scene."""
+        h, asset = self.scene()
+        self.assertEqual([v for _, v in actions(asset.info)], ["push", "hold"])
+        self.assertIsNone(creature(asset.info))
+        solid = Component(collider=Collider(type="box"))
+        self.d.edit(h, [SetComponent(op="component", id=self.lid, value=solid)], approved=True)
+        asset = self.d.latest[1]
+        with self.assertRaises(EngineError):
+            Run(asset, RunSettings())
+        moved = {}
+        for action in ("push", "hold"):
+            run = run_of(asset, RunSettings(scenario="auto", action=action, duration=2.0))
+            self.assertIsInstance(run, Acting)
+            run.advance(1000)
+            first, last = (run.matrices(t)[run.order.index(self.crate)] for t in (0, run.tick))
+            moved[action] = float(np.linalg.norm((last - first)[:2, 3]))
+            lid = run.order.index(self.lid)
+            np.testing.assert_allclose(np.linalg.inv(last) @ run.matrices(run.tick)[lid],
+                                       np.linalg.inv(first) @ run.matrices(0)[lid], atol=1e-6)
+        self.assertGreater(moved["push"], 0.02)
+        self.assertLess(moved["hold"], 0.005)
+        bare = SetComponent(op="component", id=self.crate, value=None)
+        self.d.edit(self.d.latest[0], [bare, SetComponent(op="component", id=self.lid, value=None)], approved=True)
+        with self.assertRaises(EngineError) as err:
+            run_of(self.d.latest[1], RunSettings(scenario="auto"))
+        self.assertEqual(err.exception.reason, "run_still")
+
+    def strider(self):
+        """A free body on two legs, high above its feet, and a clip that swings the legs."""
+        body, hips, legs = uuid4(), (uuid4(), uuid4()), (uuid4(), uuid4())
+        solid = Component(collider=Collider(type="box"))
+        made = [Add(op="add", id=body, name="Body", shape="box", size=(0.3, 0.2, 0.2), transform=at(2000, 0, -9395),
+                    component=Component(body=Body(mass=2.0, friction=0.9), collider=Collider(type="box")))]
+        for hip, leg, x in zip(hips, legs, (-100, 100)):
+            made += [Add(op="add", id=hip, name="Hip", parent=body, shape="group", transform=at(x, 0, -100)),
+                     Add(op="add", id=leg, name="Leg", parent=hip, shape="box", size=(0.06, 0.06, 0.4),
+                         transform=at(0, 0, -200), component=solid)]
+        h, _ = self.scene(*made)
+        clip = Clip(id=uuid4(), name="Swing", duration=0.5, tracks=tuple(Track(object=hip, property="joint", keys=tuple(
+            Keyframe(time=t, value=(sign * v,)) for t, v in ((0.0, 0.0), (0.125, 0.15), (0.375, -0.15), (0.5, 0.0))))
+            for hip, sign in zip(hips, (1, -1))))
+        rig = Rig(joints=tuple(Joint(object=hip, kind="revolute", axis=(1.0, 0.0, 0.0), lower=-0.8, upper=0.8)
+                               for hip in hips), clips=(clip,), active=clip.id)
+        self.d.edit(h, [Animate(op="animate", value=rig)], approved=True)
+        return self.d.latest[1], body, clip
+
+    def test_a_creature_acts(self):
+        """The clip repeats, help keeps the model upright or carries it, and without help it can fall."""
+        asset, body, clip = self.strider()
+        self.assertEqual(creature(asset.info).id, body)
+        self.assertEqual([v for _, v in actions(asset.info)], [clip.id.hex, "hold", "loose", "push"])
+        default = resolved(asset.info, RunSettings(scenario="auto"))
+        self.assertEqual((default.action, default.support, default.density), (clip.id.hex, "upright", 1000.0))
+        still = clip.model_copy(update=dict(id=uuid4(), name="Rest", tracks=tuple(t.model_copy(update=dict(
+            keys=tuple(k.model_copy(update=dict(value=(k.value[0] / 10,))) for k in t.keys))) for t in clip.tracks)))
+        shown = asset.info.model_copy(update=dict(rig=asset.info.rig.model_copy(update=dict(
+            clips=(still, clip), active=still.id))))
+        self.assertEqual(actions(shown)[0][1], still.id.hex)
+        self.assertEqual(resolved(shown, RunSettings(scenario="auto")).action, clip.id.hex, "a run shows something")
+        gone = resolved(asset.info, RunSettings(scenario="auto", action="0" * 32))
+        self.assertEqual(gone.action, clip.id.hex, "a clip that was deleted is not asked for")
+        self.assertEqual(resolved(asset.info, RunSettings()), RunSettings(), "a special test stays as it is")
+
+        def go(**values):
+            run = run_of(asset, RunSettings(scenario="auto", duration=4.0, **values))
+            run.advance(1000)
+            n = run.order.index(body)
+            return run, [run.matrices(t)[n] for t in range(run.tick + 1)]
+
+        run, poses = go()
+        self.assertGreater(min(p[2, 2] for p in poses), 0.9)
+        hip = run.parts[run.joints[0]].object
+        late = [run.joint(t, hip)[0] for t in range(180, 240)]
+        self.assertGreater(np.ptp(late), 0.1, "the clip goes on after its end")
+        again = run.digest()
+        self.assertEqual(go()[0].digest(), again)
+        _, limp = go(action="loose")
+        self.assertLess(limp[-1][2, 3], limp[0][2, 3] - 0.05)
+        _, carried = go(action="hold", support="carry")
+        self.assertGreater(carried[-1][2, 3], carried[0][2, 3] - 0.05)
+        _, alone = go(action="push", support="none")
+        self.assertLess(min(p[2, 2] for p in alone), 0.7, "nothing holds a creature that is pushed")
+        self.assertEqual(resolved(asset.info, RunSettings(scenario="auto", action="push")).support, "none")
+        with self.assertRaises(ValueError):
+            RunSettings(action="fly")
 
     def test_limits(self):
         """F10 and F12: what a run and a hull may use does not grow with the scene or the mesh."""

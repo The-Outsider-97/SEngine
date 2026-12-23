@@ -14,7 +14,7 @@ if test_studio.test_editor.TOOLKIT:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QFileDialog, QMessageBox, QScrollArea
 
-    from slai_engine.domain.contracts.asset import Add, Animate, Body, Collider, Component, Remove
+    from slai_engine.domain.contracts.asset import Add, Animate, Body, Collider, Component, Remove, Transform
     from slai_engine.domain.contracts.environment import task_key
     from slai_engine.domain.contracts.rig import Clip, Joint, Keyframe, Rig, Track
     from slai_engine.editor.panels.fields import Section
@@ -348,6 +348,34 @@ class Editing(AuthoringCase):
         s.choose(name)
         self.ready()
         self.assertEqual(self.errors(), [])
+
+    def test_an_undone_edit_leaves_the_task_as_it_was(self):
+        """What was trained belongs to the solids of a scene, not to the number of its revision."""
+        from types import SimpleNamespace as Fake
+
+        from slai_engine.editor.shell import workbench
+
+        w, s = self.w, self.w.studio
+        name = self.make()
+        first = s.bench.kinds[name].plan.compiled
+        s.lab.environments.keep(first)
+        w.session.edit("Move", [Transform(op="transform", id=w.named("Bench top").id, value=tuple(
+            v + 0.1 * (i == 3) for i, v in enumerate(w.named("Bench top").local)))])
+        w.settle(True)
+        self.ready()
+        w.trigger("undo")
+        w.settle(True)
+        found = Fake(latest=Fake(spec=Fake(parameters=first.parameters()), checkpoint=Fake(created="2026")))
+        with mock.patch.object(workbench.Registry, "policies", lambda self: [found]):
+            s.bench.soon(name)
+            self.ready()
+        self.assertNotEqual(w.session.info.revision, first.scene.revision)
+        self.assertEqual(s.bench.kinds[name].plan.compiled.key, first.key)
+        self.assertEqual(s.bench.scenery(first).info.sha256, w.session.info.sha256, "the scene is drawn as it is now")
+        self.assertIsNone(s.bench.state(name))
+        s.bench.soon(name)  # nothing was trained there: the newest version counts
+        self.ready()
+        self.assertNotEqual(s.bench.kinds[name].plan.compiled.key, first.key)
 
     def test_duplicate_and_remove(self):
         w, s, p = self.w, self.w.studio, self.panel

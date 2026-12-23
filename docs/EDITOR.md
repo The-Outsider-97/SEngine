@@ -89,14 +89,33 @@ In the timeline, drag keys to retime them, double-click a row to add one, and ri
 
 ## Simulation
 
+![A finished run](qualification/simulate-14/run.png)
+
 A run works on a copy. It never changes the document, and editing stays off while it runs.
 
-- **Rigid-body test** pushes every dynamic body once for 0.2 s. The seed sets direction and strength.
-- **Rig motion** plays the active clip while its parts push dynamic bodies. The parts follow the clip whatever they hit.
-- **Physical joints** lets motors follow the clip, or hold the pose, with a limited effort. Joints sag, stop at obstacles and react to forces. With **Follow, others springy**, joints that the clip leaves alone give way and swing back, like antennas.
-- **Firm contacts** keeps things at rest where they are. **Air** slows what moves, gives lift to thin parts and can blow as wind.
+1. Open the scene and choose **Simulation**. Nothing has to be selected or set up.
+2. Choose what the model should do. The list holds every animation clip of the scene by name, then **Hold its pose**, **Go limp** and **Get a push**. The first choice is the active clip, or the next one if that hardly moves.
+3. Press the yellow **Run** button, or F5. The camera goes to the model and follows it.
 
-The physics engine runs on its own thread, so the window stays usable during a heavy run. **View > Contacts and forces** draws every contact point with its force. **File > Export results** writes the run as `.json` or `.csv`.
+The text under the button says in words what will happen. Another choice during a run starts it again with that choice. **Back to start** ends the run.
+
+**Help** is offered for a model that moves freely on limbs. **Help it balance** is a torque from outside that keeps it upright. **Help it balance and stay up** also carries its weight. A real creature gets neither. With **No help** it can fall over. A clip that a task of the scene uses with lift starts with that help.
+
+If a run cannot start, a card over the view says why and offers a button that solves it, where there is one.
+
+**Trained tasks** leads to the Game workspace, which shows what a policy has learned. A run here only repeats a clip and does not use policies.
+
+**More settings** holds gravity, air and wind, density, the seed, the step length and three special tests:
+
+- **Push loose bodies** pushes every dynamic body once for 0.2 s. The seed sets direction and strength.
+- **Clip moves the parts** plays the active clip while its parts push dynamic bodies. The parts follow the clip whatever they hit.
+- **Clip drives the motors** lets motors follow the clip, or hold the pose, with a limited effort. Joints sag, stop at obstacles and react to forces. With **Follow, others springy**, joints that the clip leaves alone give way and swing back, like antennas.
+
+The first two refuse a scene in which a moving body carries other solids. The automatic run takes it.
+
+**Firm contacts** keeps things at rest where they are. **Air** slows what moves, gives lift to thin parts and can blow as wind. **Density** says how heavy moving parts without a mass are. Until you set it, it comes from the tasks of the scene, or is that of water.
+
+The physics engine runs on its own thread, so the window stays usable during a heavy run. **Show forces and contacts** draws every contact point with its force. **File > Export results** writes the run as `.json` or `.csv`.
 
 Every tick is recorded. Drag the replay marker to look back. **Run** continues from the last recorded tick. Metrics show recorded contacts, penetration, energy and step time, and a list of contact events. A run with the same seed, settings and document gives the same recording on the same installation. Recording stops at 256 MiB, 100,000 contact events or 500,000 contact points, and says so.
 
@@ -104,7 +123,7 @@ An object without its own collider uses the box around its mesh in the rest pose
 
 ## Training, Game and Experiment
 
-These workspaces show the task on the geometry of its own scene, at the poses that the physics engine computed. The built-in tasks show their colliders. Nothing here changes the document. A task keeps the scene version it was frozen with.
+These workspaces show the task on the geometry of its own scene, at the poses that the physics engine computed. The built-in tasks show their colliders. Nothing here changes the document. A task keeps the scene version it was frozen with. An edit that is undone leaves the task and its trained policies as they were.
 
 - **Environments**: **New from scene** turns the open scene into a task with [goals, motors, events and rules](ENVIRONMENTS.md).
 - **Training**: allow training, set the task, the budget and the learner, then press **Train**. The curves come from finished episodes. The view replays the first episode of each evaluation. Select a saved version to compare it, replay it, roll back to it or continue from it.

@@ -193,6 +193,9 @@ QPushButton:hover {{ background: {HOVER}; }}
 QPushButton:pressed {{ background: {SELECT}; }}
 QPushButton:default {{ background: {ACCENT}; border-color: {ACCENT}; color: {ON_ACCENT}; }}
 QPushButton:default:hover {{ background: {ACCENT_INK}; }}
+QPushButton#primary {{ background: {ACCENT}; border-color: {ACCENT}; color: {ON_ACCENT}; font-size: 14px; font-weight: 600; }}
+QPushButton#primary:hover {{ background: {ACCENT_INK}; }}
+QPushButton#primary:disabled {{ background: {HEADER}; border-color: {LINE}; color: {DIM}; }}
 QPushButton:focus {{ border-color: {ACCENT}; }}
 QPushButton:disabled {{ background: {HEADER}; color: {DIM}; border-color: {LINE}; }}
 QDockWidget {{ background: {PANEL}; }}
@@ -249,6 +252,9 @@ QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::su
 #overlay QToolButton {{ background: rgba(29, 32, 38, 205); border-color: {LINE}; }}
 #overlay QToolButton:checked {{ background: {SELECT}; border-color: {ACCENT}; }}
 #banner {{ background: rgba(24, 27, 32, 205); border-radius: 3px; color: #ffffff; font-size: 14px; padding: 5px 12px; }}
+#card {{ background: {HEADER}; border: 1px solid {DANGER}; border-radius: 6px; }}
+#cardTitle {{ font-size: 17px; font-weight: 600; color: #ffffff; }}
+#cardText {{ font-size: 14px; color: {TEXT}; }}
 #status {{ background: {TITLE}; border-top: 1px solid {LINE}; }}
 #status QLabel {{ color: {TEXT}; }}
 QProgressBar {{ background: {FIELD}; border: 1px solid {BORDER}; border-radius: 2px; max-height: 8px; }}

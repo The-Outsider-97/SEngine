@@ -9,7 +9,11 @@ from ..workspace import BOTTOM, LEFT, RIGHT, Workspace
 class Simulation(Workspace):
     def status(self, session):
         run = session.run
-        if run is None:
+        if session.trouble is not None:
+            yield "Simulation cannot run"
+        elif session.building is not None:
+            yield "Preparing the physics"
+        elif run is None:
             yield "Simulation ready"
         elif session.playing == "run":
             yield "Simulation running"
@@ -24,12 +28,14 @@ class Simulation(Workspace):
 WORKSPACE = Simulation(
     "simulation", "Simulation",
     panels={
-        "outliner": (LEFT, "Scene Outliner"), "scenario": (LEFT, "Scenario"),
+        "scenario": (LEFT, "Simulate"), "outliner": (LEFT, "Scene Outliner"),
         "properties": (RIGHT, "Properties"), "replay": (BOTTOM, "Timeline / Replay"),
         "metrics": (BOTTOM, "Metrics"), "console": (BOTTOM, "Console"),
     },
     sizes=(316, 374, 162),
     side_columns=frozenset({LEFT, RIGHT}),
-    commands=("run", "pause", "step", "reset", None, "rate"),
+    commands=("run", "pause", "step", "reset"),
+    heights=(430, 315),
+    arrangement=2,
     header="tools",
 )

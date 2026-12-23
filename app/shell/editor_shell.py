@@ -23,7 +23,7 @@ from ..panels.fields import Choice, button
 from ..panels.game import Rounds, RoundSetup, Scorecard
 from ..panels.metrics import Metrics
 from ..panels.properties import Properties
-from ..panels.scenario import Scenario
+from ..panels.scenario import Card, Scenario, escaped, subject
 from ..panels.scene_outliner import Outliner
 from ..panels.timeline import Replay, Timeline
 from ..panels.training import Learning, Policies, TrainingSetup
@@ -159,9 +159,10 @@ class Shell(QMainWindow):
         self.large = None
         self.viewport = Viewport(session)
         self.viewport.colliders = prefs.get("colliders", True)
-        self.viewport.forces = prefs.get("forces", True)
+        self.viewport.forces = prefs.get("forces", False)
         self.viewport.bones = prefs.get("bones", True)
         self.viewport.isolate = prefs.get("isolate", True)
+        self.viewport.follow = prefs.get("follow", True)
         self._actions()
         self._head()
         self._centre()
@@ -252,7 +253,7 @@ class Shell(QMainWindow):
         add("step", "Step", self.step, ".", "step", "Advance one tick")
         add("back", "Previous", self.back, ",")
         add("stop", "Stop", self.stop, "Shift+F5", "stop", "Stop and show the authored scene")
-        add("reset", "Reset", s.reset_run, "Ctrl+R", "reset", "Go back to tick zero")
+        add("reset", "Back to start", s.reset_run, "Ctrl+R", "reset", "Go back to the start and forget the recording")
         add("key", "Add key", lambda: self.timeline.tracks.add_key(), "K", "key")
         add("frame", "Frame Selection", v.frame, "F", "frame", "Frame the selection")
         add("home", "Home view", self.home, "Home")
@@ -261,13 +262,16 @@ class Shell(QMainWindow):
         add("ortho", "Orthographic", lambda: v.set_ortho(self.actions_["ortho"].isChecked()), "O", check=True)
         for name, text, icon in (("grid", "Grid", "grid"), ("colliders", "Collider outlines", "cube"),
                                  ("forces", "Contacts and forces", None),
-                                 ("bones", "Joints and bones", "rig"), ("isolate", "Rig only", "cube")):
+                                 ("bones", "Joints and bones", "rig"), ("isolate", "Rig only", "cube"),
+                                 ("follow", "Camera follows the model", None)):
             add(name, text, lambda name=name: self.toggle_view(name), None, icon, f"Show {text.lower()}", True)
         self.actions_["grid"].setChecked(v.style_.grid)
         self.actions_["colliders"].setChecked(v.colliders)
         self.actions_["forces"].setChecked(v.forces)
         self.actions_["bones"].setChecked(v.bones)
         self.actions_["isolate"].setChecked(v.isolate)
+        self.actions_["follow"].setChecked(v.follow)
+        self.actions_["follow"].setToolTip("Stay with a model that travels while it is simulated")
         group = QActionGroup(self)
         for mode in MODES:
             group.addAction(add(f"mode_{mode}", mode, lambda mode=mode: v.set_style(mode=mode), check=True))
@@ -337,14 +341,6 @@ class Shell(QMainWindow):
                 row.addSpacing(10)
                 row.addWidget(rule())
                 row.addSpacing(10)
-                continue
-            if name == "rate":
-                row.addWidget(QLabel("Fixed step"))
-                row.addSpacing(6)
-                self.rate = Choice("Fixed step")
-                self.rate.setFixedWidth(118)
-                self.rate.chosen.connect(lambda v: self.configure(rate=v))
-                row.addWidget(self.rate)
                 continue
             plain = name in ("undo", "redo")
             item = self.tool(self.actions_[name], icon_only=plain)
@@ -458,6 +454,7 @@ class Shell(QMainWindow):
         self.overlay["rigging"] = rig
         self.banner = QLabel(self.viewport, objectName="banner")
         self.banner.setTextFormat(Qt.TextFormat.RichText)
+        self.card = Card(self.session, self.viewport)
         self.viewport.installEventFilter(self)
 
     def _lens(self):
@@ -476,6 +473,9 @@ class Shell(QMainWindow):
             widget.adjustSize()
             widget.move(10 if name == "scene" else self.viewport.width() - widget.width() - 12, 8)
         self.banner.adjustSize()
+        self.card.adjustSize()
+        self.card.move(max(8, (self.viewport.width() - self.card.width()) // 2),
+                       max(8, (self.viewport.height() - self.card.height()) // 3))
         self.banner.move(8, 50 if self.workspace and self.workspace.name == "scene" else 8)
 
     def _welcome(self):
@@ -607,7 +607,7 @@ class Shell(QMainWindow):
         self.resizeDocks([by_area[LEFT][0], by_area[RIGHT][0]], [left, right], Qt.Orientation.Horizontal)
         self.resizeDocks([by_area[BOTTOM][0]], [bottom + 36], Qt.Orientation.Vertical)
         if len(by_area[LEFT]) > 1:
-            self.resizeDocks(by_area[LEFT], [500, 245], Qt.Orientation.Vertical)
+            self.resizeDocks(by_area[LEFT], list(workspace.heights), Qt.Orientation.Vertical)
         by_area[BOTTOM][0].raise_()
         self._tabs_later()
 
@@ -647,7 +647,7 @@ class Shell(QMainWindow):
         for key, dock in self.docks.items():
             if key in workspace.panels:
                 dock.setWindowTitle(workspace.panels[key][1])
-        stored = self.prefs.layout(f"layout.{name}")
+        stored = self.prefs.layout(workspace.layout)
         if not (stored and self._restore(stored)):
             self.default_layout(workspace)
         for key, dock in self.docks.items():
@@ -670,7 +670,7 @@ class Shell(QMainWindow):
         (self.stage.view if workspace.lab else self.viewport).setFocus()
 
     def _keep_layout(self):
-        self.prefs.set_layout(f"layout.{self.workspace.name}", bytes(self.saveState(LAYOUT_VERSION)))
+        self.prefs.set_layout(self.workspace.layout, bytes(self.saveState(LAYOUT_VERSION)))
 
     def toggle_large(self):
         """Give the whole window to the view, then restore the panels."""
@@ -748,7 +748,7 @@ class Shell(QMainWindow):
             shading = menu.addMenu("Shading")
             for mode in MODES:
                 shading.addAction(a[f"mode_{mode}"])
-            fill(menu, ("grid", "colliders", "forces", "bones", "isolate", "hide"))
+            fill(menu, ("grid", "colliders", "forces", "follow", "bones", "isolate", "hide"))
         view.addSeparator()
         self.panel_menu = view.addMenu("Panels")
         self.panel_menu.aboutToShow.connect(self._panels)
@@ -816,6 +816,11 @@ class Shell(QMainWindow):
         self.properties.measure.connect(v.begin_measure)
         self.properties.look.connect(v.look_through)
         self.properties.locate.connect(self.locate)
+        forces = self.actions_["forces"]
+        self.scenario.measures.setChecked(forces.isChecked())
+        self.scenario.measures.clicked.connect(lambda _: forces.trigger())
+        forces.toggled.connect(self.scenario.measures.setChecked)
+        self.scenario.game.connect(lambda: self.set_workspace("game"))
         self.outliner.keep.connect(self.keep_part)
         self.assets.open_file.connect(self.open_document)
         self.assets.place_file.connect(lambda name: self.place(name, (*v.camera.target[:2], 0.0)))
@@ -830,6 +835,8 @@ class Shell(QMainWindow):
         s, a = self.session, self.actions_
         if self.workspace is None:
             return
+        if s.trouble is None and self.notice.text().startswith("Simulation: "):
+            self.notice.clear()  # the cause is gone
         project, info = s.project is not None, s.info
         page = 1 if project else 0
         if self.pages.currentIndex() != page or not project:
@@ -863,7 +870,7 @@ class Shell(QMainWindow):
         self.facts.setText(("    |    " if simulation else "   •   ").join(facts))
         level = s.worker_state()[0]
         self.light.setVisible(simulation or level == "error")
-        colour = theme.DANGER if level == "error" else theme.ACCENT if s.playing == "run" else theme.OK
+        colour = theme.DANGER if level == "error" or simulation and s.trouble is not None else theme.ACCENT if s.playing == "run" else theme.OK
         self.light.setStyleSheet(f"background: {colour}; border-radius: 6px;")
         editable, some = s.editable and not lab, bool(s.selection)
         shown = info is not None and not lab
@@ -894,8 +901,6 @@ class Shell(QMainWindow):
         a["play"].setText("Pause" if playing else "Play")
         a["play"].setIcon(theme.icon("pause" if playing else "play"))
         a["run"].setText("Resume" if s.run and 0 < s.run_tick < s.run.total and not playing else "Run")
-        self.rate.fill([(f"1/{r} s", r) for r in (30, 60, 120, 240)], s.run_settings.rate)
-        self.rate.setEnabled(info is not None and s.playing != "run")
         for name, tip in (("undo", "Undo"), ("redo", "Redo")):
             a[name].setToolTip(f"{tip} ({a[name].shortcut().toString()})")
         self._banner()
@@ -910,7 +915,12 @@ class Shell(QMainWindow):
                 state = "At start"
             sign = "▶" if s.playing == "run" else "❚❚"
             self.banner.setText(f"{sign}&nbsp;&nbsp; Simulation preview · <b>{state}</b>")
+        elif self.workspace.name == "simulation" and s.asset is not None and s.trouble is None:
+            show = True
+            self.banner.setText("Preparing the physics…" if s.building is not None else
+                                f"Press <b>▶ Run</b> to simulate {escaped(subject(s.info))}")
         self.banner.setVisible(show)
+        self.card.refresh(self.workspace.name in ("scene", "simulation"))
         self._place()
 
     def show_notice(self, level, text):
@@ -925,12 +935,6 @@ class Shell(QMainWindow):
         self.notice_timer.start(6000 if level == "info" else 15000)
 
     # ---- Commands ----
-
-    def configure(self, **values):
-        try:
-            self.session.configure_run(**values)
-        except EngineError as exc:
-            self.show_notice("error", str(exc))
 
     def switch_space(self):
         self.actions_["world" if self.viewport.space == "local" else "local"].trigger()
@@ -1190,7 +1194,7 @@ class Shell(QMainWindow):
             run = s.run
             if run is None or s.playing == "run":
                 return None
-            stem = f"{Path(s.path or 'scene').stem}-{s.run_settings.scenario}-{s.run_settings.seed}"
+            stem = f"{Path(s.path or 'scene').stem}-{self.scenario.title()}-{s.run_settings.seed}"
             return stem, (JSON, CSV), lambda path: s.submit(f"Export {path.name}", lambda: report.save(run, path),
                                                             lambda _: self.show_notice("info", f"Exported {path.name}"))
         if studio.lab is None:
