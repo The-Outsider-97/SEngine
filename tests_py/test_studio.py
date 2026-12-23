@@ -191,10 +191,10 @@ def info_name(info, oid):
 
 @unittest.skipUnless(LEARNS, "needs the SLAI worker environment with its training packages")
 class Online(StudioCase):
-    def train(self, updates=6):
+    def train(self, updates=6, task="drop-target"):
         w, s = self.w, self.w.studio
         self.workspace("training")
-        s.choose("drop-target")
+        s.choose(task)
         if not s.allowed:
             self.assertFalse(w.shell.actions_["train"].isEnabled())
             w.shell.lesson.allow.click()
@@ -256,6 +256,23 @@ class Online(StudioCase):
         w.until(lambda: now.state in ("finished", "failed"))
         self.assertEqual(now.state, "finished", now.message)
         self.assertEqual(now.view.counts["proposed"], now.view.counts["executed"])
+
+    def test_the_policies_of_the_chosen_task_are_shown(self):
+        w, s, panel = self.w, self.w.studio, self.w.shell.policies
+        for n, task in enumerate(("drop-target", "arm-reach")):
+            job = self.train(1, task)
+            w.until(lambda: not job.active)
+            w.until(lambda: len(s.policies) == n + 1)
+        for task in ("drop-target", "arm-reach", "drop-target"):
+            s.choose(task)
+            w.spin()
+            self.assertIn(panel.model, [p.model for p in s.usable()], task)
+        # The operator may still look at another one.
+        other = next(p for p in s.policies if p.model != panel.model)
+        panel.which.chosen.emit(other.model)
+        s.changed.emit()
+        self.assertEqual(panel.model, other.model)
+        self.assertEqual(self.errors(), [])
 
     def test_advice(self):
         w, s = self.w, self.w.studio
