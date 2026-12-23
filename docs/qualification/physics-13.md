@@ -33,6 +33,16 @@ Linux container with 4 cores, old and new build in turns, two rounds each. The m
 
 For the Fluff Creature alone the solver ran 50 to 90 times faster than real time on both builds. The half speed on screen had another cause: playback asked for the next physics step only when it drew a picture, so each second picture found nothing new. It now asks two pictures ahead. A test draws pictures that take 70 ms each. It fails on the old build and passes on the new one.
 
+On Windows 11 (i9-12900K, RTX 3070 Ti) with the build of `b689e2b`, runs with physical joints in the real window, three rounds each, measured with [benchmark_playback.py](../../tests_py/benchmark_playback.py):
+
+| Model | Speed, 1 is real time | Pictures per second |
+| --- | --- | --- |
+| Fluff Creature, 55 objects | 0.989 to 0.992 | 74 to 75 |
+| Fluff Creature at the temple, 180 objects | 0.989 to 0.992 | 55 to 56 |
+| Articulated test cell, 45 objects | 0.990 to 0.994 | 63 |
+
+The earlier build ran the Fluff Creature at about 0.56 there. That was one observation on another day, without this program.
+
 ## Walking
 
 The test creature has the mass and the leg measurements of the Fluff Creature, on simple solids. Nothing but friction under its feet moves it.
@@ -52,6 +62,9 @@ A plate in the wind has the lift and drag of the formula it is built on. A wing 
 | System | Python tests | Native tests |
 | --- | --- | --- |
 | Linux container, 4 cores, CPython 3.12.3, software OpenGL on a virtual display, real SLAI worker with PyTorch | 316 tests: 313 passed, 3 skipped, 0 failed | passed |
+| Windows 11 Pro x64, the build of `b689e2b` | 21 tests of test_movement, 8 of test_simulation, 7 of test_native and all other modules named below: 0 failed | not run |
+
+On Windows test_editor, test_audit, test_authoring, test_bridge, test_documents, test_isolation, test_stage, test_studio, test_training (1 skipped) and test_workflow passed as well. The remaining modules did not run there on this build.
 
 The 16 modules that do not need the complete window ran on commit `8878c7c`. test_editor, test_studio, test_authoring and test_workflow ran on `f0489dd`, which differs from it only in the layout of one panel and its test. test_timeline first missed its limit of 0.12 s by 0.004 s while a training used the same processor, and passed alone. An earlier complete run, before the fixes for large scenes, the camera and the reference controller, had 309 tests and no failures. The three skips are the same as in [phase 12](production-12.md#results). New are the 20 tests in [test_movement.py](../../tests_py/test_movement.py), one for slow pictures and one that sets up a creature in the real window.
 
@@ -62,5 +75,4 @@ The 16 modules that do not need the complete window ran on commit `8878c7c`. tes
 - Walking on two legs uses a balance torque from outside. No policy here balances by itself.
 - The wing model has no wake, no stall delay and no effect of one wing on another.
 - Not available: skinned meshes that bend, closed joint chains, soft bodies, flowing liquids and continuous actions. Each mesh hangs on one joint. SLAI's learner takes a list of actions.
-- Not yet run on Windows. Playback speed on that system is not measured again.
 - GitHub Actions did not run, because of a billing lock.
