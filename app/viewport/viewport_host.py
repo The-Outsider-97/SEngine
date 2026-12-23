@@ -431,6 +431,7 @@ class Viewport(QOpenGLWidget):
         rows = [(point, force, theme.ACCENT) for point, force, _, _ in run.touching(tick) or ()]
         rows += [(frame[part][:3, 3], force, theme.MARK) for part, force in run.pushed(tick)]
         top = max([run.hardest, *(np.linalg.norm(f) for _, f, _ in rows)], default=0)
+        values = []  # x, y and text, the strongest first
         if rows and top > 0:
             sizes = np.array([np.linalg.norm(f) for _, f, _ in rows])
             starts = np.array([a for a, _, _ in rows], float)
@@ -446,7 +447,7 @@ class Viewport(QOpenGLWidget):
                 p.drawEllipse(QPointF(*a[i]), 3, 3)
             for i in np.argsort(-sizes)[:3]:  # the strongest ones with their value
                 if sizes[i] > 0 and front[i] > 0 and far[i] > 0:
-                    label(p, *(b[i] + (8, -8)), f"{sizes[i]:.3g} N")
+                    values.append((*(b[i] + (8, -8)), f"{sizes[i]:.3g} N"))
         rig = session.info.rig
         joints = [j for j in rig.joints if run.joint(tick, j.object)] if rig else []
         if len(joints) > 8:
@@ -457,8 +458,14 @@ class Viewport(QOpenGLWidget):
             turns = j.kind != "prismatic"
             at, front = self.camera.project(places[j.object], w, h)
             if front[0] > 0:
-                label(p, at[0][0] + 14, at[0][1], f"{np.degrees(value):.0f}°, {effort:.3g} N m" if turns
-                      else f"{value * 1000:.0f} mm, {effort:.3g} N")
+                values.append((at[0][0] + 14, at[0][1], f"{np.degrees(value):.0f}°, {effort:.3g} N m" if turns
+                               else f"{value * 1000:.0f} mm, {effort:.3g} N"))
+        boxes = [badge(p, *v) for v in values]
+        for (x, y, text), was, box in zip(values, boxes, apart(boxes)):
+            if box != was:  # a line leads back to what the value belongs to
+                p.setPen(QPen(QColor(theme.MUTED), 1))
+                p.drawLine(QPointF(x, y), QPointF(x, box.center().y()))
+            label(p, x, box.center().y(), text)
 
     def _draw_measure(self, p, w, h):
         points = list(self.measuring or ())
@@ -991,10 +998,26 @@ def arrow(p, a, b, colour, width, head):
     p.drawPolygon(QPolygonF([QPointF(*b), QPointF(*(base + n * head * 0.42)), QPointF(*(base - n * head * 0.42))]))
 
 
+def badge(p, x, y, text):
+    """The place of a label."""
+    return QRectF(x, y - 11, p.fontMetrics().horizontalAdvance(text) + 16, 22)
+
+
+def apart(boxes, gap=3):
+    """The same boxes, moved up or down as little as needed so that none covers another. Earlier ones stay."""
+    placed = []
+    for box in boxes:
+        ways = [0.0] + [v for b in placed for v in (b.top() - gap - box.bottom(), b.bottom() + gap - box.top())]
+        for way in sorted(ways, key=abs):
+            moved = box.translated(0, way)
+            if not any(moved.intersects(b) for b in placed):
+                break
+        placed.append(moved)
+    return placed
+
+
 def label(p, x, y, text):
-    metrics = p.fontMetrics()
-    width = metrics.horizontalAdvance(text) + 16
-    box = QRectF(x, y - 11, width, 22)
+    box = badge(p, x, y, text)
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor(*theme.SCRIM, 225))
     p.drawRoundedRect(box, 3, 3)
