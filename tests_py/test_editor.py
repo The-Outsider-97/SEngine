@@ -468,6 +468,34 @@ class Editing(EditorCase):
         self.assertEqual({s.object(o).material for o in parts}, {other})
         self.assertEqual(self.errors(), [])
 
+    def test_looking_at_an_object_changes_nothing(self):
+        """The fields show few digits for round numbers. That once rewrote a light body when it was selected."""
+        w, s = self.w, self.w.session
+        w.choose("Crate")
+        w.shell.set_workspace("simulation")
+        body = w.shell.properties.body_
+        for mass, friction in ((0.01, 0.55), (0.0126, 0.125), (12.0, 1.0)):
+            with self.subTest(mass=mass):
+                w.choose("Crate")
+                body.mass.setValue(1.0)
+                w.settle()
+                body.change("Physics", mass=mass, friction=friction)
+                w.settle()
+                before, undo = s.info.revision, len(s.documents.history.undo)
+                others = s.info.objects if mass == 0.01 else ()
+                for other in (*others, w.named("Crate")):
+                    for workspace in ("scene", "rigging", "simulation"):
+                        s.select([other.id])
+                        w.shell.set_workspace(workspace)
+                        w.spin()
+                w.choose("Crate")
+                w.settle()
+                now = w.named("Crate").component.body
+                self.assertEqual((now.mass, now.friction), (mass, friction))
+                self.assertEqual((s.info.revision, len(s.documents.history.undo)), (before, undo))
+                self.assertAlmostEqual(body.mass.value(), mass, delta=0.0005)
+        self.assertEqual(self.errors(), [])
+
     def test_hierarchy_and_assets(self):
         w, s = self.w, self.w.session
         out = w.shell.outliner

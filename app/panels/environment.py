@@ -398,9 +398,7 @@ class EnvironmentPanel(QWidget):
         return value
 
     def _unit(self, box, oid, turning=" °", sliding=" m"):
-        box._quiet = True
         box.setSuffix(turning if self._turns(oid) else sliding)
-        box._quiet = False
 
     # ---- Changes ----
 
@@ -789,9 +787,7 @@ class EnvironmentPanel(QWidget):
             unit = " rad" if self._turns(goal.joint) else " m"
         for w in (self.tolerance, self.tolerance.name_label, self.dwell, self.dwell.name_label):
             w.setVisible(goal.kind in ("reach", "joint"))
-        self.tolerance._quiet = True
         self.tolerance.setSuffix(unit)
-        self.tolerance._quiet = False
         self.tolerance.show_value(d.tolerance)
         self.dwell.show_value(d.dwell)
         self.horizon.show_value(d.horizon)

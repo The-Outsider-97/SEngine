@@ -607,10 +607,8 @@ class JointSection(Section):
             turning = joint.kind == "revolute"
             scale = 180 / np.pi if turning else session.unit
             self.value_label.setText("Angle (°)" if turning else "Offset (m)")
-            self.value.blockSignals(True)
             self.value.setRange(joint.lower * scale, joint.upper * scale)
             self.value.setSingleStep(1.0 if turning else 0.01)
-            self.value.blockSignals(False)
             self.value.show_value(session.joint_value(obj.id) * scale)
             animated = rig_editor.joint_track(session.clip, obj.id) is not None
             self.value.setToolTip("Sets a key at the current time of the clip." if animated
