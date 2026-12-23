@@ -115,6 +115,8 @@ class Moving(AuthoringCase):
         self.number(move.stiffness, 0.4)
         self.pick(move.bodies, "Torso")
         self.click(move.upright)
+        self.assertEqual(s.bench.rows[name].balance[0].bandwidth, 16.0)
+        self.number(move.quick, 12.0)
         self.click(move.heading)
         self.click(move.carried)
         around = p.surroundings
@@ -140,6 +142,7 @@ class Moving(AuthoringCase):
         self.assertEqual([(x.joint, x.stiffness) for x in d.passive], [(ids["Wing root"], 0.4)])
         balance, = d.balance
         self.assertTrue(balance.torque and balance.lift and balance.heading)
+        self.assertEqual(balance.bandwidth, 12.0)
         self.assertEqual((d.air.wings, d.air.gain, d.air.wind), ((ids["Blade"],), 5.0, (2.0, 0.0, 0.0)))
         self.assertEqual({x.kind for x in d.senses}, {"tilt", "spin", "velocity", "contact"})
         self.assertAlmostEqual(d.rules[-1].limit, np.radians(60))

@@ -57,6 +57,8 @@ class Movement(Section):
         self.form.addRow("", self.upright)
         self.torque = panel._number(self, "Up to", 0.001, 10000, 3, 0.5, " N m", lambda v: self._balance(torque=v))
         self.torque.setAccessibleName("Balance torque")
+        self.quick = panel._number(self, "Quickness", 0.5, 30, 1, 1, " rad/s", lambda v: self._balance(bandwidth=v))
+        self.quick.setToolTip("How fast it comes upright. A small creature topples faster and needs more")
         self.heading = QCheckBox("Also keeps its direction")
         self.heading.clicked.connect(lambda on: self._balance(heading=on))
         self.form.addRow("", self.heading)
@@ -137,7 +139,8 @@ class Movement(Section):
     def _upright(self, on):
         weight = GRAVITY * self._weight()
         size = max(self.panel.scene.parts[self.panel.scene.pushed(self.carrier)].half)
-        self._balance(torque=min(1e4, max(0.01, round(weight * size, 3))) if on else 0.0, heading=False)
+        self._balance(torque=min(1e4, max(0.01, round(weight * size, 3))) if on else 0.0, heading=False,
+                      bandwidth=16.0)
 
     def _carried(self, on):
         self._balance(lift=min(1e4, max(0.01, round(1.5 * GRAVITY * self._weight(), 2))) if on else 0.0)
@@ -182,12 +185,13 @@ class Movement(Section):
             w.setVisible(bool(free))
         self.upright.setChecked(bool(balance and balance.torque))
         self.carried.setChecked(bool(balance and balance.lift))
-        for w in (self.torque, self.torque.name_label, self.heading):
+        for w in (self.torque, self.torque.name_label, self.quick, self.quick.name_label, self.heading):
             w.setVisible(bool(balance and balance.torque))
         for w in (self.lift, self.lift.name_label):
             w.setVisible(bool(balance and balance.lift))
         if balance:
             self.torque.show_value(balance.torque)
+            self.quick.show_value(balance.bandwidth)
             self.heading.setChecked(balance.heading)
             self.lift.show_value(balance.lift)
 
