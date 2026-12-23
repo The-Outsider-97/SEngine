@@ -8,6 +8,7 @@ import tempfile
 import time
 import traceback
 import unittest
+from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
 from unittest import mock
@@ -18,7 +19,7 @@ READY = os.environ.get("SLAI_ROOT") and os.environ.get("SLAI_WORKER_PYTHON")
 TOOLKIT = find_spec("PySide6") is not None and find_spec("moderngl") is not None
 
 if TOOLKIT:
-    from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, Qt
+    from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, Qt
     from PySide6.QtGui import QDropEvent, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QScrollArea
@@ -882,6 +883,32 @@ class Preview(EditorCase):
         w.spin(0.1)
         self.assertTrue(area.viewport().rect().contains(panel.wind_angle.mapTo(area.viewport(), panel.wind_angle.rect().center())))
         self.shot("scenario-end")
+
+    def test_values_in_the_viewport_do_not_cover_each_other(self):
+        """Two feet on the ground seen from far away: every value stays readable."""
+        from slai_engine.editor.viewport import viewport_host
+        crowd = [QRectF(100 + 7 * i, 200 + 3 * (i % 4), 60, 22) for i in range(11)] + [QRectF(400, 200, 60, 22)]
+        moved = viewport_host.apart(crowd)
+        self.assertEqual((moved[0], moved[-1]), (crowd[0], crowd[-1]), "what has room stays")
+        for i, box in enumerate(moved):
+            self.assertEqual(box.x(), crowd[i].x())
+            self.assertFalse(any(box.intersects(other) for other in moved[:i]))
+        w, s = self.w, self.w.session
+        w.shell.set_workspace("simulation")
+        w.trigger("run")
+        w.until(lambda: s.run_tick >= 60)
+        w.trigger("pause")
+        w.view.camera = replace(w.view.camera, distance=4 * w.view.camera.distance)
+        w.view.update()
+        drawn = []
+        with mock.patch.object(viewport_host, "label", side_effect=lambda p, x, y, text: drawn.append(
+                (viewport_host.badge(p, x, y, text), text))):
+            w.shell.viewport.overlay.grab()
+        values = [box for box, text in drawn if text.endswith(" N")]
+        self.assertEqual(len(values), 3)
+        for i, box in enumerate(values):
+            self.assertFalse(any(box.intersects(other) for other in values[:i]))
+        self.shot("values")
 
     def test_scene_and_thumbnails(self):
         w, s = self.w, self.w.session
