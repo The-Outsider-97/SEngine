@@ -41,6 +41,7 @@ The test creature has the mass and the leg measurements of the Fluff Creature, o
 - Without the balance torque it falls. With joints as strong as before, its legs give way.
 - The hand-written reference controller reached the target in 12 of 12 episodes with targets 0.4 to 0.9 m ahead or behind. These two results are from commit `2d16081`. Since then, the reference first tries each move on a copy and steers by what it measured, if a move turns the creature. In an early trial with a farther target it ran out of time 0.35 to 0.44 m short.
 - It also learns this from zero. SLAI trained a policy with the preset of 100 updates of 16 episodes in 6.8 minutes. The best version, after 60 updates, reached the target in 16 of 16 episodes that training never used, each repeated exactly. Random actions reached it in none, and the reference in all. A shorter training of 40 updates reached 7 of 16. This is one training run with one seed. The policy sees the lean of the body and the way to the target.
+- The real Fluff Creature learned to walk in a scene with a temple, trees and boulders, with 100 solids. Its policy reached 48 of 48 unseen targets, random actions none and the reference 48. It decides every 0.4 s and senses only the way to the target. With further senses and decisions every 0.2 s it stayed near 12 % after 60 updates.
 
 ## Air
 
@@ -50,11 +51,9 @@ A plate in the wind has the lift and drag of the formula it is built on. A wing 
 
 | System | Python tests | Native tests |
 | --- | --- | --- |
-| Linux container, 4 cores, CPython 3.12.3, software OpenGL on a virtual display, real SLAI worker with PyTorch | 309 tests: 306 passed, 3 skipped, 0 failed | passed |
+| Linux container, 4 cores, CPython 3.12.3, software OpenGL on a virtual display, real SLAI worker with PyTorch | 316 tests: 313 passed, 3 skipped, 0 failed | passed |
 
-These runs are of commit `2d16081` or earlier. The fixes for large scenes, the camera and the reference controller came after it. On Linux test_movement, test_tasks, test_authored, test_documents and the new [test_stage.py](../../tests_py/test_stage.py) passed with them. The complete suite has not run again.
-
-The modules ran in groups while the work went on. After most modules without a window had passed, only panels of the editor, tests and guides changed, and then all modules with a window ran. The three skips are the same as in [phase 12](production-12.md#results). New are the 20 tests in [test_movement.py](../../tests_py/test_movement.py), one for slow pictures and one that sets up a creature in the real window.
+The 16 modules that do not need the complete window ran on commit `8878c7c`. test_editor, test_studio, test_authoring and test_workflow ran on `f0489dd`, which differs from it only in the layout of one panel and its test. test_timeline first missed its limit of 0.12 s by 0.004 s while a training used the same processor, and passed alone. An earlier complete run, before the fixes for large scenes, the camera and the reference controller, had 309 tests and no failures. The three skips are the same as in [phase 12](production-12.md#results). New are the 20 tests in [test_movement.py](../../tests_py/test_movement.py), one for slow pictures and one that sets up a creature in the real window.
 
 ![Walking and flying in the Training workspace](physics-13/movement.png)
 
