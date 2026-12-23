@@ -121,4 +121,4 @@ The status bar shows the observed state of the worker process. The lab's own pro
 
 `~/.sengine/editor` holds preferences, thumbnails, the log and a key made in the dialog. `~/.sengine/workers` holds private worker state per project.
 
-Known limits are listed in the [current qualification record](qualification/production-12.md#limits).
+Known limits are listed in the [current qualification record](qualification/production-12.md#limits), and those of physics in [its own record](qualification/physics-13.md#limits).
