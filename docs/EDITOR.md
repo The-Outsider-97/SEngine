@@ -103,7 +103,7 @@ The text under the button says in words what will happen. Another choice during 
 
 If a run cannot start, a card over the view says why and offers a button that solves it, where there is one.
 
-**See trained tasks in Game** leads to what a policy has learned. A run here only repeats a clip and does not use policies.
+**Trained tasks** leads to the Game workspace, which shows what a policy has learned. A run here only repeats a clip and does not use policies.
 
 **More settings** holds gravity, air and wind, density, the seed, the step length and three special tests:
 

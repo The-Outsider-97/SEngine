@@ -95,6 +95,7 @@ class Card(QFrame):
         self.text = note(name="cardText")
         self.text.setFixedWidth(380)
         self.fix = QPushButton()
+        self.fix.setAccessibleName("Solve it")
         self.fix.setObjectName("primary")
         self.fix.clicked.connect(self._fix)
         self.hide_ = QPushButton("Close")
@@ -118,6 +119,7 @@ class Card(QFrame):
             text, label, self.work = remedy(self.session)
             self.text.setText(text)
             self.fix.setText(label or "")
+            self.fix.setAccessibleName(label or "")
             self.fix.setVisible(label is not None)
             self.text.setFixedHeight(self.text.heightForWidth(self.text.width()))
         self.setVisible(on)
@@ -166,7 +168,7 @@ class Scenario(QWidget):
         self.about = note()
         box.addWidget(self.about)
         self.trained = button("play", action=self.game.emit)
-        self.trained.setText("See trained tasks in Game")
+        self.trained.setText("Trained tasks")
         self.trained.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         box.addWidget(self.trained)
         column.addLayout(box)
@@ -279,7 +281,7 @@ class Scenario(QWidget):
         self.about.setText(self._describe(settings, name, helped) + " Your scene does not change." if info else "")
         tasks = [d.name for d in session.studio.bench.rows.values() if info and d.document == info.document]
         self.trained.setVisible(bool(tasks))
-        self.trained.setToolTip("Tasks of this scene: " + ", ".join(tasks))
+        self.trained.setToolTip("Play them in Game: " + ", ".join(tasks))
         run = session.run
         if session.building is not None:
             text, icon = "Preparing…", "play"
