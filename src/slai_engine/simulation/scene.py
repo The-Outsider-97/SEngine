@@ -56,6 +56,11 @@ def matrix(position, rotation):
     return out
 
 
+def motion(part, value):
+    """What a joint value does to the frame of its part."""
+    return turn(part.axis, value) if part.kind == "hinge" else shifted(value * np.array(part.axis))
+
+
 def volume(points, faces):
     """Enclosed volume of a closed mesh. An open one counts as half of its box."""
     a, b, c = points[faces].transpose(1, 0, 2)
@@ -194,11 +199,7 @@ class _Compiler:
         pose, part, zero = self.now(self.parts[above].parent, pose), self.parts[above], self.poses[above]
         if not part.joint:
             return pose
-        return zero @ np.linalg.inv(zero @ self.motion(part, part.value)) @ pose
-
-    @staticmethod
-    def motion(part, value):
-        return turn(part.axis, value) if part.kind == "hinge" else shifted(value * np.array(part.axis))
+        return zero @ np.linalg.inv(zero @ motion(part, part.value)) @ pose
 
     def weigh(self, obj, shape, size):
         if shape == "box":

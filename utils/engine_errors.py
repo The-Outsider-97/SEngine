@@ -94,6 +94,7 @@ REASONS = MappingProxyType({
     "run_length": Reason("capability", "Shorten the run or use a larger fixed step."),
     "body_shape": Reason("validation", "A rigid body needs a collider."),
     "body_mesh": Reason("validation", "The object has no mesh to fit. Set a box or sphere size."),
+    "run_still": Reason("validation", "Nothing in this scene can move yet."),
     "body_nested": Reason("validation", "An object carried by a moving body cannot have its own collider."),
     "joint_scale": Reason("validation", "A physical joint cannot be mirrored, sheared or stretched."),
     "joint_range": Reason("validation", "A physical joint needs a range that holds its present value."),

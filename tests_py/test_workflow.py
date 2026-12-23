@@ -172,7 +172,7 @@ class Workflow(WorkflowCase):
         """Simulation: the joints are physical, a run is recorded, shown again and exported."""
         w, s = self.w, self.w.session
         self.workspace("simulation")
-        self.pick(w.shell.scenario.kind, "Physical joints")
+        self.pick(w.shell.scenario.kind, "Clip drives the motors")
         w.trigger("run")
         w.until(lambda: s.run is not None and s.run_tick > 60)
         self.shot("workflow-run")

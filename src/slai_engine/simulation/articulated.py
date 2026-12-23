@@ -21,25 +21,62 @@ EFFORT = 1e4  # N m or N, more than any joint of a supported scene should need
 
 
 class Articulated(Run):
+    needs_joints = True
+
+    def _clip(self, info):
+        return clip_of(info.rig)
+
+    def _scene(self):
+        return compile_scene(self.asset)
+
+    def _config(self):
+        return surroundings(self.settings)
+
+    def _extra(self):
+        """Further values of the native bodies by part."""
+        return {i: {"wing": 1.0} for i, p in enumerate(self.parts)
+                if self.settings.air and p.mass and thin(p.shape, p.half, p.hull)}
+
+    def _pushed(self, part):
+        return part.kind == "free"
+
+    def _loose(self):
+        return self.settings.motors == "off"
+
+    def _at(self, tick):
+        """The time of the clip that the motors should reach with the next tick."""
+        return min((tick + 1) * self.settings.dt, self.player.duration)
+
+    def _eased(self, tick, part, target):
+        return target
+
+    def _servo(self, i, inertia, driven):
+        springy = self.settings.motors == "springy" and self.parts[i].object not in driven
+        speed, damped = SPRINGY if springy else (BANDWIDTH, 1.0)
+        return min(1e6, inertia * speed**2), min(1e6, 2 * damped * inertia * speed)
+
+    def _tune(self, inertia, driven):
+        self.gains = {i: self._servo(i, inertia[i], driven) for i in self.joints}
+
     def _build(self, info, clip):
-        clip = clip_of(info.rig)
+        clip = self._clip(info)
         self.player = Player(info, clip=clip)
-        scene = self.scene = compile_scene(self.asset)
-        wings = {i: {"wing": 1.0} for i, p in enumerate(scene.parts)
-                 if self.settings.air and p.mass and thin(p.shape, p.half, p.hull)}
-        self.world, self.handles, _ = build(scene.parts, config=surroundings(self.settings), extra=wings)
+        scene = self.scene = self._scene()
         self.parts = scene.parts
+        config = self._config()
+        self.substeps = config.substeps
+        self.world, self.handles, _ = build(scene.parts, config=config, extra=self._extra())
         self.names = {h.slot: p.object for h, p in zip(self.handles, scene.parts)}
         self.moves = [p.kind != "static" for p in scene.parts]
         self.joints = [i for i, p in enumerate(scene.parts) if p.joint]
-        if not self.joints:
+        if self.needs_joints and not self.joints:
             raise EngineError("validation", reason="run_joints")
         place = {m.object: m for m in scene.mounts}
         mounts = [place[oid] for oid in self.order]
         self.carrier = np.array([-1 if m.part is None else m.part for m in mounts])
         self.follow = np.array([matrix(m.position, m.rotation) for m in mounts])
         # Prismatic values of the document in metres.
-        rig = {j.object: j for j in info.rig.joints}
+        rig = {j.object: j for j in info.rig.joints} if info.rig else {}
         unit = metres(1, info.unit)
         self.scales = {}
         for i in self.joints:
@@ -54,15 +91,11 @@ class Articulated(Run):
         inertia = snap.joints()[self.sort, 3]
         self.world.stop()
         driven = {t.object for t in clip.tracks if t.property == "joint"} if clip else set()
-        self.gains = {}
-        for i in self.joints:
-            springy = self.settings.motors == "springy" and scene.parts[i].object not in driven
-            speed, damped = SPRINGY if springy else (BANDWIDTH, 1.0)
-            self.gains[i] = min(1e6, inertia[i] * speed**2), min(1e6, 2 * damped * inertia[i] * speed)
+        self._tune(inertia, driven)
         rng = np.random.default_rng(self.settings.seed)
         self.pushes = []
         for handle, part in zip(self.handles, scene.parts):
-            if part.kind == "free":
+            if self._pushed(part):
                 turn, strength = rng.uniform(0, 2 * np.pi), rng.uniform(*PUSH)
                 force = min(1e4, part.mass * strength)
                 self.pushes.append(native.Force(handle, (force * np.cos(turn), force * np.sin(turn), 0.0)))
@@ -79,16 +112,18 @@ class Articulated(Run):
         self.values = []
         super().reset()
 
+    def _forces(self, tick):
+        return list(self.pushes) if tick * self.settings.dt < PUSH_SECONDS else []
+
     def _commands(self, tick):
-        forces = self.pushes if tick * self.settings.dt < PUSH_SECONDS else []
-        if self.settings.motors == "off":
+        forces = self._forces(tick)
+        if self._loose():
             return forces, [], []
-        time = min((tick + 1) * self.settings.dt, self.player.duration)
-        wanted = self.player.evaluate(time)[2]
+        wanted = self.player.evaluate(self._at(tick))[2]
         drives = []
         for i in self.joints:
             part = self.parts[i]
-            target = min(part.upper, max(part.lower, wanted[part.object] * self.scales[i]))
+            target = self._eased(tick, part, min(part.upper, max(part.lower, wanted[part.object] * self.scales[i])))
             drives.append(native.Drive(self.handles[i], target, *self.gains[i], EFFORT))
         return forces, [], drives
 
@@ -110,4 +145,6 @@ class Articulated(Run):
 
 def run_of(asset, settings):
     """The run that a scenario asks for."""
-    return (Articulated if settings.scenario == "articulated" else Run)(asset, settings)
+    from .acting import Acting  # it builds on this module
+
+    return {"auto": Acting, "articulated": Articulated}.get(settings.scenario, Run)(asset, settings)

@@ -11,16 +11,29 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from ...domain.contracts.authored import Definition
 from ...domain.contracts.training import FIXED_SEEDS
-from ...projects.environments import assemble, draft, strength
+from ...projects.environments import alike, assemble, draft, strength
 from ...projects.persistence import head
 from ...simulation.scene import compile_scene
 from ...training.dataset import baseline
+from ...training.model_registry import Registry
 from ...utils.engine_errors import EngineError, classify
 
 log = logging.getLogger("sengine.environments")
 SCENES = 6  # compiled documents that stay in memory
 EPISODES = 20  # of a check
 KEPT = ("mass", "friction", "strength", "noise", "latency", "spread")  # tuned values that outlive an edit
+
+
+def proven(root, held, compiled):
+    """A frozen environment with saved policies that fits this one as well, when this one has none."""
+    others = {k.plan.compiled.key: k for k in held if alike(compiled, k.plan.compiled)}
+    if not others.keys() - {compiled.key}:
+        return None
+    used = {p.latest.spec.parameters.environment: p.latest.checkpoint.created for p in Registry(root).policies()
+            if p.latest.spec.parameters.task == "authored"}
+    if compiled.key in used:
+        return None
+    return others.get(max((k for k in others if k in used), key=used.get, default=None))
 
 
 class Workbench(QObject):
@@ -46,6 +59,7 @@ class Workbench(QObject):
         self.refused = False  # the last change was not accepted
         self.checks = {}  # key: results of the comparison controllers
         self.assets = {}  # sha256: compiled document
+        self.alike = {}  # key: sha256 of a newer revision whose solids are the same
         self.waiting = set()  # names that are being frozen
         self.checking = None
         self.wanted = set()  # scenes on their way, or not in the project any more
@@ -167,7 +181,7 @@ class Workbench(QObject):
         if info is None or definition is None or definition.document != info.document:
             return
         kind = self.kinds.get(name)
-        if kind is None or kind.plan.scene.sha256 != info.sha256:
+        if kind is None or self.scenes[name][0][0] != info.sha256:
             self.soon(name)
             self.changed.emit()
 
@@ -198,13 +212,15 @@ class Workbench(QObject):
         self.changed.emit()
 
         def ready(asset):
-            known = self.scenes.get(name)
+            known, held = self.scenes.get(name), tuple(self.studio.lab.environments.held.values())
+            root = self.studio.lab.root
 
             def work():
                 scene = known[1] if known and known[0] == (asset.info.sha256, definition.density) \
                     else compile_scene(asset, definition.density)
                 try:
-                    return scene, assemble(asset, definition, scene)[1], None
+                    compiled, kind = assemble(asset, definition, scene)
+                    return scene, proven(root, held, compiled) or kind, None
                 except EngineError as exc:
                     return scene, None, exc
 
@@ -226,6 +242,8 @@ class Workbench(QObject):
                 self.studio.unready(name)
             else:
                 self.problems.pop(name, None)
+                if kind.plan.scene.sha256 != asset.info.sha256:
+                    self.alike[kind.plan.compiled.key] = asset.info.sha256
                 before = self.kinds.get(name)
                 self.kinds[name] = kind
                 self.studio.adopt(name, kind.plan.compiled, before.plan.compiled if before else None)
@@ -317,7 +335,7 @@ class Workbench(QObject):
 
         Colliders are drawn until it arrives, and also when the project no longer has that revision.
         """
-        sha = compiled.scene.sha256
+        sha = self.alike.get(compiled.key, compiled.scene.sha256)
         for asset in (self.assets.get(sha), self.session.assets.get(sha)):
             if asset is not None:
                 return asset

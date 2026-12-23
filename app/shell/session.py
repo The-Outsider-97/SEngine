@@ -32,6 +32,7 @@ from ...rigging import kinematics
 from ...rigging.animation import Player, clip_of
 from ...rigging.rig_editor import pose_joint
 from ...settings import load_settings
+from ...simulation.acting import resolved
 from ...simulation.live import LiveRun
 from ...utils.engine_errors import EngineError, classify
 from ...utils.engine_helpers import atomic_write, digest, project_path
@@ -87,6 +88,7 @@ class Session(QObject):
     connection = Signal()  # worker state
     history = Signal()
     playback = Signal()  # run or clip transport
+    prepared = Signal()  # a new run shows its first tick
     noticed = Signal(str, str)  # level, text
     files = Signal()
     _finished = Signal(object)
@@ -104,7 +106,7 @@ class Session(QObject):
         self.project = self.documents = None
         self.scope = object()  # replaced whenever a project opens or closes
         self.epoch = self.line_ = 0
-        self.run_settings = RunSettings()
+        self.run_settings = RunSettings(scenario="auto")
         self._clear()
         self.clock = QTimer(self)
         self.clock.setTimerType(Qt.TimerType.PreciseTimer)
@@ -136,6 +138,7 @@ class Session(QObject):
         self.playing = None  # None, "clip" or "run"
         self.loop = True
         self.run = None
+        self.trouble = None  # why the last run could not start or stopped
         self.run_tick = 0
         self.workspace = getattr(self, "workspace", "scene")
         self._posing = self._good = None
@@ -509,7 +512,7 @@ class Session(QObject):
         if not self.editable:
             self.noticed.emit("warning", "Stop the running preview before editing.")
             return False
-        if self.run is not None:
+        if self.run is not None or self.trouble is not None:
             self.discard_run()
         predicted = predict(self.info, changes)
         documents, now = self.documents, self._head()
@@ -543,7 +546,7 @@ class Session(QObject):
         stack = getattr(self.documents.history, stack_name) if self.documents else []
         if not stack or not self.editable:
             return
-        if self.run is not None:
+        if self.run is not None or self.trouble is not None:
             self.discard_run()
         target = stack[-1][1].reference.sha256 if not self.pending else None
         documents, document = self.documents, self.handle.reference.artifact_id
@@ -900,6 +903,8 @@ class Session(QObject):
     def _run_failed(self, exc):
         error = classify(exc)
         self.stop()
+        self.trouble = error
+        self.playback.emit()
         log.error("simulation: %s", error, exc_info=exc if error.code == "internal" else None)
         self.noticed.emit("error", f"Simulation: {error}")
 
@@ -924,7 +929,8 @@ class Session(QObject):
             return False
         self._then = then
         if self.building is None:
-            self.building = LiveRun(self.asset, self.run_settings, self._built.emit)
+            self.trouble = None
+            self.building = LiveRun(self.asset, self.settled(), self._built.emit)
             self.playback.emit()
         return False
 
@@ -941,6 +947,7 @@ class Session(QObject):
             if part.shape == "convex" and len(self.asset.buffers[part.object][0]) > len(part.hull):
                 log.info("convex collider of %s uses %d support points",
                          self.object(part.object).name, len(part.hull))
+        self.prepared.emit()
         self.playback.emit()
         self.posed.emit()
         if then is not None:
@@ -999,7 +1006,12 @@ class Session(QObject):
         if again:
             self.play_run()
 
+    def settled(self):
+        """The run settings with every automatic choice made for the shown scene."""
+        return resolved(self.info, self.run_settings, self.studio.bench.rows.values())
+
     def discard_run(self):
+        self.trouble = None
         if self.building is not None:
             self.building.close()
             self.building = self._then = None
@@ -1021,8 +1033,8 @@ class Session(QObject):
         except ValueError as exc:
             raise EngineError("validation") from exc
         if settings != self.run_settings:
-            self.discard_run()
             self.run_settings = settings
+            self.discard_run()
             if self.project:
                 self.prefs.set_run_settings(self.project.manifest.project, settings)
             self.playback.emit()

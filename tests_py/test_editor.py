@@ -25,6 +25,7 @@ if TOOLKIT:
     from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QScrollArea
 
     from slai_engine.assets import library
+    from slai_engine.domain.contracts.asset import Collider, Component, Reparent, SetComponent
     from slai_engine.editor.launchers.editor import compose, connection, installed
     from slai_engine.editor.shell import theme
     from slai_engine.editor.shell.dialogs import ConnectionDialog
@@ -867,22 +868,92 @@ class Preview(EditorCase):
         w.shell.set_workspace("simulation")
         panel = w.shell.scenario
         panel.change(scenario="articulated", air=True)
+        panel.more.set_open(True)
         w.spin(0.2)
         area = panel.findChild(QScrollArea)
-        fields = (panel.kind, panel.seed, panel.gravity, panel.motors, panel.grip, panel.air, panel.wind, panel.wind_angle,
-                  panel.about)
+        fields = (panel.action, panel.duration, panel.go, panel.about, panel.kind, panel.motors, panel.gravity, panel.grip,
+                  panel.air, panel.wind, panel.wind_angle, panel.seed, panel.rate, panel.after)
         places = [QRect(f.mapTo(area.widget(), QPoint(0, 0)), f.size()) for f in fields]
         for f, place, following in zip(fields, places, (*places[1:], None)):
             self.assertGreaterEqual(place.height(), f.minimumSizeHint().height(), f.accessibleName())
             if following is not None:
                 self.assertLess(place.bottom(), following.top(), f.accessibleName())
-        self.assertGreaterEqual(places[-1].height(), panel.about.heightForWidth(places[-1].width()), "the text is complete")
+        text = places[fields.index(panel.about)]
+        self.assertGreaterEqual(text.height(), panel.about.heightForWidth(text.width()), "the text is complete")
         self.assertLessEqual(area.widget().minimumSizeHint().width(), area.viewport().width(), "nothing is cut off")
         self.shot("scenario")
         area.ensureWidgetVisible(panel.wind_angle)
         w.spin(0.1)
         self.assertTrue(area.viewport().rect().contains(panel.wind_angle.mapTo(area.viewport(), panel.wind_angle.rect().center())))
         self.shot("scenario-end")
+
+    def test_anybody_can_simulate(self):
+        """Open the tab, press the one button, choose something else, look again. No setting has to be found."""
+        w, s = self.w, self.w.session
+        w.shell.set_workspace("simulation")
+        panel = w.shell.scenario
+        self.assertEqual(s.run_settings.scenario, "auto")
+        self.assertIn("Run", w.shell.banner.text())
+        self.assertTrue(panel.go.isVisible())
+        self.assertTrue(w.shell.rect().contains(panel.go.mapTo(w.shell, panel.go.rect().center())))
+        self.assertEqual(panel.go.text(), "Run")
+        far = w.view.camera = replace(w.view.camera, target=(500.0, 0.0, 0.0))
+        QTest.mouseClick(panel.go, LEFT)
+        w.until(lambda: s.run is not None and s.run_tick >= 10)
+        self.assertNotEqual(w.view.camera.target, far.target, "the camera goes to what moves")
+        self.assertEqual(panel.go.text(), "Pause")
+        first, values = s.run, [panel.action.itemData(i) for i in range(panel.action.count())]
+        self.assertGreater(len(values), 1)
+        panel.action.chosen.emit(next(v for v in values if v != s.settled().action))
+        w.until(lambda: s.run not in (None, first) and s.run_tick >= 10)  # it goes on with the new choice
+        QTest.mouseClick(panel.go, LEFT)
+        self.assertIsNone(s.playing)
+        self.assertEqual(panel.go.text(), "Continue")
+        QTest.mouseClick(panel.go, LEFT)
+        w.until(lambda: s.playing is None, 20)
+        self.assertEqual(panel.go.text(), "Play again")
+        self.shot("simulate")
+        self.assertEqual(self.errors(), [])
+
+    def test_a_run_that_cannot_start_says_what_to_do(self):
+        """The reason stands over the view, the status tells the truth and one button solves it."""
+        w, s = self.w, self.w.session
+        w.shell.set_workspace("simulation")
+        top, crate = w.named("Pedestal").id, w.named("Crate").id
+        solid = Component(collider=Collider(type="box"))
+        s.edit("On the crate", [Reparent(op="reparent", id=top, value=crate), SetComponent(op="component", id=top, value=solid)])
+        w.settle(True)
+        w.shell.scenario.change(scenario="rigid-body")
+        w.trigger("run")
+        w.until(lambda: s.trouble is not None)
+        card = w.shell.card
+        self.assertTrue(card.isVisible())
+        self.assertIn("cannot run", w.shell.facts.text())
+        self.assertNotIn("ready", w.shell.facts.text())
+        self.shot("trouble")
+        QTest.mouseClick(card.fix, LEFT)
+        w.until(lambda: s.run is not None and s.run_tick >= 10)
+        self.assertFalse(card.isVisible())
+        self.assertEqual(s.run_settings.scenario, "auto")
+        self.assertEqual(w.shell.notice.text(), "")
+        w.trigger("stop")
+        # Nothing can move: the button gives the chosen object a body, as one step that can be undone.
+        s.edit("Bare", [SetComponent(op="component", id=o.id, value=None) for o in s.info.objects if o.component])
+        w.settle(True)
+        s.select(())
+        w.trigger("run")
+        w.until(lambda: s.trouble is not None)
+        self.assertFalse(card.fix.isVisible())
+        part = next(o.id for o in s.info.objects if o.id in s.asset.buffers)
+        s.select((part,))
+        w.spin()
+        self.assertTrue(card.fix.isVisible())
+        QTest.mouseClick(card.fix, LEFT)
+        w.settle(True)
+        self.assertTrue(s.object(part).component.body.dynamic)
+        self.assertFalse(card.isVisible())
+        w.trigger("run")
+        w.until(lambda: s.run is not None and s.run_tick >= 10)
 
     def test_values_in_the_viewport_do_not_cover_each_other(self):
         """Two feet on the ground seen from far away: every value stays readable."""
@@ -895,6 +966,8 @@ class Preview(EditorCase):
             self.assertFalse(any(box.intersects(other) for other in moved[:i]))
         w, s = self.w, self.w.session
         w.shell.set_workspace("simulation")
+        w.shell.scenario.change(scenario="rigid-body")
+        w.trigger("forces")
         w.trigger("run")
         w.until(lambda: s.run_tick >= 60)
         w.trigger("pause")
@@ -940,6 +1013,7 @@ class Preview(EditorCase):
     def test_simulation(self):
         w, s = self.w, self.w.session
         w.shell.set_workspace("simulation")
+        w.shell.scenario.change(scenario="rigid-body")
         w.choose("Crate")
         source = (s.info, s.handle, s.project.manifest)
         start = s.world_of(w.named("Crate").id)[:3, 3].copy()
@@ -967,11 +1041,12 @@ class Preview(EditorCase):
         w.spin(0.1)
         self.assertGreater(w.shell.metrics.table.topLevelItemCount(), 5)
         self.assertIn("Contact force", [w.shell.metrics.table.topLevelItem(i).text(0) for i in range(5)])
+        w.trigger("forces")
+        self.assertTrue(w.shell.scenario.measures.isChecked())
         shown = w.shell.viewport.overlay.grab().toImage()
         self.shot("forces")
         w.trigger("forces")
         self.assertNotEqual(w.shell.viewport.overlay.grab().toImage(), shown, "forces are drawn over the scene")
-        w.trigger("forces")
         out = w.base / "run"  # the chosen kind of file adds its ending
         with mock.patch.object(QFileDialog, "getSaveFileName", return_value=(str(out), "Table (*.csv)")):
             w.trigger("export")

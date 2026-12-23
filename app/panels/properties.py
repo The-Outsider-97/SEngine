@@ -518,35 +518,6 @@ class ColliderSection(ComponentSection):
         self.store("Collider size", collider)
 
 
-class RunSection(Section):
-    def __init__(self, panel):
-        super().__init__("Run Settings")
-        self.panel = panel
-        self.duration = Number("Duration", 0.1, 120, 1, 0.5, True, " s")
-        self.duration.edited.connect(lambda v: self.change(duration=v))
-        self.row("Duration", self.duration)
-        self.rate = Choice("Fixed step")
-        self.rate.chosen.connect(lambda v: self.change(rate=v))
-        self.row("Fixed step", self.rate)
-        self.reset = Choice("Reset behavior")
-        self.reset.chosen.connect(lambda v: self.change(reset=v))
-        self.row("Reset behavior", self.reset)
-
-    def change(self, **values):
-        try:
-            self.panel.session.configure_run(**values)
-        except EngineError as exc:
-            self.panel.session.noticed.emit("error", str(exc))
-
-    def refresh(self, _obj):
-        settings = self.panel.session.run_settings
-        self.duration.show_value(settings.duration)
-        self.rate.fill([(f"1/{r} s", r) for r in (30, 60, 120, 240)], settings.rate)
-        self.reset.fill([("Reset to initial state", "initial"), ("Reset and run again", "restart")], settings.reset)
-        for w in (self.duration, self.rate, self.reset):
-            w.setEnabled(self.panel.session.playing != "run")
-
-
 AXES = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0),
         "−X": (-1.0, 0.0, 0.0), "−Y": (0.0, -1.0, 0.0), "−Z": (0.0, 0.0, -1.0)}
 
@@ -803,9 +774,8 @@ class Properties(QScrollArea):
         self.body_ = BodySection(self)
         self.collider = ColliderSection(self)
         self.clip = ClipSection(self)
-        self.run = RunSection(self)
         for w in (self.empty, self.name, self.joint, self.reach, self.transform, self.limits, self.source, self.material,
-                  self.camera, self.light, self.spatial, self.body_, self.collider, self.clip, self.run):
+                  self.camera, self.light, self.spatial, self.body_, self.collider, self.clip):
             box.addWidget(w)
         box.addStretch(1)
         self.setWidget(body)
@@ -848,7 +818,6 @@ class Properties(QScrollArea):
             self.body_: solid and simulation,
             self.collider: solid and simulation,
             self.clip: session.info is not None and rigging,
-            self.run: session.info is not None and simulation,
         }
         for widget, on in shown.items():
             widget.setVisible(on)

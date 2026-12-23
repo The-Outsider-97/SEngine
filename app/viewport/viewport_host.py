@@ -2,6 +2,7 @@
 
 import logging
 import time
+from dataclasses import replace
 
 import moderngl
 import numpy as np
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import QWidget
 
 from ...domain.contracts.asset import Transform
 from ...geometry.placement import rigid_axes
+from ...simulation.acting import creature
 from ...simulation.solids import outline
 from ...utils.engine_errors import EngineError
 from ..shell import theme
@@ -24,6 +26,8 @@ from .selection import ground, resolve
 log = logging.getLogger("sengine.viewport")
 BOX = [(a, b) for a in range(8) for b in range(a) if bin(a ^ b).count("1") == 1]
 MIME = "application/x-sengine-asset"
+WATCHABLE = 0.15  # part of the view height that a model should fill before a run starts
+ROOM = 1.8  # how much of its surroundings the camera shows when it goes to a model
 
 
 def surface_format():
@@ -77,7 +81,7 @@ class Viewport(QOpenGLWidget):
         self.tool = SELECT
         self.space = "local"
         self.colliders = True
-        self.forces = True  # simulation: contacts, forces and joint measurements of the shown tick
+        self.forces = False  # simulation: contacts, forces and joint measurements of the shown tick
         self.isolate = True  # rigging shows the rig without its surroundings
         self.bones = True
         self.reaching = False  # rigging: the move handle poses the joints above an object
@@ -101,6 +105,54 @@ class Viewport(QOpenGLWidget):
         )
         for signal in (session.posed, session.selected, session.changed, session.playback):
             signal.connect(self.refresh)
+        self.follow = True  # simulation: stay with a model that travels
+        self.guided = None  # (row of the model's body, where it was when the camera last looked)
+        session.prepared.connect(self.approach)
+        session.posed.connect(self.go_along)
+
+    # ---- What a run is about ----
+
+    def approach(self):
+        """A run begins. Go to what moves, unless it can be seen well already, and stay with a model that travels."""
+        run, session = self.session.run, self.session
+        self.guided = None
+        if run is None or self.renderer is None or self.loaded is None:
+            return
+        moving = {oid for oid, part in zip(run.order, run.carrier) if part >= 0}
+        body = creature(session.info)
+        ids = set(session.subtree([body.id])) if body is not None else moving
+        matrices, hidden = session.frames()
+        box = self.renderer.bounds(matrices, ids, hidden) if ids else None
+        if box is None:
+            return
+        if not self.in_sight(*box):
+            self.camera = self.camera.frame(*box, self.width() / max(1, self.height())).zoom(ROOM)
+            self.view_changed.emit()
+        if body is not None:
+            row = run.order.index(body.id)
+            self.guided = row, matrices[row][:3, 3].copy()
+        self.refresh()
+
+    def in_sight(self, low, high):
+        """Whether a box is inside the view and large enough to watch."""
+        corners = np.array([[(high if c >> i & 1 else low)[i] for i in range(3)] for c in range(8)])
+        at, depth = self.camera.project(corners, self.width(), self.height())
+        inside = (depth > 0).all() and (at >= 0).all() and (at <= (self.width(), self.height())).all()
+        return bool(inside and np.ptp(at, axis=0).max() >= WATCHABLE * self.height())
+
+    def go_along(self):
+        """Move the camera as far as the model moved. What the operator did to the view stays."""
+        if self.guided is None:
+            return
+        row, was = self.guided
+        run = self.session.run
+        matrices, _ = self.session.frames()
+        if run is not None and self.session.workspace == "rigging" or row >= len(matrices):
+            return
+        now = matrices[row][:3, 3].copy()
+        if self.follow:
+            self.camera = replace(self.camera, target=tuple(map(float, np.add(self.camera.target, now - was))))
+        self.guided = (row, now) if run is not None else None
 
     def refresh(self):
         """Redraw the scene and what lies over it."""

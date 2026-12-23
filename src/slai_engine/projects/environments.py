@@ -144,6 +144,16 @@ def assemble(asset, definition, scene=None):
     return compiled, kind
 
 
+def alike(compiled, other):
+    """Whether two frozen environments differ in nothing but the revision of their scene.
+
+    An edit that was undone, or another colour, changes no solid. What was trained in one fits the other.
+    """
+    here, there = compiled.scene, other.scene
+    return other == compiled.model_copy(update={"scene": here.model_copy(
+        update={"revision": there.revision, "sha256": there.sha256})})
+
+
 class Environments:
     """Reads, writes and holds them. While this object lives, its environments can be used."""
 

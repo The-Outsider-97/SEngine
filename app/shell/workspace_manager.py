@@ -16,6 +16,7 @@ SCHEMA = {
     "saved": Pref(str, max_len=LONG),
     "geometry": Pref(str, max_len=LONG),
     **{f"layout.{name}": Pref(str, max_len=LONG) for name in WORKSPACES},
+    "layout.simulation.2": Pref(str, max_len=LONG),  # the Simulate panel came to the top
     "workspace": Pref(str, allowed=WORKSPACES),
     "slai_root": Pref(str, max_len=4096),
     "worker_python": Pref(str, max_len=4096),
@@ -26,6 +27,7 @@ SCHEMA = {
     "forces": Pref(bool),
     "bones": Pref(bool),
     "isolate": Pref(bool),
+    "follow": Pref(bool),
 }
 
 
@@ -80,10 +82,15 @@ class Preferences:
         self._set_project(identity, document=path)
 
     def run_settings(self, identity):
+        """What a project ran last. Settings from before there were actions keep all but their kind of test."""
+        kept = self._project(identity).get("run")
+        kept = dict(kept) if isinstance(kept, dict) else {}
+        if "action" not in kept:
+            kept["scenario"] = "auto"
         try:
-            return RunSettings.model_validate(self._project(identity).get("run", {}))
+            return RunSettings.model_validate(kept)
         except ValueError:
-            return RunSettings()
+            return RunSettings(scenario="auto")
 
     def set_run_settings(self, identity, settings):
         self._set_project(identity, run=settings.model_dump(mode="json"))
