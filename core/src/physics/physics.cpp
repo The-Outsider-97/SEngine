@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <map>
+#include <set>
 #include <sstream>
 namespace se {
 namespace {
@@ -37,11 +39,12 @@ Physics::Physics(const Scene &s, Id world, Config c)
         xml << "<body name='" << name(i) << "' pos='" << e.position
             << "' euler='" << e.rotation
             << (e.kinematic ? "' mocap='true'>" : "'>");
-        if (e.hinge)
-          xml << "<joint type='hinge' pos='" << e.anchor << "' axis='" << e.axis
-              << "' limited='true' range='" << -e.limit << " " << e.limit
+        if (e.joint())
+          xml << "<joint type='" << (e.hinge ? "hinge" : "slide") << "' pos='"
+              << e.anchor << "' axis='" << e.axis << "' damping='" << e.damping
+              << "' limited='true' range='" << e.low() << " " << e.limit
               << "'/>";
-        else if (e.mass)
+        else if (e.mass && !e.weld)
           xml << "<freejoint/>";
         if (e.shape != "none") {
           xml << "<geom name='" << name(i) << "' ";
@@ -60,14 +63,33 @@ Physics::Physics(const Scene &s, Id world, Config c)
       }
   };
   emit({});
-  xml << "</worldbody></mujoco>";
+  xml << "</worldbody>";
+  std::map<std::string, Id> named;
+  for (Id i = 0; i < s.size(); i++)
+    if (s[i].entity)
+      named[s[i].entity->instance] = i;
+  std::set<std::pair<Id, Id>> apart;
+  for (Id i = 0; i < s.size(); i++)
+    if (s[i].entity)
+      for (auto &other : s[i].entity->exclude) {
+        Id j = named.at(other);
+        apart.emplace(std::min(i, j), std::max(i, j));
+      }
+  if (!apart.empty()) {
+    xml << "<contact>";
+    for (auto [a, b] : apart)
+      xml << "<exclude body1='" << name(a) << "' body2='" << name(b) << "'/>";
+    xml << "</contact>";
+  }
+  xml << "</mujoco>";
   char err[1024] = {};
   std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)> spec(
       mj_parseXMLString(xml.str().c_str(), nullptr, err, sizeof err),
       mj_deleteSpec);
   if (!spec)
     throw Error(err);
-  model.reset(mj_compile(spec.get(), nullptr));
+  model.reset(mj_compile(spec.get(), nullptr),
+              [](const mjModel *m) { mj_deleteModel(const_cast<mjModel *>(m)); });
   if (!model)
     throw Error(mjs_getError(spec.get()));
   data.reset(mj_makeData(model.get()));
@@ -87,16 +109,14 @@ Physics::Physics(const Scene &s, Id world, Config c)
       }
     }
   for (Id i = 0; i < s.size(); i++)
-    if (s[i].entity && s[i].entity->hinge)
+    if (s[i].entity && s[i].entity->joint())
       data->qpos[model->jnt_qposadr[model->body_jntadr[bodies[i]]]] =
           s[i].entity->angle;
   mj_forward(model.get(), data.get());
 }
 Physics::Physics(const Physics &other, Id world)
-    : bodies(other.bodies), geoms(other.geoms), cfg(other.cfg) {
-  model.reset(mj_copyModel(nullptr, other.model.get()));
-  if (!model)
-    throw Error("physics allocation");
+    : model(other.model), bodies(other.bodies), geoms(other.geoms),
+      cfg(other.cfg) {
   data.reset(mj_makeData(model.get()));
   if (!data)
     throw Error("physics allocation");
@@ -148,9 +168,9 @@ void Physics::advance(const Scene &s, Id world,
   for (auto &v : drives) {
     auto &e = lookup(s, world, v.body);
     int j = m->body_jntadr[bodies[v.body.slot]];
-    if (!e.hinge || std::find(joints.begin(), joints.end(), j) != joints.end())
+    if (!e.joint() || std::find(joints.begin(), joints.end(), j) != joints.end())
       throw Error("invalid drive target");
-    if (!(std::abs(v.target) <= e.limit && v.stiffness >= 0 &&
+    if (!(v.target >= e.low() && v.target <= e.limit && v.stiffness >= 0 &&
           v.stiffness <= 1e6 && v.damping >= 0 && v.damping <= 1e6 &&
           v.torque >= 0 && v.torque <= 1e5))
       throw Error("invalid drive");
@@ -195,15 +215,16 @@ Snapshot Physics::observe(const Scene &s, Stamp stamp) {
       auto &e = *s[i].entity;
       Pose p{{stamp.world, i, s[i].generation}, e, local(e), {}};
       int b = bodies[i];
-      if (e.mass || e.kinematic) {
+      if (e.moves()) {
         double vel[6];
         mj_objectVelocity(m, d, mjOBJ_BODY, b, vel, 0);
         mju_copy3(p.velocity.data(), vel + 3);
-        if (e.hinge) {
+        if (e.joint()) {
           int j = m->body_jntadr[b], dof = m->jnt_dofadr[j];
           p.angle = d->qpos[m->jnt_qposadr[j]];
           p.rate = d->qvel[dof];
           p.effort = d->qfrc_applied[dof];
+          p.inertia = d->qM[m->dof_Madr[dof]];
         }
         int parent = m->body_parentid[b];
         double ip[3], iq[4], pos[3], q[4], r[9];
@@ -218,7 +239,7 @@ Snapshot Physics::observe(const Scene &s, Stamp stamp) {
       p.world = p.local;
       for (auto parent = e.parent; parent;) {
         auto &a = *s[parent->slot].entity;
-        if (a.mass || a.kinematic) {
+        if (a.moves()) {
           int k = bodies[parent->slot];
           Matrix mat{};
           mat[15] = 1;
@@ -260,6 +281,22 @@ Snapshot Physics::observe(const Scene &s, Stamp stamp) {
           {trigger ? "trigger.enter" : "contact.enter", a, b, stamp.tick});
     }
   active = std::move(now);
+  return out;
+}
+std::vector<Contact> Physics::contacts() const {
+  auto m = model.get();
+  auto d = data.get();
+  std::vector<Contact> out;
+  for (int i = 0; i < d->ncon; i++) {
+    auto &c = d->contact[i];
+    double wrench[6]; // force, then torque, in the frame of the contact
+    mj_contactForce(m, d, i, wrench);
+    Contact v{{}, {}, {}, geoms.at(c.geom[0]), geoms.at(c.geom[1])};
+    std::copy_n(c.pos, 3, v.point.data());
+    std::copy_n(c.frame, 3, v.normal.data());
+    mju_mulMatTVec3(v.force.data(), c.frame, wrench);
+    out.push_back(v);
+  }
   return out;
 }
 std::optional<Hit> Physics::ray(Vec o, Vec dir) const {

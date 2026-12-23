@@ -9,6 +9,8 @@ from .fields import Choice, Number, note
 ABOUT = {
     "rigid-body": "Pushes every dynamic body once. The seed sets direction and strength.",
     "rig-motion": "Plays the active animation clip. Animated colliders push dynamic bodies.",
+    "articulated": "Joints of the rig are physical. Motors follow the active clip or hold the pose, as far as gravity "
+                   "and contacts let them. Without motors the joints swing freely.",
 }
 
 
@@ -32,6 +34,10 @@ class Scenario(QWidget):
         self.gravity.edited.connect(lambda v: self.change(gravity=v))
         form.addRow("Seed", self.seed)
         form.addRow("Gravity", self.gravity)
+        self.motors = Choice("Motors")
+        self.motors.chosen.connect(lambda v: self.change(motors=v))
+        form.addRow("Motors", self.motors)
+        self.form = form
         box.addLayout(form)
         self.about = note()
         box.addWidget(self.about)
@@ -48,9 +54,12 @@ class Scenario(QWidget):
 
     def refresh(self):
         settings = self.session.run_settings
-        self.kind.fill([("Rigid-body test", "rigid-body"), ("Rig motion", "rig-motion")], settings.scenario)
+        self.kind.fill([("Rigid-body test", "rigid-body"), ("Rig motion", "rig-motion"),
+                        ("Physical joints", "articulated")], settings.scenario)
         self.seed.show_value(settings.seed)
         self.gravity.show_value(settings.gravity)
+        self.motors.fill([("Follow the clip", "follow"), ("Off", "off")], settings.motors)
+        self.form.setRowVisible(self.motors, settings.scenario == "articulated")
         self.about.setText(ABOUT[settings.scenario])
-        for w in (self.kind, self.seed, self.gravity):
+        for w in (self.kind, self.seed, self.gravity, self.motors):
             w.setEnabled(self.session.info is not None and self.session.playing != "run")

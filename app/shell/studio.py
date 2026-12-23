@@ -13,17 +13,20 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from ... import bootstrap
 from ...api.endpoints.jobs import Lab
-from ...domain.contracts.environment import DropParameters, ReachParameters
+from ...domain.contracts.behavior import Bindings
+from ...domain.contracts.environment import AuthoredParameters, DropParameters, ReachParameters, task_key
 from ...domain.contracts.training import FIXED_SEEDS, HELD_OUT_SEEDS, TrainingSpec
+from ...experiments import evidence
 from ...experiments.evidence import Evidence
 from ...games.game_project import GameProject
 from ...games.play_session import Play
 from ...integrations.slai.client import State
 from ...settings import load_settings
 from ...simulation.recording import Recording, goal_line, poses, record, solids
-from ...simulation.tasks import TASKS
-from ...training.model_registry import Registry
+from ...simulation.tasks import environment_of, task_type
+from ...training.model_registry import Registry, across
 from ...utils.engine_errors import EngineError, classify
+from .workbench import KEPT, Workbench
 
 log = logging.getLogger("sengine.studio")
 TITLES = {"arm-reach": "Robot arm: reach the target", "drop-target": "Falling ball: land on the line"}
@@ -48,6 +51,17 @@ class View:
     played: object = None
 
 
+@dataclass
+class Series:
+    """Training jobs that differ only in the seed of the learner."""
+
+    name: str
+    spec: object
+    count: int
+    models: list
+    result: str = ""
+
+
 class Round(QObject):
     """One live round. Its native world lives on the studio's background thread."""
 
@@ -59,10 +73,11 @@ class Round(QObject):
         super().__init__(studio)
         self.studio, self.lab, self.parameters, self.seed = studio, studio.lab, parameters, seed
         self.driver, self.policy, self.speed = driver, policy, speed
-        self.environment = TASKS[parameters.task].environment
+        self.environment = environment_of(parameters)
         self.state = "starting"  # running, paused, thinking, finished, failed, closed
         self.message = ""
         self.view = self.solids = self.goal = self.advice = None
+        self.play_kind = task_type(parameters)  # an edited environment does not change a running round
         self.held = []
         self.play = self.job = None
         self.busy = self.asked = False
@@ -95,6 +110,8 @@ class Round(QObject):
         self.studio.pool.submit(execute)
 
     def _start(self):
+        if self.parameters.task == "authored":  # the finished round refers to it
+            self.lab.keep(self.play_kind.plan.compiled)
         if self.driver == "policy":
             self.job = self.lab.policy(*self.policy)
         self.play = Play(self.parameters, self.seed, self.driver, self.job)
@@ -124,8 +141,7 @@ class Round(QObject):
         return self._look(blocked)
 
     def _advise(self):
-        worker = self.lab.worker("simulation.study")
-        return Play.advise(worker, self.play.question())
+        return self.lab.advise(self.play)
 
     def _accept(self, advice):
         self.play.commit(advice, self.lab.worker("simulation.study"))
@@ -248,10 +264,12 @@ class Studio(QObject):
     listed = Signal()  # saved policies, experiments or rounds
     staged = Signal()  # another recording to show
     played = Signal()  # round started, moved or ended
-    _poked = Signal(str)
+    _poked = Signal(str, object)
     _ready = Signal(object, object, object)
     _checked = Signal(object, object, object)
     _watched = Signal(object, object, object)
+    _finished = Signal(object, object, object, object)
+    _granted = Signal(object, bool, object)
 
     def __init__(self, session):
         super().__init__(session)
@@ -261,7 +279,11 @@ class Studio(QObject):
         self._poked.connect(self._progress, Qt.ConnectionType.QueuedConnection)
         self._ready.connect(self._loaded, Qt.ConnectionType.QueuedConnection)
         self._checked.connect(self._answer, Qt.ConnectionType.QueuedConnection)
+        self._granted.connect(self._permission, Qt.ConnectionType.QueuedConnection)
         self._watched.connect(self._show_watched, Qt.ConnectionType.QueuedConnection)
+        self._finished.connect(self._finish, Qt.ConnectionType.QueuedConnection)
+        self.bench = Workbench(self)
+        session.changed.connect(self.bench.scene_changed)
         self._clear()
 
     def _clear(self):
@@ -269,11 +291,13 @@ class Studio(QObject):
         self.task = "arm-reach"
         self.parameters = {"arm-reach": ReachParameters(), "drop-target": DropParameters()}
         self.learning = {k: TrainingSpec.preset(p) for k, p in self.parameters.items()}
+        self.bench.clear()
         self.policies, self.experiments, self.damaged = [], [], []
         self.best_round = self.rounds = None
         self.allowed = False
         self._seen = {}
         self._order = 0
+        self.series = None  # training jobs that repeat each other from different seeds
 
     # ---- Project ----
 
@@ -287,12 +311,15 @@ class Studio(QObject):
             return bootstrap.make_worker(project, load_settings(project=project.root, **session.options), link.root,
                                          link.python, link.state, link.key, lab=True, training=training)
 
-        allowed = load_settings(project=project.root, **session.options).training.enabled
+        training = load_settings(project=project.root, **session.options).training
+        allowed = training.enabled
         try:
-            self.lab = Lab(project, make, training=allowed)
+            self.lab = Lab(project, make, training=allowed, lanes=training.lanes)
         except EngineError as exc:
             session.noticed.emit("error", f"Policies, experiments and rounds: {exc}")
         self.allowed = allowed
+        if self.lab is not None:
+            self.bench.load()
         self.reload()
         self.show_start()
         self.changed.emit()
@@ -343,33 +370,125 @@ class Studio(QObject):
             return f"SLAI worker is not configured. {missing}"
         if self.lab.busy():
             return "Another job is running."
-        return None
+        return self.unplayable()
+
+    def unplayable(self):
+        """The reason why the chosen task cannot be used at all, or None."""
+        if self.lab is None:
+            return "Open a project first."
+        return self.bench.state(self.task)
 
     # ---- Settings ----
 
     @property
     def current(self):
-        return self.parameters[self.task]
+        """The parameters of the chosen task, or None while its environment cannot be used."""
+        return self.parameters.get(self.task)
+
+    @property
+    def kind(self):
+        """The parameter contract of the chosen task."""
+        return type(self.current) if self.current is not None else AuthoredParameters
 
     @property
     def environment(self):
-        return TASKS[self.task].environment
+        return environment_of(self.current) if self.current is not None else None
+
+    @property
+    def taught(self):
+        """Learner and budget for the chosen task."""
+        return self.learning.get(self.task) or self.learning["arm-reach"]
+
+    def tasks(self):
+        """(title, name) of everything that can be chosen.
+
+        Names are those of the built-in tasks, the identity of a definition of this project, or the key
+        of an earlier version of an environment that saved policies were trained in.
+        """
+        out = [(title, name) for name, title in TITLES.items()]
+        if self.lab is None:
+            return out
+        rows = sorted(self.bench.rows.items(), key=lambda r: r[1].name.lower())
+        out += [(d.name, name) for name, d in rows]
+        now = {kind.plan.compiled.key for kind in self.bench.kinds.values()}
+        used = {p.latest.spec.parameters.environment for p in self.policies if p.latest.spec.parameters.task == "authored"}
+        return out + [(f"{c.definition.name} (version {c.key[:6]})", c.key) for c in self.lab.environments.all()
+                      if c.key in used - now or c.key == self.task]
+
+    def title(self, parameters):
+        """What a task is called in lists of results."""
+        if parameters.task != "authored":
+            return TITLES[parameters.task]
+        try:
+            return task_type(parameters).plan.compiled.definition.name
+        except EngineError:
+            return "Environment that is not in this project"
 
     def choose(self, task):
-        if task != self.task:
-            self.task = task
-            self.show_start()
+        if task == self.task:
+            return
+        self.task = task
+        if task in self.bench.rows:
+            self.bench.freeze(task)
+        elif task not in self.parameters:
+            self.adopt(task, self.lab.environments.get(task))
+        self.show_start()
+        self.changed.emit()
+
+    def leave(self, task):
+        """A definition was removed."""
+        for held in (self.parameters, self.learning):
+            held.pop(task, None)
+        if self.task == task:
+            self.choose("arm-reach")
+
+    def unready(self, task):
+        self.parameters.pop(task, None)
+        if task == self.task:
             self.changed.emit()
+
+    def adopt(self, task, compiled, before=None):
+        """Use a frozen environment under `task`. Tuned physics and keys carry over from its last version."""
+        old, spec = self.parameters.get(task), self.learning.get(task)
+        kept = {k: getattr(old, k) for k in KEPT} if old is not None else {}
+        now = self.parameters[task] = compiled.parameters(**kept)
+        self.learning[task] = spec.model_copy(update={"parameters": now}) if spec else TrainingSpec.preset(now)
+        earlier = [before] if before is not None else [
+            c for c in self.lab.environments.all() if c.definition.id == compiled.definition.id]
+        self._carry_keys(compiled, [c for c in earlier if c.key != compiled.key])
+        if task == self.task:
+            if old is None or old.environment != now.environment:
+                self.show_start()
+            self.changed.emit()
+
+    def _carry_keys(self, compiled, earlier):
+        game = self.lab.game
+        chosen = {b.task: b for b in game.game.bindings}
+        found = next((chosen[c.task] for c in earlier if c.task in chosen), None)
+        if found is None or compiled.task in chosen:
+            return
+        names = {a.name for a in environment_of(compiled.parameters()).actions}
+        keys = tuple(k for k in found.keys if k.action in names)
+        if keys:
+            self.guard("Keys", lambda: game.bind(Bindings(task=compiled.task, keys=keys)))
+
+    def _hold(self):
+        """Store the chosen environment, because a job is about to refer to it."""
+        kind = self.bench.kinds.get(self.task)
+        if kind is not None:
+            self.lab.keep(kind.plan.compiled)
 
     def tune(self, **values):
         """Change task parameters. They are shared by training, experiments and play."""
         base = self.current
+        if base is None:
+            return
         self.parameters[self.task] = type(base).model_validate({**base.model_dump(), **values})
         self.show_start()
         self.changed.emit()
 
     def teach(self, learner=None, budget=None):
-        spec = self.learning[self.task]
+        spec = self.taught
         self.learning[self.task] = TrainingSpec(
             parameters=spec.parameters, learner=type(spec.learner)(**{**spec.learner.model_dump(), **(learner or {})}),
             budget=type(spec.budget)(**{**spec.budget.model_dump(), **(budget or {})}))
@@ -378,12 +497,29 @@ class Studio(QObject):
     def allow(self, on):
         """The operator's permission to train. It lasts until the project closes."""
         self.end_round()  # a policy round uses the worker process that is replaced
-        try:
-            self.lab.allow_training(on)
+        lab = self.lab
+
+        def execute():
+            error = None
+            try:
+                lab.allow_training(on)
+            except EngineError as exc:
+                error = exc
+            try:
+                self._granted.emit(lab, on, error)
+            except RuntimeError:  # the window is gone
+                pass
+
+        self.pool.submit(execute)  # behind the end of that round
+
+    def _permission(self, lab, on, error):
+        if lab is not self.lab:
+            return
+        if error is None:
             self.allowed = on
             log.warning("training %s by the operator", "allowed" if on else "blocked")
-        except EngineError as exc:
-            self.session.noticed.emit("error", f"Training permission: {exc}")
+        else:
+            self.session.noticed.emit("error", f"Training permission: {error}")
         self.changed.emit()
 
     def guard(self, label, work):
@@ -403,39 +539,85 @@ class Studio(QObject):
     def runner(self):
         return self.lab.runner if self.lab else None
 
-    def train(self, name, start=None):
-        """Start learning from zero, or continue a saved version `(model, version)`."""
-        spec = self.learning[self.task].model_copy(update={"parameters": self.current})
+    def train(self, name, start=None, repeats=1):
+        """Start learning from zero, or continue a saved version `(model, version)`.
+
+        With `repeats` the same job runs again from the next seeds, and the spread is reported at the end.
+        """
+        job = self._train(name, start)
+        self.series = Series(name, self.trainer.spec, repeats, [job.model]) if job and repeats > 1 else None
+        return job
+
+    def _next(self):
+        """The job of a series ended. Start the next one, or say what all of them measured."""
+        series = self.series
+        if series is None:  # the project closed meanwhile
+            return
+        if self.lab.busy():  # the ended job is still letting go of the worker
+            QTimer.singleShot(50, self._next)
+            return
+        if self.trainer.progress.state != "finished" or self.trainer.model != series.models[-1]:
+            self.series = None  # stopped by the operator or by a failure
+            return
+        if len(series.models) == series.count:
+            def done(found):
+                series.result = str(found)
+                self.session.noticed.emit("info", series.result)
+                self.trained.emit()
+
+            registry = self.lab.registry
+            self._work("Repeats", lambda: across([registry.policy(m) for m in series.models]), done)
+            return
+        learner = series.spec.learner.model_copy(update={"seed": series.spec.learner.seed + len(series.models)})
+        job = self._train(f"{series.name}, seed {learner.seed}", spec=series.spec.model_copy(update={"learner": learner}))
+        if job is None:
+            self.series = None
+        else:
+            series.models.append(job.model)
+
+    def _train(self, name, start=None, spec=None):
+        if self.current is None:
+            return None
+        spec = spec or self.taught.model_copy(update={"parameters": self.current})
         model, version = start or (None, None)
-        job = self.guard("Training", lambda: self.lab.train(
-            spec, name, model=model, version=version, changed=lambda: self._poke("train")))
+        job = self.guard("Training", lambda: (self._hold(), self.lab.train(
+            spec, name, model=model, version=version, changed=self._poker("train")))[1])
         self.trained.emit()
         return job
 
     def experiment(self, spec, name):
-        job = self.guard("Experiment", lambda: self.lab.experiment(spec, name, changed=lambda: self._poke("test")))
+        job = self.guard("Experiment", lambda: (
+            self._hold(), self.lab.experiment(spec, name, changed=self._poker("test")))[1])
         self.tested.emit()
         return job
 
-    def _poke(self, what):
-        try:
-            self._poked.emit(what)
-        except RuntimeError:  # the window is gone
-            pass
+    def _poker(self, what):
+        """Tell the interface thread that a job of this lab moved. A job of a closed project is ignored."""
+        lab = self.lab
 
-    def _progress(self, what):
-        if self.lab is None:
+        def poke():
+            try:
+                self._poked.emit(what, lab)
+            except RuntimeError:  # the window is gone
+                pass
+
+        return poke
+
+    def _progress(self, what, lab):
+        if lab is None or lab is not self.lab or (self.trainer if what == "train" else self.runner) is None:
             return
         if what == "train":
             now = self.trainer.progress
             seen = self._seen.get("train")
-            marks = (self.trainer.id, now.state in ("finished", "stopped", "failed"), now.versions, now.best)
+            marks = (self.trainer.id, now.state in ("finished", "stopped", "timed-out", "failed"), now.versions, now.best)
             if marks != seen:
                 self._seen["train"] = marks
                 self.reload()
                 if marks[1] and (seen is None or not seen[1]):
                     level = "error" if now.state == "failed" else "info"
-                    self.session.noticed.emit(level, f"Training {now.state}. {now.message}".strip())
+                    self.session.noticed.emit(level, f"Training {now.state.replace('-', ' ')}. {now.message}".strip())
+                    if self.series is not None:
+                        QTimer.singleShot(0, self._next)
             if now.shown and now.shown != self._seen.get("shown"):
                 self._seen["shown"] = now.shown
                 step, split, seed, actions = now.shown
@@ -477,7 +659,7 @@ class Studio(QObject):
         root, project = self.lab.root, self.lab.project.manifest.project
 
         def work():
-            policies = Registry(root).policies()
+            policies = Registry(root, project).policies()
             experiments, bad = Evidence(root).all()
             return policies, experiments, [*(f"{p.name}: {v}" for p in policies for v in p.damaged), *bad], \
                 GameProject(root, project)
@@ -510,17 +692,26 @@ class Studio(QObject):
         return None
 
     def usable(self, task=None):
-        """Policies that were trained for a task."""
-        return [p for p in self.policies if p.latest.spec.parameters.task == (task or self.task)]
+        """Policies that were trained for the chosen task, or for one named by its key."""
+        if task is None:
+            if self.current is None:
+                return []
+            task = task_key(self.current)
+        return [p for p in self.policies if task_key(p.latest.spec.parameters) == task]
 
     # ---- Showing ----
 
     def show_episode(self, parameters, seed, actions, title):
         self._order += 1
-        self._read(self._order, lambda: record(parameters, seed, actions, title))
+        try:
+            held = task_type(parameters)  # an environment stays usable while someone holds it
+        except EngineError as exc:
+            self.session.noticed.emit("error", f"Replay: {exc}")
+            return
+        self._read(self._order, lambda held=held: record(parameters, seed, actions, title))
 
     def show_start(self):
-        if self.lab is not None:
+        if self.lab is not None and self.current is not None:
             self.show_episode(self.current, FIXED_SEEDS[0], (), "Start of an episode")
 
     def show_experiment(self, experiment):
@@ -533,7 +724,7 @@ class Studio(QObject):
                           f"Round with seed {played.score.seed}, {played.driver}")
 
     def reproduce(self, experiment, done):
-        """Repeat the recorded episode in this process and compare the final state."""
+        """Repeat the recorded episodes in this process and compare their trajectories."""
         lab = self.lab
 
         def execute():
@@ -587,10 +778,93 @@ class Studio(QObject):
         else:
             self.show_episode(*result)
 
+    # ---- Files ----
+
+    def _work(self, label, work, done, pool=None):
+        """Run `work` away from the window, then `done(result)` in it, if the project is still open."""
+        lab = self.lab
+
+        def finish(result, error):
+            if error is not None:
+                self.session.noticed.emit("error", f"{label}: {error}")
+            else:
+                done(result)
+
+        def execute():
+            result = error = None
+            try:
+                result = work()
+            except BaseException as exc:
+                error = classify(exc)
+                log.warning("%s: %s", label, error, exc_info=error.code == "internal")
+            try:
+                self._finished.emit(lab, finish, result, error)
+            except RuntimeError:  # the window is gone
+                pass
+
+        (pool or self.reader).submit(execute)
+
+    def _finish(self, lab, finish, result, error):
+        if lab is not None and lab is self.lab:
+            finish(result, error)
+
+    def _written(self, path):
+        self.session.noticed.emit("info", f"Exported {path.name}")
+
+    def export_policy(self, model, version, path):
+        """The weights leave the worker process, so this may start it."""
+        lab = self.lab
+
+        def work():
+            if path.exists():  # the operator agreed to replace it
+                path.unlink()
+            lab.export_policy(model, version, path)
+
+        self._work("Export policy", work, lambda _: self._written(path), self.pool)
+
+    def export_experiment(self, experiment, path):
+        lab = self.lab
+        self._work("Export experiment", lambda: evidence.export(experiment, lab.environments, path),
+                   lambda _: self._written(path))
+
+    def bring(self, path):
+        """Add an exported policy or experiment. Both are measured again before they are listed."""
+        lab = self.lab
+        self.session.noticed.emit("info", f"Measuring {path.name} again…")
+
+        def work():
+            if evidence.packaged(path):
+                return evidence.bring(lab.root, lab.environments, path)[::-1]
+            made = lab.import_policy(path)
+            text = f"{made.exact} of {made.episodes} episodes repeated exactly"
+            if made.equivalent:
+                text += f", {made.equivalent} within tolerance on another build"
+            return text if made.confirmed else f"{text}, so only the results measured here count", made.record
+
+        def done(found):
+            self.session.noticed.emit("info", f"Imported {found[1].name}. {found[0]}.")
+            self.reload()
+            self.changed.emit()
+
+        self._work("Import", work, done, self.pool)
+
+    def prune(self, model, keep):
+        """Delete versions that nothing refers to."""
+        lab = self.lab
+
+        def done(gone):
+            self.session.noticed.emit("info", f"Deleted {len(gone)} versions." if gone else "No version can be deleted.")
+            self.reload()
+
+        self._work("Clean up", lambda: lab.prune(model, keep), done, self.pool)
+
     # ---- Play ----
 
     def bindings(self, task=None):
-        return self.lab.game.bindings(task or self.task) if self.lab else None
+        """Keys of the chosen task, or of one named by its key."""
+        if self.lab is None or task is None and self.current is None:
+            return None
+        return self.lab.game.bindings(task or task_key(self.current))
 
     def bind(self, bindings):
         ok = self.guard("Keys", lambda: (self.lab.game.bind(bindings), True))
@@ -598,10 +872,10 @@ class Studio(QObject):
         return ok is not None
 
     def start_round(self, seed, driver, policy=None, speed=None):
-        if self.lab is None:
+        if self.unplayable():
             return None
         self.end_round()
-        self.round = Round(self, self.current, seed, driver, policy, speed or SPEEDS[self.task])
+        self.round = Round(self, self.current, seed, driver, policy, speed or SPEEDS.get(self.task, 1.0))
         self.round.changed.connect(self._round_changed)
         self.played.emit()
         return self.round

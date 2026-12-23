@@ -1,19 +1,22 @@
 """One recorded physics run of a compiled document. It never writes to the document."""
 
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from hashlib import sha256
 from time import perf_counter_ns
 
 import numpy as np
 
 from .. import _native as native
-from ..domain.contracts.asset import Collider
 from ..domain.contracts.simulation import RunSettings
 from ..geometry.tessellation import euler
 from ..rigging.animation import Player, clip_of
 from ..utils.engine_errors import EngineError
+from .solids import outline
 
-RECORD_LIMIT = 256 << 20
+RECORD_LIMIT = 256 << 20  # bytes of recorded poses and measurements
+EVENT_LIMIT = 100_000  # recorded contacts. Later ones are only counted
+POINT_LIMIT = 500_000  # recorded contact points, 40 bytes each. Later ticks only count them
+TICK_BYTES = 480  # one tick beside its poses
 PUSH_SECONDS = 0.2
 PUSH = (10.0, 18.0)  # metres per second squared
 
@@ -38,45 +41,6 @@ class Tick:
     kinetic: float
     potential: float
     step_ns: int
-
-
-def outline(asset, obj):
-    """The collider an object will use, or None. Raises when it cannot be built."""
-    component = obj.component
-    if component is None or component.body is None and component.collider is None:
-        return None
-    collider = component.collider or Collider(type="box")
-    if collider.type == "none":
-        if component.body is not None:
-            raise EngineError("validation", reason="body_shape")
-        return None
-    points = asset.buffers[obj.id][0] if obj.id in asset.buffers else None
-    if points is None and (collider.size is None or collider.type == "convex"):
-        raise EngineError("validation", reason="body_mesh")
-    lo, hi = (points.min(0), points.max(0)) if points is not None else (np.zeros(3),) * 2
-    center = np.array(collider.center) if collider.center else (lo + hi) / 2
-    size = np.array(collider.size) if collider.size else np.maximum(hi - lo, 0.002)
-    if collider.type == "sphere":
-        size = np.full(3, size.max())
-    hull = None
-    if collider.type == "convex":
-        hull = _hull(points)
-        center = np.zeros(3)
-    return collider.type, center, size, hull
-
-
-def _hull(points):
-    """Extreme points in evenly spread directions. Exact when the mesh is small."""
-    points = np.unique(points, axis=0)
-    if len(points) <= 256:
-        return points
-    n = np.arange(240) + 0.5
-    polar, turn = np.arccos(1 - 2 * n / 240), np.pi * (1 + 5**0.5) * n
-    rays = np.stack(
-        (np.cos(turn) * np.sin(polar), np.sin(turn) * np.sin(polar), np.cos(polar)), 1
-    )
-    rays = np.concatenate((rays, np.eye(3), -np.eye(3)))
-    return points[np.unique((points @ rays.T).argmax(0))]
 
 
 def _rigid(matrix):
@@ -105,9 +69,9 @@ class Run:
         self.unposed = np.linalg.inv(still) @ self.rest
         self._build(info, clip)
         self.total = settings.ticks
-        if self.total * max(1, len(self.parts)) * 128 > RECORD_LIMIT:
+        if self.total * (max(1, len(self.parts)) * 128 + TICK_BYTES) > RECORD_LIMIT:
             raise EngineError("capability", reason="run_length")
-        self.frames, self.stats, self.events = [], [], []
+        self.frames, self.stats, self.events, self.missed = [], [], [], 0
         self.reset()
 
     def _build(self, info, clip):
@@ -147,6 +111,7 @@ class Run:
         config.dt, config.seed = self.settings.dt, self.settings.seed
         config.gravity = (0.0, 0.0, self.settings.gravity)
         self.world = native.Runtime(config)
+        self.joints = []  # parts with a physical joint
         edits, offsets = [], []
         # With a clip, bodies start where the clip starts.
         start = self.player.evaluate(0)[0] @ self.unposed
@@ -175,6 +140,7 @@ class Run:
             offsets.append(offset)
         self.handles = self.world.apply(self.world.snapshot().stamp, edits)
         self.names = {h.slot: p.object for h, p in zip(self.handles, parts)}
+        self.moves = [p.object in dynamic for p in parts]
         self.parts = tuple(parts)
         self.offsets = np.array(offsets)
         self.unoffset = np.linalg.inv(self.offsets)
@@ -203,47 +169,98 @@ class Run:
     @property
     def tick(self):
         """Last simulated tick."""
-        return len(self.frames) - 1
+        return max(0, len(self.frames) - 1)
 
     @property
     def finished(self):
         return self.tick >= self.total
 
+    def _matrices(self, snapshot):
+        return snapshot.matrices().reshape(-1, 4, 4)
+
     def _record(self, snapshot, elapsed):
-        self.frames.append(snapshot.matrices().reshape(-1, 4, 4))
+        """Publish a tick. Readers on other threads see it complete or not at all."""
+        frame = self._matrices(snapshot)
+        frame.setflags(write=False)
+        self.trail.update(frame.tobytes())
+        self._touches()
         s = snapshot.stats
-        self.stats.append(Tick(s.contacts, s.depth, s.kinetic, s.potential, elapsed))
+        now = Tick(s.contacts, s.depth, s.kinetic, s.potential, elapsed)
+        self.stats.append(now)
+        self.peak = Tick(*map(max, zip(astuple(now), astuple(self.peak)))) if self.peak else now
+        self.busy += elapsed
         for e in snapshot.events:
-            self.events.append((e.tick, e.kind, self.names[e.a.slot], self.names[e.b.slot]))
+            if len(self.events) < EVENT_LIMIT:
+                self.events.append((e.tick, e.kind, self.names[e.a.slot], self.names[e.b.slot]))
+            else:
+                self.missed += 1
+        self.frames.append(frame)
+
+    def _touches(self):
+        """Contact points of this tick: rows of point, normal and force, and the two parts of each."""
+        rows, pairs = self.world.contacts()
+        self.trail.update(rows.tobytes())
+        slots = {h.slot: i for i, h in enumerate(self.handles)}
+        self.recorded += len(rows)
+        if len(rows):
+            self.hardest = max(self.hardest, float(np.linalg.norm(rows[:, 6:], axis=1).max()))
+        self.points.append((rows.astype(np.float32), np.array(
+            [(slots[a.slot], slots[b.slot]) for a, b in pairs], np.int16).reshape(-1, 2))
+            if self.recorded <= POINT_LIMIT else None)
+
+    def touching(self, tick):
+        """Contacts of a recorded tick as (point, force on the second part, first part, second part).
+
+        The second part is one that moves. None when the recording holds no points for this tick.
+        """
+        if self.points[tick] is None:
+            return None
+        rows, pairs = self.points[tick]
+        return [(r[:3], r[6:], int(a), int(b)) if self.moves[b] else (r[:3], -r[6:], int(b), int(a))
+                for r, (a, b) in zip(rows, pairs)]
+
+    def pushed(self, tick):
+        """Forces that the scenario applied to reach this tick, as (part, force)."""
+        if not tick or (tick - 1) * self.settings.dt >= PUSH_SECONDS:
+            return []
+        slots = {h.slot: i for i, h in enumerate(self.handles)}
+        return [(slots[f.body.slot], np.array(f.newtons)) for f in self.pushes]
+
+    def joint(self, tick, oid):
+        """Measured joint values exist only where joints are physical."""
+        return None
 
     def reset(self):
         """Back to tick zero with the same seed, so the same run follows."""
         self.world.stop()
         self.world.start()
-        self.frames.clear()
-        self.stats.clear()
-        self.events.clear()
+        self.frames, self.stats, self.events, self.missed = [], [], [], 0
+        self.points, self.recorded, self.hardest = [], 0, 0.0
+        self.trail, self.peak, self.busy = sha256(), None, 0
         self._record(self.world.snapshot(), 0)
+
+    def _commands(self, tick):
+        """Forces, kinematic motions and joint drives of the next tick."""
+        forces = self.pushes if tick * self.settings.dt < PUSH_SECONDS else []
+        motions = []
+        if self.player.clip:
+            time = min((tick + 1) * self.settings.dt, self.player.duration)
+            pose = self.player.evaluate(time)[0] @ self.unposed
+            motions = [
+                native.Motion(h, tuple(_rigid(pose[row] @ offset).flat))
+                for h, part, row, offset in zip(self.handles, self.parts, self.rows, self.offsets)
+                if part.kinematic
+            ]
+        return forces, motions, []
 
     def advance(self, count=1):
         """Simulate up to `count` ticks. Returns how many ran."""
         done = 0
         while done < count and not self.finished:
             tick = self.tick
-            forces = self.pushes if tick * self.settings.dt < PUSH_SECONDS else []
-            motions = []
-            if self.player.clip:
-                time = min((tick + 1) * self.settings.dt, self.player.duration)
-                pose = self.player.evaluate(time)[0] @ self.unposed
-                motions = [
-                    native.Motion(h, tuple(_rigid(pose[row] @ offset).flat))
-                    for h, part, row, offset in zip(
-                        self.handles, self.parts, self.rows, self.offsets
-                    )
-                    if part.kinematic
-                ]
+            commands = self._commands(tick)
             began = perf_counter_ns()
-            snapshot = self.world.step(self.world.snapshot().stamp, 1, forces, motions)
+            snapshot = self.world.step(self.world.snapshot().stamp, 1, *commands)
             self._record(snapshot, perf_counter_ns() - began)
             done += 1
         return done
@@ -270,7 +287,7 @@ class Run:
 
     def digest(self):
         """Equal for equal trajectories, so a repeated run can be compared."""
-        return sha256(np.array(self.frames).tobytes()).hexdigest()
+        return self.trail.copy().hexdigest()
 
     def close(self):
         self.world.stop()

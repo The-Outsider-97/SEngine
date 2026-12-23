@@ -1,1 +1,0 @@
-"""Bounded event subscription interface."""

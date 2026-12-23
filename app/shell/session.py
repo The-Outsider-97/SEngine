@@ -20,7 +20,7 @@ from ...api.contracts.requests import Distance
 from ...api.endpoints.documents import Documents
 from ...commands.dispatcher import authorize
 from ...domain.contracts.asset import (
-    Animate, Assign, EditMaterial, Merge, Rename, Reparent, SetComponent, Source, Transform,
+    Animate, Assign, EditMaterial, Merge, Remove, Rename, Reparent, SetComponent, Source, Transform,
 )
 from ...domain.contracts.rig import Rig
 from ...domain.contracts.simulation import RunSettings
@@ -28,10 +28,11 @@ from ...domain.contracts.world import metres
 from ...integrations.slai.client import State
 from ...projects.persistence import head
 from ...projects.project_manager import Project
+from ...rigging import kinematics
 from ...rigging.animation import Player, clip_of
 from ...rigging.rig_editor import pose_joint
 from ...settings import load_settings
-from ...simulation.run import Run
+from ...simulation.live import LiveRun
 from ...utils.engine_errors import EngineError, classify
 from ...utils.engine_helpers import atomic_write, digest, project_path
 from .studio import Studio
@@ -39,13 +40,20 @@ from .studio import Studio
 log = logging.getLogger("sengine.editor")
 
 
+QUEUE = 64  # waiting operations. More would hide what the operator is really doing
+
+
 @dataclass
 class Job:
+    """One operation and the project and document it was asked for."""
+
     label: str
     work: object
     done: object = None
     failed: object = None
     quiet: bool = False
+    scope: object = None
+    sheet: object = None
     result: object = None
     error: object = None
 
@@ -82,6 +90,7 @@ class Session(QObject):
     noticed = Signal(str, str)  # level, text
     files = Signal()
     _finished = Signal(object)
+    _built = Signal(object, object)  # a run that is ready, or the reason why it is not
 
     def __init__(self, prefs, connection=Connection(), options=None):
         super().__init__()
@@ -89,8 +98,11 @@ class Session(QObject):
         self.options = options or {}
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sengine-editor")
         self._finished.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
+        self._built.connect(self._run_ready, Qt.ConnectionType.QueuedConnection)
+        self.building = self._then = None  # a run in preparation and what to do with it
         self.queue = []
-        self.project = self.documents = self.worker = None
+        self.project = self.documents = None
+        self.scope = object()  # replaced whenever a project opens or closes
         self.epoch = self.line_ = 0
         self.run_settings = RunSettings()
         self._clear()
@@ -105,7 +117,13 @@ class Session(QObject):
         self._last_state = None
         self.studio = Studio(self)
 
+    @property
+    def worker(self):
+        """The document worker of the open project. It never outlives its project here."""
+        return self.documents.worker if self.documents else None
+
     def _clear(self):
+        self.sheet = object()  # replaced whenever another document is shown
         self.handle = self.info = self.asset = self.path = self.saved = None
         self.pending = 0
         self.assets = {}
@@ -121,17 +139,27 @@ class Session(QObject):
         self.run_tick = 0
         self.workspace = getattr(self, "workspace", "scene")
         self._posing = self._good = None
+        self.pace, self._pacing, self._edge = None, [0.0, 0.0], True
 
     # ---- Background work ----
 
-    def submit(self, label, work, done=None, failed=None, quiet=False, stale=None):
-        job = Job(label, work, done, failed, quiet)
+    def submit(self, label, work, done=None, failed=None, quiet=False, stale=None, sheet=False, cleanup=False):
+        """Run `work` behind everything that was asked for before.
+
+        `work` must hold the objects it needs. It may not look them up here, because the operator
+        can open another project meanwhile. `done` and `failed` are left out when that happened,
+        and with `sheet` also when another document is shown. `cleanup` runs whatever happens.
+        """
+        if len(self.queue) >= QUEUE and not cleanup:
+            self.noticed.emit("warning", f"{label}: wait until the queued operations have finished.")
+            return None
+        job = Job(label, work, done, failed, quiet, self.scope, self.sheet if sheet else None)
         self.queue.append(job)
         epoch = self.epoch
 
         def execute():
             try:
-                if epoch != self.epoch or stale is not None and stale():
+                if not cleanup and (epoch != self.epoch or stale is not None and stale()):
                     raise EngineError("cancel")
                 job.result = work()
             except BaseException as exc:  # delivered to the interface, never dropped
@@ -145,7 +173,10 @@ class Session(QObject):
     def _deliver(self, job):
         if job in self.queue:
             self.queue.remove(job)
-        if job.error is not None:
+        if job.scope is not self.scope or job.sheet is not None and job.sheet is not self.sheet:
+            if job.error is None or job.error.code != "cancel":
+                log.info("%s: its project or document is no longer shown. %s", job.label, job.error or "")
+        elif job.error is not None:
             level = "info" if job.error.code == "cancel" else "error"
             text = f"{job.label}: {job.error}"
             log.log(logging.INFO if level == "info" else logging.ERROR, "%s", text)
@@ -170,7 +201,7 @@ class Session(QObject):
         self.epoch += 1
         if self.worker:
             self.worker.cancel()
-            self.submit("Restart SLAI worker", self._renew, quiet=True)
+            self.submit("Restart SLAI worker", self._renewal(), quiet=True)
 
     def _watch(self):
         state = self.worker_state()
@@ -198,30 +229,31 @@ class Session(QObject):
             State.FAILED: ("error", "failed"),
         }.get(self.worker.state, ("off", "not started"))
 
-    def _make_worker(self):
-        settings = load_settings(project=self.project.root, **self.options)
+    def _make_worker(self, project):
+        settings = load_settings(project=project.root, **self.options)
         link = self.link
         return bootstrap.make_worker(
-            self.project, settings, link.root, link.python, link.state, link.key, edit_documents=True
+            project, settings, link.root, link.python, link.state, link.key, edit_documents=True
         )
 
-    def _renew(self):
-        """Replace the worker after a failure or cancel. Undo history stays."""
-        if self.project is None:
-            return
-        old = self.worker
-        worker = self._make_worker()
-        if old is not None:
+    def _renewal(self):
+        """Work that replaces the worker after a failure or cancel. Undo history stays."""
+        project, documents = self.project, self.documents
+
+        def work():
+            worker = self._make_worker(project)
             try:
-                old.stop()
+                documents.worker.stop()
             except EngineError as exc:
                 log.warning("previous worker: %s", exc)
-        self.worker = self.documents.worker = worker
-        worker.start()
+            documents.replace(worker)
+            worker.start()
+
+        return work
 
     def restart_worker(self):
         if self.project:
-            self.submit("Restart SLAI worker", self._renew,
+            self.submit("Restart SLAI worker", self._renewal(),
                         lambda _: self.noticed.emit("info", "SLAI worker is ready."))
 
     def configure(self, link):
@@ -229,10 +261,18 @@ class Session(QObject):
         self.connection.emit()
         self.studio.changed.emit()
         if self.project and not link.missing():
-            self.submit("Start SLAI worker", self._renew, lambda _: self._resume_document())
+            self.submit("Start SLAI worker", self._renewal(), lambda _: self._resume_document())
+
+    def unconnected(self):
+        """Say what is missing when SLAI cannot start. Every document goes through it."""
+        missing = self.link.missing()
+        if missing:
+            self.noticed.emit("error", f"SGEO files open through SLAI, which is not connected yet. {missing} "
+                              "See Project > SLAI connection.")
+        return bool(missing)
 
     def _resume_document(self):
-        if self.asset is None and self.prefs_document():
+        if self.asset is None and not self.queue and self.prefs_document():
             self.open_document(self.prefs_document())
 
     # ---- Project ----
@@ -256,15 +296,20 @@ class Session(QObject):
     def open_project(self, root, document=None):
         self.close_project()
         root = Path(root)
+        project = None
         try:
-            self.project = Project(root)
-            self.project.validate()
-            self.worker = self._make_worker()
+            project = Project(root)
+            project.validate()
+            documents = Documents(self._make_worker(project))
         except (EngineError, OSError) as exc:
-            self.project = None
+            if project is not None:
+                project.close()
             self.noticed.emit("error", f"Open project: {classify(exc)}")
             return False
-        self.documents = Documents(self.worker)
+        self.scope = object()
+        self.project, self.documents = project, documents
+        # An edit of the project that just closed may still be publishing. This runs behind it.
+        self.submit("Read project", project.refresh, quiet=True, cleanup=True)
         self.prefs.remember(self.project.root)
         log.info("opened project %s", self.project.root)
         self.run_settings = self.prefs.run_settings(self.project.manifest.project)
@@ -293,20 +338,23 @@ class Session(QObject):
         self.stop()
         self.epoch += 1
         documents, project, end_jobs = self.documents, self.project, self.studio.release()
+        documents.closed = True  # nothing that still waits may start another process
         if self.queue:
-            self.worker.cancel()
-        self.project = self.documents = self.worker = None
+            documents.worker.cancel()
+        self.project = self.documents = None
+        self.scope = object()
         self._clear()
 
         def work():
             try:
                 end_jobs()
-                documents.close()
             finally:
-                project.close()
+                try:
+                    documents.close()
+                finally:
+                    project.close()
 
-        # A fresh epoch is captured here, so earlier queued work is skipped but this runs.
-        self.submit("Close project", work, quiet=True)
+        self.submit("Close project", work, quiet=True, cleanup=True)
         self.opened.emit()
         self.changed.emit()
         self.history.emit()
@@ -338,17 +386,16 @@ class Session(QObject):
     def editable(self):
         return self.asset is not None and self.playing != "run" and self.documents is not None
 
-    def _open(self, path, trust=True):
+    def _open(self, project, documents, path, trust=True):
         """Prefer the newest checkpoint of the same document over the file."""
-        documents = self.documents
-        data = documents.read(project_path(self.project.root, path, file=True))
+        data = documents.read(project_path(project.root, path, file=True))
         info = documents.inspect_bytes(data)
-        latest = head(self.project.validate(), info.document)
+        latest = head(project.validate(), info.document)
         recovered = False
         if latest is None:
             latest = documents.inspect_file(path, adopt=True)
         elif latest.reference.sha256 != info.sha256:
-            known = {h.reference.sha256 for h in self.project.manifest.artifacts}
+            known = {h.reference.sha256 for h in project.manifest.artifacts}
             if trust and info.sha256 not in known and info.sha256 != self.prefs.saved(info.document):
                 raise EngineError("conflict", reason="file_diverged")
             recovered = True
@@ -356,16 +403,17 @@ class Session(QObject):
         return path, latest, asset, info.sha256, recovered
 
     def open_document(self, path, trust=True):
+        if self.unconnected():
+            return
         self.stop()
+        project, documents = self.project, self.documents
 
         def done(result):
             path, handle, asset, saved, recovered = result
-            keep = self.project
-            history_worker = self.documents
             self._clear()
-            assert keep is self.project and history_worker is self.documents
             self.path, self.handle, self.asset, self.saved = path, handle, asset, saved
             self.info = asset.info
+            documents.show(asset.info.document)
             self._remember(asset)
             self.clip_id = asset.info.rig.active if asset.info.rig else None
             self.prefs.set_document(self.project.manifest.project, path)
@@ -381,17 +429,20 @@ class Session(QObject):
             if error.reason == "file_diverged":
                 self.diverged.emit(path)
 
-        self.submit(f"Open {path}", lambda: self._open(path, trust), done, failed)
+        self.submit(f"Open {path}", lambda: self._open(project, documents, path, trust), done, failed)
 
     diverged = Signal(str)
 
     def open_copy(self, source, name, path):
         """Open bytes as a new document with its own identity, stored at `path`."""
+        if self.unconnected():
+            return
+        documents = self.documents
 
         def work():
-            handle = self.documents.copy(source, name, approved=True)
-            sha = self.documents.save(handle, path, approved=True)
-            asset, _ = self.documents.compile(handle)
+            handle = documents.copy(source, name, approved=True)
+            sha = documents.save(handle, path, approved=True)
+            documents.compile(handle)
             return path, sha
 
         self.submit(f"Create {path}", work, lambda r: (self.files.emit(), self.open_document(r[0])))
@@ -415,8 +466,10 @@ class Session(QObject):
     def _commit(self, label, work, done):
         """Queue one publication. Later ones assume it, so a failure drops them too."""
         line = self.line_
+        if self.submit(label, work, done, self._revert, stale=lambda: line != self.line_, sheet=True) is None:
+            return False
         self.pending += 1
-        self.submit(label, work, done, self._revert, stale=lambda: line != self.line_)
+        return True
 
     def _revert(self, _error):
         """Return to the last verified revision, or follow what was published anyway."""
@@ -459,25 +512,32 @@ class Session(QObject):
         if self.run is not None:
             self.discard_run()
         predicted = predict(self.info, changes)
+        documents, now = self.documents, self._head()
 
         def work():
-            handle = self.documents.edit(self.handle_now(), changes, approved=True, merge=merge)
-            return handle, self.documents.latest[1]
+            handle = documents.edit(now(), changes, approved=True, merge=merge)
+            return handle, documents.latest[1]
 
         def done(result):
             self._settle(result)
             if select is not None:
                 self.select(select)
 
-        self._commit(label, work, done)
+        if not self._commit(label, work, done):
+            return False
         if predicted is not None:
             self._show(predicted)
         self.history.emit()
         return True
 
     def handle_now(self):
-        """Newest checkpoint when the queued commit actually runs."""
-        return head(self.project.validate(), self.handle.reference.artifact_id)
+        """Newest checkpoint of the shown document."""
+        return self._head()()
+
+    def _head(self):
+        """The same for queued work: it stays with this project and document."""
+        project, document = self.project, self.handle.reference.artifact_id
+        return lambda: head(project.validate(), document)
 
     def _travel(self, label, stack_name, action):
         stack = getattr(self.documents.history, stack_name) if self.documents else []
@@ -486,7 +546,13 @@ class Session(QObject):
         if self.run is not None:
             self.discard_run()
         target = stack[-1][1].reference.sha256 if not self.pending else None
-        self._commit(label, lambda: (action(approved=True), self.documents.latest[1]), self._settle)
+        documents, document = self.documents, self.handle.reference.artifact_id
+
+        def work():
+            return action(approved=True, document=document), documents.latest[1]
+
+        if not self._commit(label, work, self._settle):
+            return
         if target in self.assets:
             self.asset = self.assets[target]
             self._show(self.asset.info)
@@ -507,10 +573,10 @@ class Session(QObject):
             return
         target = path or self.path
         expected = self.saved if target == self.path else None
+        documents, now = self.documents, self._head()
 
         def work():
-            handle = self.handle_now()
-            return target, self.documents.save(handle, target, expected=expected, approved=True)
+            return target, documents.save(now(), target, expected=expected, approved=True)
 
         def done(result):
             self.path, self.saved = result
@@ -521,7 +587,41 @@ class Session(QObject):
             self.history.emit()
             self.files.emit()
 
-        self.submit(f"Save {target}", work, done)
+        self.submit(f"Save {target}", work, done, sheet=True)
+
+    def keep_part(self, path):
+        """Store the selection with its joints, bodies and clips as an asset that any scene can place again."""
+        roots = self.roots(self.selection)
+        if not roots or not self.editable:
+            return
+        kept = set(self.subtree(roots))
+        # Each step names only the topmost object to delete, because that takes its whole branch.
+        above = {o.id: o.parent for o in self.info.objects}
+        gone = [oid for oid, parent in above.items() if oid not in kept and (parent is None or parent in kept)]
+        worlds, rows = self.worlds()[0], {o.id: i for i, o in enumerate(self.info.objects)}
+        targets = {oid: worlds[rows[oid]].copy() for oid in roots}
+        origin = targets[roots[0]][:3, 3].copy()
+        unit = metres(1, self.info.unit)
+        moves = []
+        for oid, world in targets.items():
+            world[:3, 3] = (world[:3, 3] - origin) / unit
+            moves.append(Transform(op="transform", id=oid, value=flat(world)))
+        changes = (*(Reparent(op="reparent", id=oid, value=None) for oid in roots if above[oid] is not None),
+                   *(Remove(op="remove", id=oid) for oid in gone), *moves)
+        project, documents, now = self.project, self.documents, self._head()
+        name = self.object(roots[0]).name[:255] or "Part"
+
+        def work():
+            handle = documents.copy(project.resolve(now()), name, approved=True)
+            documents.edit(handle, changes, approved=True)
+            handle = head(project.validate(), handle.reference.artifact_id)
+            documents.save(handle, path, approved=True)
+
+        def done(_):
+            self.files.emit()
+            self.noticed.emit("info", f"Saved {path}. Drag it into a scene to use it again.")
+
+        self.submit(f"Save {path}", work, done, sheet=True)
 
     def place(self, data, name, position=(0.0, 0.0, 0.0), parent=None, label=None):
         """Add a copy of an SGEO file to the scene. `position` is in metres."""
@@ -696,6 +796,32 @@ class Session(QObject):
             self.preview()
         return done
 
+    def chain(self, oid):
+        """Joints that can bring an object somewhere, nearest first."""
+        return kinematics.chain(self.info, self.info.rig, oid) if self.info else ()
+
+    def reach(self, oid, point):
+        """(joint values, miss in metres) that bring an object to a point of the world. Nothing is shown yet."""
+        return kinematics.reach(self._player(), self.time, self.worlds()[2], self.chain(oid), oid, point)
+
+    def set_joints(self, label, values):
+        """Pose several joints in one step, like `set_joint`."""
+        clip = self.clip if self.workspace == "rigging" else None
+        self.joints = {}  # compare with what the document says, not with the preview
+        shown, rig = self.worlds()[2], self.info.rig
+        try:
+            for oid, value in values.items():
+                if abs(shown.get(oid, np.inf) - value) > 1e-9:
+                    rig = pose_joint(rig, clip_of(rig, clip.id) if clip else None, oid, self.time, value)
+        except EngineError as exc:
+            self.preview()
+            self.noticed.emit("warning", f"{label}: {exc}")
+            return False
+        done = rig != self.info.rig and self.edit(label, [Animate(op="animate", value=rig)])
+        if not done:
+            self.preview()
+        return done
+
     def preview(self, overrides=None, joints=None):
         """Show uncommitted local matrices (document units) or joint values."""
         self.overrides = overrides or {}
@@ -748,15 +874,16 @@ class Session(QObject):
             if not count:
                 return
             self._debt -= count * self.run.settings.dt
-            try:
-                if self.run_tick < self.run.tick:  # replaying what is recorded
-                    self.run_tick = min(self.run.tick, self.run_tick + count)
-                else:
-                    self.run.advance(count)
-                    self.run_tick = self.run.tick
-            except Exception as exc:  # a native failure stops the preview, not the editor
-                self._run_failed(exc)
+            if self.run.error is not None:  # a native failure stops the preview, not the editor
+                self._run_failed(self.run.error)
                 return
+            # Shown time follows the clock. A scene that is too slow for it runs slower, it does not pile up.
+            wanted = min(self.run.total, self.run_tick + count)
+            self._edge = wanted >= self.run.tick  # not a replay of older ticks
+            self.run.want(max(wanted, self.run.tick))
+            shown = min(wanted, self.run.tick)
+            self._paced(elapsed, shown - self.run_tick)
+            self.run_tick = shown
             if self.run_tick >= self.run.total:
                 self.playing = None
                 self.clock.stop()
@@ -774,39 +901,63 @@ class Session(QObject):
         log.error("simulation: %s", error, exc_info=exc if error.code == "internal" else None)
         self.noticed.emit("error", f"Simulation: {error}")
 
-    def _prepare_run(self):
+    def _paced(self, seconds, ticks):
+        """Measured speed of the preview over about half a second. 1 is real time."""
+        self._pacing[0] += seconds
+        self._pacing[1] += ticks * self.run.settings.dt
+        if self._pacing[0] >= 0.5:
+            self.pace, self._pacing = self._pacing[1] / self._pacing[0], [0.0, 0.0]
+
+    def _prepare_run(self, then):
+        """Whether a run is there. Otherwise build one on its own thread and call `then` afterwards."""
         if self.run is not None:
             return True
         if self.asset is None or self.pending:
             self.noticed.emit("info", "Wait for the current edit to finish.")
             return False
-        try:
-            self.run = Run(self.asset, self.run_settings)
-        except Exception as exc:
-            self.run = None
-            self._run_failed(exc)
-            return False
-        self.run_tick = 0
+        self._then = then
+        if self.building is None:
+            self.building = LiveRun(self.asset, self.run_settings, self._built.emit)
+            self.playback.emit()
+        return False
+
+    def _run_ready(self, live, error):
+        if live is not self.building:  # cancelled meanwhile
+            live.close()
+            return
+        self.building, then, self._then = None, self._then, None
+        if error is not None:
+            self._run_failed(error)
+            return
+        self.run, self.run_tick = live, 0
         for part in self.run.parts:
             if part.shape == "convex" and len(self.asset.buffers[part.object][0]) > len(part.hull):
                 log.info("convex collider of %s uses %d support points",
                          self.object(part.object).name, len(part.hull))
-        return True
+        self.playback.emit()
+        self.posed.emit()
+        if then is not None:
+            then()
 
     def play_run(self):
-        if self._prepare_run():
+        if self._prepare_run(self.play_run):
             if self.run_tick >= self.run.total:
                 self.run_tick = 0
             self.playing = "run"
             self._start_clock()
 
     def pause(self):
+        if self.playing == "run" and self.run is not None and not self.run.error:
+            newest = self.run.hold()
+            if self._edge:
+                self.run_tick = newest
+        self._then = None
         self.playing = None
         self._start_clock()
         self.posed.emit()
 
     def step_run(self):
-        if not self._prepare_run():
+        if not self._prepare_run(self.step_run):
             return
         self.playing = None
         try:
@@ -841,6 +992,9 @@ class Session(QObject):
             self.play_run()
 
     def discard_run(self):
+        if self.building is not None:
+            self.building.close()
+            self.building = self._then = None
         if self.run is not None:
             self.run.close()
             self.run = None
@@ -871,9 +1025,11 @@ class Session(QObject):
         """Distance between two points in metres, computed by SLAI's SpatialAgent."""
         body = Distance(op="spatial.distance", source=tuple(map(float, a)), target=tuple(map(float, b)))
 
+        documents = self.documents
+
         def work():
-            self.documents._start()
-            return self.worker.call(body)
+            documents._start()
+            return documents.worker.call(body)
 
         self.submit("Measure distance", work, lambda r: done(r.distance, r.agent))
 

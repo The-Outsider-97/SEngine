@@ -9,12 +9,12 @@ from PySide6.QtWidgets import (
 )
 
 from ...domain.contracts.asset import (
-    Animate, Assign, Body, Camera, Collider, Component, EditMaterial, Light, Rename, Reparent, SetComponent,
+    Animate, Assign, Body, Collider, Component, EditMaterial, Rename, Reparent, SetComponent,
     Transform,
 )
 from ...geometry.placement import compose, decompose
 from ...rigging import rig_editor
-from ...simulation.run import outline
+from ...simulation.solids import outline
 from ...utils.engine_errors import EngineError
 from ..shell import theme
 from ..shell.session import edit_rig, flat
@@ -679,6 +679,36 @@ class LimitSection(Section):
         self.panel.joint.change("Joint limit", **{side: value / self.scale})
 
 
+class ReachSection(Section):
+    """Inverse kinematics by numbers. The Reach tool does the same with the move handle."""
+
+    def __init__(self, panel):
+        super().__init__("Reach")
+        self.panel = panel
+        self.at = Vector("Reach", decimals=3, step=0.01)
+        self.at.edited.connect(self.move)
+        self.row("Position (m)", self.at)
+        self.text = note()
+        self.form.addRow(self.text)
+
+    def refresh(self, obj):
+        session = self.panel.session
+        world = session.world_of(obj.id)
+        if world is not None:
+            self.at.show_value(world[:3, 3])
+        self.at.setEnabled(session.editable and session.playing is None)
+        names = [session.object(j.object).name for j in session.chain(obj.id)]
+        self.text.setText(f"Origin in the world. Moves {', '.join(names)} inside their limits.")
+
+    def move(self, *_):
+        session, oid = self.panel.session, self.panel.object.id
+        values, miss = session.reach(oid, self.at.exact())
+        if miss > 0.001:
+            session.noticed.emit("warning", f"Reach: the closest pose is {miss * 1000:.0f} mm away from that point.")
+        if not session.set_joints("Reach", values):
+            self.refresh(self.panel.object)
+
+
 class ClipSection(Section):
     def __init__(self, panel):
         super().__init__("Animation clip")
@@ -766,6 +796,7 @@ class Properties(QScrollArea):
         self.transform = TransformSection(self)
         self.joint = JointSection(self)
         self.limits = LimitSection(self)
+        self.reach = ReachSection(self)
         self.source = SourceSection(self)
         self.material = MaterialSection(self)
         self.camera = CameraSection(self)
@@ -775,7 +806,7 @@ class Properties(QScrollArea):
         self.collider = ColliderSection(self)
         self.clip = ClipSection(self)
         self.run = RunSection(self)
-        for w in (self.empty, self.name, self.joint, self.transform, self.limits, self.source, self.material,
+        for w in (self.empty, self.name, self.joint, self.reach, self.transform, self.limits, self.source, self.material,
                   self.camera, self.light, self.spatial, self.body_, self.collider, self.clip, self.run):
             box.addWidget(w)
         box.addStretch(1)
@@ -791,6 +822,8 @@ class Properties(QScrollArea):
             self.transform.refresh(self.object)
             if self.session.workspace == "rigging":
                 self.joint.refresh(self.object)
+                if self.reach.isVisible():
+                    self.reach.refresh(self.object)
 
     def refresh(self):
         session = self.session
@@ -807,6 +840,7 @@ class Properties(QScrollArea):
             self.name: obj is not None,
             self.transform: obj is not None,
             self.joint: obj is not None and rigging,
+            self.reach: obj is not None and rigging and bool(session.chain(obj.id)),
             self.limits: joint is not None and rigging and joint.kind != "fixed",
             self.source: obj is not None and not simulation,
             self.material: obj is not None and scene and not (c and (c.camera or c.light)),

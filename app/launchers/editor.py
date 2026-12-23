@@ -17,10 +17,39 @@ def require_toolkit():
         raise EngineError("capability", reason="editor_toolkit") from exc
 
 
+def installed(folder, environment=None):
+    """The SLAI connection of the documented installation, as far as it can be told without a guess.
+
+    `editor`, `worker` and `SLAI` lie side by side. A key counts only when it is the only one,
+    because the records of Governance belong to one key.
+    """
+    environment = Path(environment or sys.prefix)
+    base = environment.parent
+    python = base / "worker" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    found = {}
+    if environment.name == "editor" and python.is_file() and (base / "SLAI" / "src").is_dir():
+        found = dict(slai_root=base / "SLAI", worker_python=python)
+    keys = [p for p in (folder / "governance.key", *sorted((folder / "keys").glob("*.key"))) if p.is_file()]
+    if len(keys) == 1:
+        found["key_file"] = keys[0]
+    return found
+
+
+def connection(prefs, link):
+    """Each path from the command line, else as saved while it still exists, else as installed."""
+    found, paths = installed(prefs.folder), []
+    for name in ("slai_root", "worker_python", "key_file", "state_dir"):
+        saved = Path(prefs.get(name)) if prefs.get(name) else None
+        if saved is not None and name in found and not saved.exists():
+            saved = None
+        paths.append(link.get(name) or saved or found.get(name))
+    return paths
+
+
 def compose(folder, link, options=None):
     """Build the window on one preference folder. Returns (application, window)."""
     from PySide6.QtCore import QLocale
-    from PySide6.QtGui import QIcon, QSurfaceFormat
+    from PySide6.QtGui import QSurfaceFormat
     from PySide6.QtWidgets import QApplication
 
     from ..panels.console import Feed
@@ -33,11 +62,7 @@ def compose(folder, link, options=None):
     prefs = Preferences(folder)
     if prefs.store.recovered:
         logging.getLogger("sengine.editor").warning("%s", prefs.store.recovered)
-    paths = []
-    for name in ("slai_root", "worker_python", "key_file", "state_dir"):
-        saved = prefs.get(name)
-        paths.append(link.get(name) or (Path(saved) if saved else None))
-    root, python, key, state = paths
+    root, python, key, state = connection(prefs, link)
     if QApplication.instance() is None:
         QSurfaceFormat.setDefaultFormat(surface_format())
         if sys.platform == "win32":
@@ -52,8 +77,7 @@ def compose(folder, link, options=None):
     feed = Feed()
     logging.getLogger("sengine").addHandler(feed)
     session = Session(prefs, Connection(root, python, key, state), options)
-    icon = QIcon(str(Path(__file__).parents[1] / "resources" / "sengine.svg"))
-    window = Shell(session, prefs, feed, icon)
+    window = Shell(session, prefs, feed, theme.logo())
     geometry = prefs.layout("geometry")
     if not (geometry and window.restoreGeometry(geometry)):
         area = app.primaryScreen().availableGeometry()
@@ -68,7 +92,7 @@ def start(worker_options, options):
     from ..._logging.logger import LoggingSettings, configure_logging, get_logger, shutdown_logging
     from ...settings import load_settings
 
-    project = options.pop("project")
+    project, game = options.pop("project"), options.pop("play", None)
     settings = load_settings(**options)
     folder = Path.home() / ".sengine" / "editor"
     configure_logging(LoggingSettings(level=logging.WARNING, console=False, queue=False,
@@ -79,7 +103,8 @@ def start(worker_options, options):
     app, window = compose(folder, link, options)
     window.show()
     if project is not None:
-        window.session.open_project(project)
+        if window.session.open_project(project) and game is not None:
+            window.play_environment(game)
     try:
         return app.exec()
     finally:

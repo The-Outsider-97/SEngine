@@ -7,12 +7,12 @@ A listed operation still needs its capability, which the worker proves by using 
 from dataclasses import dataclass
 
 from .requests import (
-    Analysis, Control, Distance, Document, LearningRestore, LearningSave, LearningStart, LearningStatus, LearningStep,
-    Rollout, Sampling, Study,
+    Analysis, Control, Distance, Document, EnvironmentPart, LearningExport, LearningImport, LearningRestore, LearningSave,
+    LearningStart, LearningStatus, LearningStep, LearningStore, Open, Rollout, Sampling, Study,
 )
 from .responses import (
-    AnalysisResult, Authorised, Decisions, DocumentResult, Health, LearnerState, Measurement, Prediction, Saved,
-    StudyResult,
+    AnalysisResult, Authorised, Decisions, DocumentResult, EnvironmentState, Health, LearnerState, Measurement, Package, Prediction,
+    Saved, Stored, StudyResult,
 )
 
 VERSION = 1
@@ -51,6 +51,9 @@ def listed(*rows):
 
 SERVICES = listed(
     Service("health", "health", "GovernanceAgent", Control, Health, EVERY, "none, reads state only"),
+    Service("capability.open", "governance", "GovernanceAgent", Open, Health, LABS, GATE, NATIVE, 120),
+    Service("environment.load", "governance", "SEngine environments", EnvironmentPart, EnvironmentState, LABS,
+            "healthy Governance gate and the digest of the whole environment", NATIVE),
     Service("spatial.distance", "spatial.distance", "SpatialAgent", Distance, Measurement, EVERY, GATE),
     Service("simulation.rollout", "simulation.rollout", "SimulationAgent", Rollout, Prediction, EVERY, GATE, NATIVE),
     *(Service(f"sgeo.{name}", f"sgeo.{name}", "SGEO services", Document, DocumentResult,
@@ -68,6 +71,12 @@ SERVICES = listed(
     Service("learning.restore", "learning.evaluate", "LearningAgent", LearningRestore, Saved, LABS, GRANT, LEARN),
     *(Service(f"learning.{name}", "learning.evaluate", "LearningAgent", LearningStatus, LearnerState, LABS, GRANT, LEARN)
       for name in ("status", "stop", "abort")),
+    Service("learning.versions", "learning.evaluate", "SLAI checkpoints", LearningStore, Stored, LABS, GATE, LEARN),
+    Service("learning.export", "learning.evaluate", "SLAI checkpoints", LearningExport, Package, LABS, GATE, LEARN),
+    Service("learning.prune", "learning.train", "SLAI checkpoints", LearningStore, Stored, frozenset((TRAIN,)), GATE,
+            LEARN),
+    Service("learning.import", "learning.train", "SLAI checkpoints", LearningImport, Stored, frozenset((TRAIN,)),
+            GATE, LEARN),
 )
 
 

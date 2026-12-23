@@ -60,15 +60,15 @@ class Foundation(unittest.TestCase):
             loader.load_global_config(self.user, cache_ttl=float("nan"))
 
     def test_precedence(self):
-        self.write("simulation: {step_seconds: 0.1}\nengine: {log_level: ERROR, units: cm}")
-        self.write("simulation: {step_seconds: 0.2}\nengine: {units: mm}", self.project)
+        self.write("simulation: {step_seconds: 0.01}\nengine: {log_level: ERROR, units: cm}")
+        self.write("simulation: {step_seconds: 0.02}\nengine: {units: mm}", self.project)
         kwargs = dict(user=self.user, project=self.root, environ={})
-        self.assertEqual(load_settings(**kwargs).simulation.step_seconds, 0.2)
-        kwargs["environ"] = {"SENGINE_LOG_LEVEL": "WARNING", "SENGINE_STEP_SECONDS": "0.3"}
-        self.assertEqual(load_settings(**kwargs).simulation.step_seconds, 0.3)
-        result = load_settings(**kwargs, step_seconds="0.4", log_level="DEBUG")
+        self.assertEqual(load_settings(**kwargs).simulation.step_seconds, 0.02)
+        kwargs["environ"] = {"SENGINE_LOG_LEVEL": "WARNING", "SENGINE_STEP_SECONDS": "0.03"}
+        self.assertEqual(load_settings(**kwargs).simulation.step_seconds, 0.03)
+        result = load_settings(**kwargs, step_seconds="0.04", log_level="DEBUG")
         self.assertEqual((result.simulation.step_seconds, result.engine.log_level, result.engine.units),
-                         (0.4, "DEBUG", "mm"))
+                         (0.04, "DEBUG", "mm"))
 
     def test_policy(self):
         for text in ("security: {max_workers: 64}", "training: {workers: 8}",
@@ -81,8 +81,9 @@ class Foundation(unittest.TestCase):
     def test_validation(self):
         for text in ("engine: {units: ft}", "engine: {unknown: true}", "security: {max_workers: true}",
                      "training: {workers: 5}", "training: {enabled: 1}", "engine: {cache_root: recovery/x}",
-                     "simulation: {step_seconds: 0}", "simulation: {step_seconds: '0.1'}",
-                     "security: {timeout_seconds: .inf}", "simulation: {step_seconds: .nan}",
+                     "simulation: {step_seconds: 0}", "simulation: {step_seconds: 0.06}", "physics: {backend: disabled}",
+                     "training: {lanes: 0}", "training: {lanes: 49}", "simulation: {step_seconds: '0.1'}",
+                     "security: {timeout_seconds: .inf}", "security: {start_seconds: 0}", "simulation: {step_seconds: .nan}",
                      "training: {enabled: yes}", "rendering: {backend: fake}", "extra: {}"):
             with self.subTest(text=text), self.assertRaises(EngineError) as caught:
                 self.write(text)
@@ -202,10 +203,12 @@ class Foundation(unittest.TestCase):
             self.assertEqual(out.returncode, 2)
             self.assertFalse(json.loads(out.stderr)["ok"])
             self.assertNotIn("secret", out.stderr)
-        self.write("physics: {backend: jolt}")
-        out = self.run_cli("--user", self.user)
-        self.assertEqual(out.returncode, 3)
-        self.assertEqual(json.loads(out.stderr)["error"]["code"], "capability")
+        for name, backend in (("physics", "jolt"), ("rendering", "bgfx")):
+            self.write(f"{name}: {{backend: {backend}}}")
+            out = self.run_cli("--user", self.user)
+            self.assertEqual(out.returncode, 3)
+            error = json.loads(out.stderr)["error"]
+            self.assertEqual((error["code"], error["details"]["reason"]), ("capability", name + "_backend"))
 
     def test_isolation(self):
         subprocess.run([sys.executable, "-c", """
@@ -504,7 +507,7 @@ assert not {'src','PySide6','PyQt5','slai_engine.editor','slai_engine_worker','s
     def test_settings_diagnostic_layers(self):
         self.write("training: {workers: 7}")
         for kwargs, source, reason in (
-                ({"user": self.user}, "user", "worker_limit"),
+                ({"user": self.user}, "user", "retired_workers"),
                 ({"environ": {"SENGINE_LOG_LEVEL": "secret"}}, "environment", "schema"),
                 ({"step_seconds": -1}, "cli", "schema")):
             with self.assertRaises(EngineError) as caught:

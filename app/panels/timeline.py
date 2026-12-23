@@ -32,7 +32,7 @@ def spacing(span, width, target=95):
 def ruler(p, span, x0, x1, y, above=True):
     """Draw labelled ticks from 0 to span seconds between x0 and x1."""
     step, parts = spacing(span, x1 - x0)
-    p.setPen(QPen(QColor("#8b9aa7"), 1))
+    p.setPen(QPen(QColor(theme.MUTED), 1))
     p.drawLine(QPointF(x0, y), QPointF(x1, y))
     count = int(np.floor(span / step * parts + 1e-6))
     digits = 1 if step >= 0.1 else 3
@@ -40,7 +40,7 @@ def ruler(p, span, x0, x1, y, above=True):
         x = x0 + (x1 - x0) * i * step / parts / span
         major = i % parts == 0
         reach = 14 if major else 7
-        p.setPen(QPen(QColor("#a9b6c1" if major else "#5f6f7c"), 1))
+        p.setPen(QPen(QColor(theme.MUTED if major else theme.DIM), 1))
         p.drawLine(QPointF(x, y), QPointF(x, y - reach if above else y + reach))
         if major:
             p.setPen(QColor(theme.TEXT))
@@ -137,11 +137,11 @@ class Tracks(QWidget):
             y = RULER + ROW * r
             chosen = oid in session.selection
             if chosen:
-                p.fillRect(QRectF(0, y, names, ROW), QColor("#223340"))
-                p.fillRect(QRectF(names, y, w - names, ROW), QColor("#1f5255"))
+                p.fillRect(QRectF(0, y, names, ROW), QColor(theme.HEADER))
+                p.fillRect(QRectF(names, y, w - names, ROW), QColor(theme.SELECT))
             p.setPen(QPen(QColor(theme.LINE), 1))
             p.drawLine(QPointF(0, y + ROW), QPointF(w, y + ROW))
-            p.setPen(QPen(QColor("#2b3a46"), 1))
+            p.setPen(QPen(QColor(theme.BORDER), 1))
             p.drawLine(QPointF(self.x_of(0), y + ROW / 2), QPointF(self.x_of(self.span()), y + ROW / 2))
             if not detail:
                 name = "down" if oid in self.open else "right"
@@ -163,8 +163,8 @@ class Tracks(QWidget):
         p.drawRect(QRectF(x - 6, RULER - 20, 12, 12))
         for x, y, t, k in self.spots():
             on = (t, k) in self.chosen
-            p.setPen(QPen(QColor("#0d1620"), 1))
-            p.setBrush(QColor(theme.AMBER if on else "#eef3f6"))
+            p.setPen(QPen(QColor(theme.WINDOW), 1))
+            p.setBrush(QColor(theme.ACCENT if on else theme.TEXT))
             s = 7 if on else 6
             p.drawPolygon(QPolygonF([QPointF(x, y - s), QPointF(x + s, y), QPointF(x, y + s), QPointF(x - s, y)]))
 
@@ -463,7 +463,7 @@ class Scrubber(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         run, y = self.session.run, 24
         ruler(p, self.span(), self.x_of(0), self.x_of(self.span()), y, above=False)
-        p.setPen(QPen(QColor("#a9b6c1"), 1))
+        p.setPen(QPen(QColor(theme.MUTED), 1))
         for x in (self.x_of(0), self.x_of(self.span())):
             p.drawLine(QPointF(x, y - 6), QPointF(x, y + 14))
         at = 0.0
@@ -472,7 +472,7 @@ class Scrubber(QWidget):
             p.drawLine(QPointF(self.x_of(0), y), QPointF(self.x_of(run.time(run.tick)), y))
             for tick, kind, *_ in run.events:
                 if kind.endswith("enter"):
-                    p.setPen(QPen(QColor(theme.AMBER), 2))
+                    p.setPen(QPen(QColor(theme.MARK), 2))
                     x = self.x_of(run.time(tick))
                     p.drawLine(QPointF(x, y - 9), QPointF(x, y - 3))
             at = run.time(self.session.run_tick)
@@ -547,11 +547,15 @@ class Replay(QWidget):
         self.step.setEnabled(ready and (run is None or session.run_tick < run.total))
         self.first.setEnabled(run is not None)
         self.last.setEnabled(run is not None)
-        if run is None:
+        if session.building is not None:
+            text = "Preparing the physics"
+        elif run is None:
             text = "Nothing recorded yet"
         elif session.run_tick < run.tick:
             text = f"Replay of tick {session.run_tick} of {run.tick}"
         else:
             text = f"Tick {run.tick} of {run.total}"
+            if session.playing == "run" and session.pace is not None and session.pace < 0.9:
+                text += f", {session.pace:.2f} × real time"
         self.hint.setText(text)
         self.scrubber.update()

@@ -5,14 +5,19 @@ module owns the job: who may use it, for how long, for which environment, and th
 reward belongs to the decision that caused it.
 """
 
+import base64
 import logging
 import secrets
+import shutil
+import time
 from collections import Counter
 from pathlib import Path
 
-from slai_engine.api.contracts.responses import Authorised, Choice, Decisions, LearnerState, Saved
+from slai_engine.api.contracts.responses import (
+    Authorised, Choice, Decisions, LearnerState, Package, Saved, Stored,
+)
 from slai_engine.domain.contracts.training import Checkpoint, PolicyRef, Update
-from slai_engine.simulation.tasks import TASKS
+from slai_engine.simulation.tasks import environment_of
 from slai_engine.utils import host
 from slai_engine.utils.engine_errors import EngineError
 from slai_engine.utils.engine_helpers import canonical_bytes, digest
@@ -20,7 +25,11 @@ from slai_engine.utils.engine_helpers import canonical_bytes, digest
 log = logging.getLogger("sengine.worker")
 GRANT_SECONDS = 600
 KEEP = 64  # versions listed in one reply
-QUOTA = 256  # versions of one policy
+QUOTA = 256  # versions of one policy, incomplete ones included
+STORE = 256 * 2**20  # bytes of one policy
+ARCHIVE = 42_000  # bytes of one exported version, so that it fits a frame
+IDLE = 10.0  # a longer silence between two requests counts as a pause of the host
+SESSION = 20_000  # episodes that one evaluation session may start
 
 
 class Unusable(Exception):
@@ -43,6 +52,21 @@ class Job:
         self.rejected = Counter()
         self.grant = self.grant_id = self.expires = None
         self.dataset = f"native-{body.job.hex}"
+        self.started = Counter()  # episodes by mode
+        self.active, self.seen = 0.0, time.monotonic()
+        budget = body.spec.budget
+        self.quota = {"train": budget.training_episodes if body.purpose == "train" else 0,
+                      "evaluate": budget.evaluations * budget.evaluation_episodes if body.purpose == "train" else SESSION}
+
+    def tick(self):
+        """Active time as this process sees it. The host's own clock cannot extend it."""
+        now = time.monotonic()
+        self.active += min(IDLE, now - self.seen)
+        self.seen = now
+
+    @property
+    def late(self):
+        return self.purpose == "train" and self.active > self.spec.budget.seconds + 2 * IDLE
 
 
 class Live:
@@ -167,7 +191,8 @@ class Learning:
         return {
             "learning.start": self.start, "learning.step": self.step, "learning.checkpoint": self.save,
             "learning.restore": self.restore, "learning.status": self.status, "learning.stop": self.stop,
-            "learning.abort": self.abort,
+            "learning.abort": self.abort, "learning.versions": self.versions, "learning.prune": self.prune,
+            "learning.export": self.export, "learning.import": self.bring,
         }[msg.body.op](msg)
 
     def folder(self, msg, model):
@@ -176,7 +201,7 @@ class Learning:
 
     def start(self, msg):
         body = msg.body
-        environment = TASKS[body.spec.parameters.task].environment
+        environment = environment_of(body.spec.parameters)
         if body.digest != digest(canonical_bytes(body.spec.model_dump(mode="json"))):
             raise EngineError("conflict")
         if body.schema_hash != environment.schema:
@@ -188,7 +213,12 @@ class Learning:
         if renewed:
             if (job.model, job.purpose, job.digest, job.scope) != (body.model, body.purpose, body.digest, msg.scope):
                 raise EngineError("permission")
+        elif body.renew:
+            raise EngineError("permission")  # never answer for a job with a fresh, untrained learner
         else:
+            for old in [j for j in self.jobs.values() if j.purpose == "evaluate" and j.expires < time.time()]:
+                self.revoke(old, "expired")
+                del self.jobs[old.id]
             if any(j.model == body.model and "train" in (j.purpose, body.purpose) for j in self.jobs.values()):
                 raise EngineError("conflict")  # one writer per policy
             if len(self.jobs) >= 4:
@@ -199,9 +229,11 @@ class Learning:
         self.authorise(msg, job, register=not renewed)
         if not renewed:
             try:
-                self.configure(msg, job, environment, body.version)
+                self.configure(msg, job, environment, body)
             except BaseException:
                 self.revoke(job, "configuration failed")
+                if body.origin is not None:  # nothing refers to the copied weights
+                    shutil.rmtree(self.folder(msg, body.model), ignore_errors=True)
                 raise
             self.jobs[job.id] = job
         return Authorised(op=body.op, job=job.id, grant=job.grant, expires=job.expires, agent="LearningAgent",
@@ -230,7 +262,11 @@ class Learning:
             self.services.gov.core.grants.revoke(job.grant_id, reason)
             job.grant_id = None
 
-    def configure(self, msg, job, environment, version):
+    def configure(self, msg, job, environment, body):
+        version, wanted = body.version, body.policy
+        if body.origin is not None:
+            version, wanted = body.origin.version, body.origin.policy
+            self.copy(msg, body.origin, job.model)
         spec, learner = job.spec, job.spec.learner
         train = job.purpose == "train"
         start = int(version[1:9]) if version else 0
@@ -249,6 +285,8 @@ class Learning:
             items.append(dict(op="restore", version=version))
         answers = self.run(msg, job, items, {"features": config["feature_dim"], "actions": config["action_dim"]})
         job.algorithm = answers[0]["policy"]["algorithm"]
+        if version is not None and self.policy(job).parameter_hash != wanted:
+            raise EngineError("asset")
 
     def step(self, msg):
         body = msg.body
@@ -257,6 +295,7 @@ class Learning:
         if body.turn == job.turn and job.last and job.last[0] == request:
             return job.last[1]  # the same batch again after a lost reply
         self.check(job, body)
+        job.started.update(x.mode for x in body.lanes if x.result is None)
         items, kinds, before = [], [], self.policy(job)
         for lane in body.lanes:
             episode, live = str(lane.episode), job.lanes.get(lane.lane)
@@ -314,7 +353,16 @@ class Learning:
             job.rejected[reason] += 1
             raise EngineError("conflict")
 
-        environment = TASKS[job.spec.parameters.task].environment
+        environment = environment_of(job.spec.parameters)
+        job.tick()
+        fresh = sum(x.result is None for x in body.lanes)
+        mode = body.lanes[0].mode
+        if fresh and job.late:
+            reject("quota time")
+        if job.started[mode] + fresh > job.quota[mode]:
+            reject("quota episodes")
+        if max(x.lane for x in body.lanes) >= job.spec.budget.lanes:
+            reject("quota lanes")
         if body.turn != job.turn + 1:
             reject("turn")
         if len({x.lane for x in body.lanes}) != len(body.lanes) or len({x.episode for x in body.lanes}) != len(body.lanes):
@@ -350,20 +398,28 @@ class Learning:
         policy = self.policy(job)
         if job.purpose != "train" or policy.parameter_hash != msg.body.policy:
             raise EngineError("conflict")
-        if len(self.checkpoints(msg, job, QUOTA)) >= QUOTA:
-            raise EngineError("conflict")
-        answer, = self.run(msg, job, [dict(op="checkpoint", reason="sengine")], {"step": policy.step})
-        saved = answer["checkpoint"]
-        found = next(c for c in self.checkpoints(msg, job) if c.version == saved["version"])
-        if found.policy != policy or not self.manager(msg, job).verify_checkpoint(found.version):
+        version = f"s{policy.step:08d}-{policy.state_hash[:12]}"
+        found = self.find(msg, job.model, version)
+        created = found is None
+        if created:
+            items, size = self.occupied(msg, job.model)
+            if items >= QUOTA or size >= STORE:
+                job.rejected["quota versions"] += 1
+                raise EngineError("conflict")
+            # Forced, because the agent may remember a save whose files were pruned meanwhile.
+            answer, = self.run(msg, job, [dict(op="checkpoint", reason="sengine", force=True)], {"step": policy.step})
+            if answer["checkpoint"]["version"] != version:
+                raise EngineError("asset")
+            found = self.find(msg, job.model, version)
+        if found is None or found.policy != policy or not self.manager(msg, job.model).verify_checkpoint(version):
             raise EngineError("asset")
-        return Saved(op=msg.body.op, job=job.id, created=bool(saved["saved"]), checkpoint=found)
+        return Saved(op=msg.body.op, job=job.id, created=created, checkpoint=found)
 
     def restore(self, msg):
         """Replace the parameters with a verified version. Unfinished episodes are discarded first."""
         body = msg.body
         job = self.require(msg, body.job, body.grant)
-        found = next((c for c in self.checkpoints(msg, job, QUOTA) if c.version == body.version), None)
+        found = self.find(msg, job.model, body.version)
         if found is None:
             raise EngineError("asset")
         if found.policy.parameter_hash != body.policy:
@@ -410,29 +466,144 @@ class Learning:
         return PolicyRef(parameter_hash=p["parameter_hash"], state_hash=p["state_hash"], step=p["training_step"],
                          episodes=p["consumed_episodes"], transitions=p["consumed_transitions"])
 
-    def manager(self, msg, job):
+    def manager(self, msg, model):
         from checkpointing.checkpoint_manager import CheckpointManager
 
-        return CheckpointManager(str(self.folder(msg, job.model)))
+        return CheckpointManager(str(self.folder(msg, model)))
 
     def checkpoints(self, msg, job, limit=KEEP):
-        """Readable manifests, oldest first. Integrity is proven when one is loaded."""
+        """The newest readable manifests, oldest first. Integrity is proven when one is loaded."""
         if not self.folder(msg, job.model).is_dir():
             return ()
-        out = []
-        for record in self.manager(msg, job).list_records(strict=False):
-            man, meta = record.manifest, dict(record.manifest.metadata)
-            try:
-                out.append(Checkpoint(
-                    version=man.version, checkpoint=man.checkpoint_id,
-                    parent=man.provenance.lineage.parent_checkpoint_id, created=str(man.created_at),
-                    schema_hash=meta["schema_fingerprint"], policy=PolicyRef(
-                        parameter_hash=meta["parameter_hash"], state_hash=meta["state_hash"],
-                        step=meta["training_step"], episodes=meta["consumed_episodes"],
-                        transitions=meta["consumed_transitions"])))
-            except (KeyError, ValueError):
-                continue
-        return tuple(sorted(out, key=lambda c: (c.policy.step, c.created))[-limit:])
+        out = [described(r) for r in self.manager(msg, job.model).list_records(strict=False)]
+        return tuple(sorted(filter(None, out), key=lambda c: (c.policy.step, c.created))[-limit:])
+
+    def find(self, msg, model, version):
+        """One version by its name, however many newer ones there are."""
+        from checkpointing.checkpoint_errors import CheckpointError
+
+        if not (self.folder(msg, model) / version).is_dir():
+            return None
+        try:
+            return described(self.manager(msg, model).read_record(version))
+        except CheckpointError:
+            return None
+
+    def occupied(self, msg, model):
+        """(items, bytes) on disk. Incomplete saves count too."""
+        folder = self.folder(msg, model)
+        if not folder.is_dir():
+            return 0, 0
+        items = [p for p in folder.iterdir() if p.name != ".locks"]
+        return len(items), sum(f.stat().st_size for p in items for f in ([p] if p.is_file() else p.rglob("*"))
+                               if f.is_file())
+
+    # ---- Stored versions, outside a job ----
+
+    def permit(self, msg, numbers, purpose):
+        """A Governance decision for this one request."""
+        decision = self.services.gov.core.authorize(self.context(msg, numbers, purpose))
+        if not decision.allowed:
+            raise EngineError("permission")
+
+    def stored(self, msg, model, versions):
+        found = tuple(c for c in (self.find(msg, model, v) for v in versions) if c is not None)
+        items, size = self.occupied(msg, model)
+        return Stored(op=msg.body.op, model=model, checkpoints=found, items=items, bytes=size)
+
+    def versions(self, msg):
+        self.permit(msg, {"versions": len(msg.body.versions)}, "evaluate")
+        return self.stored(msg, msg.body.model, msg.body.versions)
+
+    def prune(self, msg):
+        """Delete versions that the project no longer refers to."""
+        body = msg.body
+        if any(j.model == body.model for j in self.jobs.values()):
+            raise EngineError("conflict")
+        self.permit(msg, {"versions": len(body.versions)}, "train")
+        manager = self.manager(msg, body.model)
+        for version in body.versions:
+            manager.delete_checkpoint(version, missing_ok=True)
+        return self.stored(msg, body.model, body.versions)
+
+    def pack(self, msg, model, version, policy):
+        """Archive bytes of a verified version."""
+        found = self.find(msg, model, version)
+        if found is None:
+            raise EngineError("asset")
+        if found.policy.parameter_hash != policy:
+            raise EngineError("conflict")
+        manager = self.manager(msg, model)
+        manager.verify_checkpoint(version)
+        path = Path(manager.archive_checkpoint(version, overwrite=True))
+        try:
+            data = path.read_bytes()
+        finally:
+            for name in (path, path.with_name(path.name + ".sha256")):
+                name.unlink(missing_ok=True)
+        if len(data) > ARCHIVE:
+            raise EngineError("asset")
+        return found, data
+
+    def unpack(self, msg, model, version, data, policy, schema):
+        """Install archive bytes as the first version of a new policy."""
+        from checkpointing.checkpoint_errors import CheckpointError
+
+        folder = self.folder(msg, model)
+        if folder.exists():
+            raise EngineError("conflict")
+        manager = self.manager(msg, model)
+        path = folder / f"{version}.tar.gz"
+        try:
+            path.write_bytes(data)
+            path.with_name(path.name + ".sha256").write_text(digest(data) + "\n")
+            manager.restore_archive(version, max_members=64, max_total_bytes=4 * 2**20)
+            found = self.find(msg, model, version)
+            if (found is None or found.policy.parameter_hash != policy or found.schema_hash != schema
+                    or not manager.verify_checkpoint(version)):
+                raise EngineError("asset")
+        except (CheckpointError, EngineError, OSError) as exc:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise EngineError("asset") from exc
+        for name in (path, path.with_name(path.name + ".sha256")):
+            name.unlink(missing_ok=True)
+        return found
+
+    def copy(self, msg, origin, model):
+        found, data = self.pack(msg, origin.model, origin.version, origin.policy)
+        self.unpack(msg, model, origin.version, data, origin.policy, found.schema_hash)
+
+    def export(self, msg):
+        body = msg.body
+        self.permit(msg, {"versions": 1}, "evaluate")
+        found, data = self.pack(msg, body.model, body.version, body.policy)
+        return Package(op=body.op, model=body.model, checkpoint=found, sha256=digest(data),
+                       archive=base64.b64encode(data).decode())
+
+    def bring(self, msg):
+        body = msg.body
+        self.permit(msg, {"versions": 1}, "train")
+        try:
+            data = base64.b64decode(body.archive, validate=True)
+        except ValueError as exc:
+            raise EngineError("asset") from exc
+        if digest(data) != body.sha256:
+            raise EngineError("asset")
+        self.unpack(msg, body.model, body.version, data, body.policy, body.schema_hash)
+        return self.stored(msg, body.model, (body.version,))
+
+
+def described(record):
+    """The manifest as a wire record, or None when it is not one of ours."""
+    man, meta = record.manifest, dict(record.manifest.metadata)
+    try:
+        return Checkpoint(
+            version=man.version, checkpoint=man.checkpoint_id, parent=man.provenance.lineage.parent_checkpoint_id,
+            created=str(man.created_at), schema_hash=meta["schema_fingerprint"], policy=PolicyRef(
+                parameter_hash=meta["parameter_hash"], state_hash=meta["state_hash"], step=meta["training_step"],
+                episodes=meta["consumed_episodes"], transitions=meta["consumed_transitions"]))
+    except (KeyError, ValueError):
+        return None
 
 
 def update(raw):

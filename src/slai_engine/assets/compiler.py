@@ -1,6 +1,7 @@
 """SEMA v2. Little endian, contiguous count-derived spans, no embedded paths."""
 
 import json
+from collections import OrderedDict
 from struct import Struct
 from uuid import UUID
 
@@ -31,7 +32,44 @@ def key(info, segments, commit):
     )
 
 
-def compile_asset(doc, info, segments, identity):
+class Reuse:
+    """Surface buffers by their exact inputs, so an edit only recomputes what it changed.
+
+    A key covers the whole geometry record, the part of the transform that is baked
+    into the vertices, the unit and the resolution. The oldest entries leave first
+    once the buffers pass `limit` bytes.
+    """
+
+    def __init__(self, limit=128 << 20):
+        self.limit = limit
+        self.entries = OrderedDict()
+        self.size = self.hits = self.misses = 0
+
+    def surface(self, doc, oid, geometry, linear, segments):
+        raw = json.dumps(geometry, sort_keys=True, separators=(",", ":")).encode()
+        name = digest(
+            canonical_bytes([digest(raw), linear.tobytes().hex(), segments, doc.unit])
+        )
+        found = self.entries.get(name)
+        if found is not None:
+            self.hits += 1
+            self.entries.move_to_end(name)
+            return found
+        self.misses += 1
+        found = evaluate(doc, oid, linear, segments)
+        size = sum(b.nbytes for b in found)
+        if size <= self.limit:
+            for buffer in found:
+                buffer.setflags(write=False)
+            self.entries[name] = found
+            self.size += size
+            while self.size > self.limit:
+                _, old = self.entries.popitem(last=False)
+                self.size -= sum(b.nbytes for b in old)
+        return found
+
+
+def compile_asset(doc, info, segments, identity, reuse=None):
     if info.exclusions:
         raise ValueError("unsupported source requirements")
     textures = []
@@ -47,7 +85,10 @@ def compile_asset(doc, info, segments, identity):
             raise ValueError("image mismatch")
         textures.append(record)
         payload.extend(data)
-    worlds = doc.model.world_transforms()
+    model = doc.model
+    worlds = model.world_transforms()
+    geometry = {o["id"]: o["geometry"] for o in model.objects}
+    reuse = Reuse() if reuse is None else reuse
     for obj in info.objects:
         oid = str(obj.id)
         world = matrix(worlds[oid], doc.unit)
@@ -73,7 +114,7 @@ def compile_asset(doc, info, segments, identity):
                 )
             )
             continue
-        v, f, n, uv = evaluate(doc, oid, linear, segments)
+        v, f, n, uv = reuse.surface(doc, oid, geometry[oid], linear, segments)
         if material.get("textures") and not len(uv):
             raise ValueError("missing UV")
         lo, hi = v.min(0), v.max(0)

@@ -58,7 +58,7 @@ SLAI's checkpointing, logs, src and applications/tools trees must be available. 
 
 ## Lab session
 
-Training and experiments use a second worker process, started with [requirements-training.txt](../requirements-training.txt) installed. At start it proves each capability by using it: one simulated episode with the Simulation Agent, and one governed decision or update with a throwaway learner. `sengine services` prints every operation with its provider, authority, packages and time limit.
+Training and experiments use a second worker process, started with [requirements-training.txt](../requirements-training.txt) installed. It proves each capability at its first use: one simulated episode with the Simulation Agent, and one governed decision or update with a throwaway learner. An experiment without a policy therefore does not load PyTorch. `sengine services` prints every operation with its provider, authority, packages and time limit.
 
 | Upstream contract | Use |
 | --- | --- |
@@ -66,6 +66,19 @@ Training and experiments use a second worker process, started with [requirements
 | checkpointing.CheckpointManager | Atomic, verified policy versions with parent links, in the private worker state. |
 | SimulationAgent.execute | rollout, monte_carlo, sensitivity and analysis on models that the worker registers. |
 | Governance core | authorize, issue_grant, verify_grant, revoke, and the dataset, model and training run registers. |
+
+### How the agents work together
+
+One study or training job is a fixed chain, and every link is a separate governed request:
+
+1. **Governance** decides, registers the lineage and signs the grant.
+2. The **Learning Agent** proposes one action for each native world. SEngine checks it against the present state, executes it and reports what it measured.
+3. The **Simulation Agent** runs the comparison controllers of an experiment, ranks alternatives in a game, and computes intervals, convergence and effects.
+4. The **Spatial Agent** measures distances in the scene.
+
+The host carries the results from one agent to the next. No agent calls another, and no agent acts on the world by itself.
+
+Animation, Planning, Reasoning, Control, Optimization, Quality, Verification, Provenance and the other registered agents are not connected. No operation of SEngine needs them now, and the window does not present them as available. SEngine's rig editing, inverse kinematics and motors are its own deterministic code and are not presented as agent work. SLAI's communication host is not installed, because no messages pass between agents.
 
 Upstream was not changed. On 22 December 2026 `main` was at 8b14b8719c6ae71e6bac93e15837e603ded1e0c8. It differs from the pin in `src/utils/presentation_formats`, `applications/tools/server/http.py` and their tests only. None of these files is loaded, so the lock stays. The development branch SLAI-v.2.5 had moved to 83c7225f968d8cab8034f7576c29ac098dea97ed with 56 changed source files, also in simulation and checkpointing. That revision is not qualified.
 

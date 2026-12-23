@@ -6,7 +6,9 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBox
 
 from ...domain.contracts.behavior import Binding, Bindings
 from ...games.game_project import standard
-from ..shell.studio import SPEEDS, TITLES
+from ...domain.contracts.environment import task_key
+from ...simulation.tasks import task_type
+from ..shell.studio import SPEEDS
 from .charts import NAMES
 from .fields import Choice, Number, Section, note
 from .task_form import TaskSection, fill, table
@@ -14,6 +16,16 @@ from .training import scroll
 
 UNITS = {"distance": "m", "nearest": "m", "grip.x": "m", "grip.z": "m", "ball.x": "m", "ball.z": "m", "target.x": "m",
          "ball.vx": "m/s", "ball.vz": "m/s"}
+
+
+def unit_of(name, environment):
+    """Unit of a measured value. A user-defined environment names the units of its sensors itself."""
+    if environment.origin is None:
+        return UNITS.get(name, "rad" if name.endswith("angle") else "N m" if name.endswith("effort") else "")
+    sensed = {t.name: t.unit for t in environment.observation}
+    if name in ("distance", "nearest", "target"):
+        return sensed.get("target.error", "m" if "target.distance" in sensed else "")
+    return sensed.get(name, "m" if name.startswith(("point.", "target.")) else "")
 
 
 class KeyBox(QLineEdit):
@@ -71,7 +83,7 @@ class RoundSetup(QWidget):
         self.keys = Section("Keys")
         self.boxes, self.shown = {}, None
         self.reset = QPushButton("Standard keys")
-        self.reset.clicked.connect(lambda: studio.bind(standard(studio.task)))
+        self.reset.clicked.connect(lambda: studio.bind(standard(task_key(studio.current))))
         self.keys.form.addRow("", self.reset)
         box.addWidget(self.keys)
         self.why = note()
@@ -79,7 +91,7 @@ class RoundSetup(QWidget):
         box.addWidget(self.why)
         box.addStretch()
         outer.addWidget(scroll(inside))
-        for signal in (studio.changed, studio.listed, studio.played):
+        for signal in (studio.changed, studio.listed, studio.played, studio.bench.changed):
             signal.connect(self.refresh)
         self.refresh()
 
@@ -93,7 +105,7 @@ class RoundSetup(QWidget):
         rest = [b for b in studio.bindings().keys if b.action != action and b.key != key]
         new = [Binding(key=key, action=action)] if key else []
         if rest or new:
-            studio.bind(Bindings(task=studio.task, keys=tuple(rest + new)))
+            studio.bind(Bindings(task=task_key(studio.current), keys=tuple(rest + new)))
 
     def _changed(self, action, key):
         def work():
@@ -112,30 +124,36 @@ class RoundSetup(QWidget):
         if (self.driver_, self.chosen) not in [v for _, v in items]:
             self.driver_, self.chosen = "player", None
         self.driver.fill(items, (self.driver_, self.chosen))
-        self.speed.fill([("Real time", 1.0), ("1/2", 0.5), ("1/4", 0.25), ("1/10", 0.1)], self.speeds[studio.task])
+        self.speed.fill([("Real time", 1.0), ("1/2", 0.5), ("1/4", 0.25), ("1/10", 0.1)], self.speeds.get(studio.task, 1.0))
         for w in (self.driver, self.seed, self.speed):
             w.setEnabled(on)
-        if self.shown != studio.task:
+        actions = studio.environment.actions if studio.environment else ()
+        if self.shown != actions:
             for box in self.boxes.values():
                 self.keys.form.removeRow(box)
             self.boxes = {}
-            for i, action in enumerate(studio.environment.actions):
+            for i, action in enumerate(actions):
                 box = KeyBox(action.label, lambda key, a=action.name: self._changed(a, key))
                 self.boxes[action.name] = box
                 self.keys.form.insertRow(i, action.label, box)
-            self.shown = studio.task
+            self.shown = actions
         found = studio.bindings()
         for name, box in self.boxes.items():
             box.setEnabled(found is not None)
             box.setText(", ".join(b.key for b in found.keys if b.action == name) if found else "")
-        self.reset.setEnabled(on)
+        self.reset.setEnabled(on and found is not None)
         missing = studio.session.link.missing()
         needs = missing and self.driver_ == "policy"
-        self.why.setText("Open a project first." if not on else f"A policy needs the SLAI worker. {missing}" if needs else "")
-        self.why.setVisible(not on or bool(needs))
+        reason = studio.unplayable() or (f"A policy needs the SLAI worker. {missing}" if needs else "")
+        self.why.setText(reason)
+        self.why.setVisible(bool(reason))
+
+    def play_yourself(self):
+        self.driver_, self.chosen = "player", None
+        self.refresh()
 
     def begin(self):
-        return self.studio.start_round(int(self.seed.value()), self.driver_, self.chosen, self.speeds[self.studio.task])
+        return self.studio.start_round(int(self.seed.value()), self.driver_, self.chosen, self.speeds.get(self.studio.task, 1.0))
 
 
 class Scorecard(QWidget):
@@ -168,9 +186,12 @@ class Scorecard(QWidget):
         if view:
             rows = [("Decisions", f"{view.decisions} of {now.parameters.horizon}"), ("Reward", f"{view.reward:.3f}")]
             rows += [(f"  {k}", f"{v:.3f}") for k, v in view.totals.items()]
+            events = task_type(now.parameters).plan.definition.events if now.parameters.task == "authored" else ()
+            rows += [(e.name, "yes" if view.measures[f"event.{i + 1}"] else "no") for i, e in enumerate(events)]
             for k, v in view.measures.items():
-                unit = UNITS.get(k, "rad" if k.endswith("angle") else "N m" if k.endswith("effort") else "")
-                rows.append((k.replace(".", " ").capitalize(), f"{v:.3f} {unit}"))
+                if k.startswith("event."):
+                    continue
+                rows.append((k.replace(".", " ").capitalize(), f"{v:.3f} {unit_of(k, now.environment)}"))
             counts = view.counts
             rows += [("Actions executed", counts.get("executed", 0)), ("Actions refused", counts.get("rejected", 0)),
                      ("Proposals accepted", view.advised)]
@@ -221,10 +242,11 @@ class Rounds(QWidget):
 
     def refresh(self):
         rounds = self.studio.rounds or ()
-        fill(self.list, [((TITLES[r.parameters.task], r.score.seed, NAMES.get(r.driver, "You"), r.ended.replace("-", " "),
+        fill(self.list, [((self.studio.title(r.parameters), r.score.seed, NAMES.get(r.driver, "You"), r.ended.replace("-", " "),
                            r.score.decisions, f"{r.score.reward:.3f}", r.advised), i)
                          for i, r in reversed(list(enumerate(rounds)))])
-        best = self.studio.best_round(self.studio.task) if self.studio.best_round else None
+        now = self.studio.current
+        best = self.studio.best_round(task_key(now)) if self.studio.best_round and now is not None else None
         self.best.setText(f"Fastest success in this task: {best.score.decisions} decisions, "
                           f"{NAMES.get(best.driver, 'you').lower()}, seed {best.score.seed}" if best
                           else f"Finished rounds: {len(rounds)}" if rounds else "No finished rounds yet.")

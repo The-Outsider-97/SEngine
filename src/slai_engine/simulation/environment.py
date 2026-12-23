@@ -2,7 +2,6 @@
 
 from ..domain.contracts.training import HELD_OUT_SEEDS
 from .scenario import drop, execute, observation
-from .tasks import TASKS
 
 
 class DropModel:
@@ -68,9 +67,10 @@ class TaskModel:
     version = "1"
     stochastic = True
 
-    def __init__(self, task):
-        self.kind = TASKS[task]
-        self.model_id = f"sengine.{task}"
+    def __init__(self, kind, fixed=()):
+        """`kind` is a task class, `fixed` holds parameters that no caller may change."""
+        self.kind, self.fixed = kind, dict(fixed)
+        self.model_id = f"sengine.{kind.environment.id}"
         self.dt = self.kind.environment.timestep * self.kind.environment.decision_ticks
         self.task = None
 
@@ -78,7 +78,7 @@ class TaskModel:
         if set(initial_state) != {"seed"}:
             raise ValueError("expected an episode seed")
         seed = initial_state["seed"]
-        settings = self.kind.parameters(**parameters)
+        settings = self.kind.parameters(**parameters, **self.fixed)
         if self.task is None or self.task.settings != settings:
             self.task = self.kind(settings)
         self.task.reset(int(rng.integers(HELD_OUT_SEEDS.start, HELD_OUT_SEEDS.stop)) if seed == -1 else seed)
@@ -103,7 +103,8 @@ class TaskModel:
         reward, terms, _, _ = task.step(action)
         self.reward += reward
         return TransitionOutcome(state=self.state(), terminal=task.done, metadata={
-            "action": action, "terms": terms, "outcome": task.outcome, "digest": task.digest()})
+            "action": action, "terms": terms, "outcome": task.outcome, "digest": task.digest(),
+            "trajectory": task.trajectory})
 
     def observe(self, *, state):
         return dict(state)

@@ -2,17 +2,19 @@
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QCheckBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from ...domain.contracts.training import Budget, Learner
-from ...training.model_registry import compare, measured
+from ...training.model_registry import REPEATS, compare, measured
 from .charts import COLOURS, Lines, Series
+from .environment import EnvironmentPanel
 from .fields import Choice, Number, Section, note
 from .task_form import TaskSection, elastic, fill, limits, table
 
 BUDGET = (("updates", "Updates", 0, 10), ("lanes", "Episodes per update", 0, 1), ("minutes", "Time limit", 1, 5),
           ("evaluate_every", "Evaluate every", 0, 5), ("evaluation_episodes", "Evaluation episodes", 0, 4))
+KEEP = 8  # newest versions that a clean-up never deletes
 LEARNER = (("seed", "Seed", 0, 1), ("learning_rate", "Learning rate", 3, 0.5), ("gamma", "Discount", 3, 0.01),
            ("entropy", "Exploration bonus", 4, 0.001))
 
@@ -48,6 +50,8 @@ class TrainingSetup(QWidget):
                               "permission ends when the project closes."))
         box.addWidget(gate)
         box.addWidget(TaskSection(studio))
+        self.environment = EnvironmentPanel(studio)
+        box.addWidget(self.environment)
         job = Section("Job")
         self.name = QLineEdit("Policy")
         self.name.setMaxLength(80)
@@ -65,6 +69,9 @@ class TrainingSetup(QWidget):
                 widget.edited.connect(lambda v, p=part, n=name: self.change(p, n, v))
                 self.boxes[part, name] = widget
                 job.row(label, widget)
+        self.repeats = Number("Repeats", 1, REPEATS, 0, 1, True)
+        self.repeats.setToolTip("Train again from the next seeds, to see how much the result depends on luck")
+        job.row("Repeats", self.repeats)
         self.job = job
         box.addWidget(job)
         self.why = note()
@@ -72,12 +79,13 @@ class TrainingSetup(QWidget):
         box.addWidget(self.why)
         box.addStretch()
         outer.addWidget(scroll(inside))
-        for signal in (studio.changed, studio.trained, studio.tested, studio.listed):
+        for signal in (studio.changed, studio.trained, studio.tested, studio.listed, studio.bench.changed):
             signal.connect(self.refresh)
         self.refresh()
 
     def _from(self, value):
         self.start = value
+        self.repeats.setEnabled(value is None)
 
     def change(self, part, name, value):
         kind = {"budget": Budget, "learner": Learner}[part]
@@ -95,7 +103,7 @@ class TrainingSetup(QWidget):
         on = studio.lab is not None and not busy
         self.allow.setEnabled(on)
         self.job.body.setEnabled(on)
-        spec = studio.learning[studio.task]
+        spec = studio.taught
         for (part, name), widget in self.boxes.items():
             widget.show_value(getattr(getattr(spec, part), name))
         items = [("Nothing learned yet", None)]
@@ -108,12 +116,14 @@ class TrainingSetup(QWidget):
         if self.start not in [v for _, v in items]:
             self.start = None
         self.start_from.fill(items, self.start)
+        self.repeats.setEnabled(self.start is None)
         reason = studio.why_not() or (None if studio.allowed else "Allow training to start a job.")
         self.why.setText(reason or "")
         self.why.setVisible(bool(reason))
 
     def begin(self):
-        return self.studio.train(self.name.text().strip() or "Policy", self.start)
+        repeats = int(self.repeats.value()) if self.start is None else 1
+        return self.studio.train(self.name.text().strip() or "Policy", self.start, repeats)
 
 
 class Learning(QWidget):
@@ -159,7 +169,12 @@ class Learning(QWidget):
     def _job(self, trainer):
         now = trainer.progress
         budget = trainer.spec.budget
-        parts = [now.state.capitalize(), f"update {len(now.points)} of {budget.updates}",
+        series = self.studio.series
+        if series is not None and series.result:
+            self.line.setText(series.result)
+            self._draw(now.points, now.evaluations)
+            return
+        parts = [*([f"Run {len(series.models)} of {series.count}"] if series is not None else []), now.state.capitalize(), f"update {len(now.points)} of {budget.updates}",
                  f"{now.decisions:,} decisions executed", f"{now.rejected} rejected", f"{now.seconds:.0f} s"]
         if now.message:
             parts.append(now.message)
@@ -212,7 +227,10 @@ class Policies(QWidget):
         self.back = QPushButton("Roll back")
         self.back.setToolTip("Put this version back into the running job")
         self.back.clicked.connect(self._rollback)
-        for w in (self.watch, self.back):
+        self.clean = QPushButton("Clean up")
+        self.clean.setToolTip(f"Delete older versions. The best one, the {KEEP} newest and all that results refer to stay.")
+        self.clean.clicked.connect(self._clean)
+        for w in (self.watch, self.back, self.clean):
             row.addWidget(w)
         row.addStretch()
         box.addLayout(row)
@@ -273,6 +291,20 @@ class Policies(QWidget):
         self.watch.setEnabled(record is not None and self.studio.session.link.missing() is None)
         self.back.setEnabled(record is not None and trainer is not None and trainer.active
                              and trainer.model == self.model)
+        self.clean.setEnabled(self.policy is not None and len(self.policy.versions) > KEEP and self.studio.allowed
+                              and self.studio.why_not() is None)
+
+    def _clean(self):
+        box = QMessageBox(self)
+        box.setWindowTitle("Clean up")
+        box.setText(f"Delete older versions of {self.policy.name}?")
+        box.setInformativeText(f"The best version, the {KEEP} newest and every version that an experiment, a round or a "
+                               "continued job refers to stay. Deleted versions cannot be restored.")
+        go = box.addButton("Delete", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is go:
+            self.studio.prune(self.model, KEEP)
 
     def _details(self):
         self._buttons()

@@ -35,7 +35,7 @@ def serve(sock, verify, fd, mode):
                     send(sock, Event(**header, kind="event", op=op, stage="verified"))
                     services = Services(msg.body, mode)
                     services.start(msg)
-                    if services.caps["spatial.distance"].status == "ready":
+                    if services.caps["governance"].status == "ready":
                         for name in (
                             "sgeo.inspect",
                             "sgeo.compile",
@@ -57,7 +57,7 @@ def serve(sock, verify, fd, mode):
                 elif op.startswith("sgeo."):
                     from .documents import dispatch
 
-                    if services.caps["spatial.distance"].status != "ready":
+                    if services.caps["governance"].status != "ready":
                         raise EngineError("authority")
                     services.check_gate()
                     body = dispatch(

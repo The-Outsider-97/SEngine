@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..training.environment_adapter import score
-from .tasks import TASKS, make
+from .tasks import environment_of, make
 
 
 @dataclass(frozen=True)
@@ -15,6 +15,7 @@ class Solid:
     name: str
     shape: str
     size: tuple
+    hull: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -25,14 +26,14 @@ class Recording:
     seed: int
     solids: tuple
     frames: np.ndarray  # (ticks + 1, solids, 4, 4)
-    goal: float | None  # the target line of the drop task
+    goal: object  # x of the target line in the drop task, or the target point of a user-defined task
     score: object
     title: str = ""
     marks: tuple = ()  # first tick of every decision
 
     @property
     def tick(self):
-        return TASKS[self.parameters.task].environment.timestep
+        return environment_of(self.parameters).timestep
 
     @property
     def seconds(self):
@@ -44,7 +45,7 @@ def solids(task):
     for pose in task.snap.poses:
         c = pose.component
         size = (2 * c.size[0],) * 3 if c.shape == "sphere" else tuple(2 * v for v in c.size)
-        out.append(Solid(c.instance, c.shape, size))
+        out.append(Solid(c.instance, c.shape, size, tuple(c.hull)))
     return tuple(out)
 
 
@@ -54,8 +55,10 @@ def poses(task):
 
 
 def goal_line(task):
-    """The drop task aims at a line on the floor. The arm's target is a body of its world."""
-    return task.goal if task.environment.id == "drop-target" else None
+    """The drop task aims at a line on the floor, a user-defined one at a point. The arm's target is a body."""
+    if task.settings.task == "authored":
+        return task.target if task.plan.tip else None
+    return task.goal if task.settings.task == "drop-target" else None
 
 
 def record(parameters, seed, actions, title=""):

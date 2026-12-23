@@ -1,6 +1,7 @@
 """The one desktop window. It composes panels and commands, and holds no document state."""
 
 import logging
+import re
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, QUrl
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...assets import library
+from ...simulation import report
 from ...utils.engine_errors import EngineError, classify
 from ...utils.engine_helpers import project_path
 from ..panels.asset_browser import AssetBrowser
@@ -39,6 +41,7 @@ LAYOUT_VERSION = 2
 MIN_WIDTH = {"outliner": 200, "scenario": 200, "properties": 356, "timeline": 460, "replay": 400,
              "lesson": 290, "policies": 330, "trial": 290, "findings": 330, "match": 290, "scorecard": 330}
 FILTER = "SGEO documents (*.sgeo)"
+JSON, CSV = "SEngine evidence (*.json)", "Table (*.csv)"
 
 
 class TitleBar(QWidget):
@@ -51,7 +54,7 @@ class TitleBar(QWidget):
         row.setContentsMargins(14, 0, 0, 0)
         row.setSpacing(0)
         mark = QLabel()
-        mark.setPixmap(window.windowIcon().pixmap(QSize(22, 22), window.devicePixelRatioF()))
+        mark.setPixmap(theme.logo(dark=True).pixmap(QSize(28, 28), window.devicePixelRatioF()))
         row.addWidget(mark)
         row.addSpacing(12)
         row.addWidget(QLabel("SEngine", objectName="product"))
@@ -156,6 +159,7 @@ class Shell(QMainWindow):
         self.large = None
         self.viewport = Viewport(session)
         self.viewport.colliders = prefs.get("colliders", True)
+        self.viewport.forces = prefs.get("forces", True)
         self.viewport.bones = prefs.get("bones", True)
         self.viewport.isolate = prefs.get("isolate", True)
         self._actions()
@@ -197,6 +201,10 @@ class Shell(QMainWindow):
         add("import", "Import SGEO", self.choose_import, "Ctrl+I", "import", "Add an SGEO file to this scene")
         add("save", "Save", s.save, "Ctrl+S", "save", "Save the document to its SGEO file")
         add("save_as", "Save as…", self.save_as, "Ctrl+Shift+S")
+        add("keep_part", "Save selection as asset…", self.keep_part, tip="Store the selected objects with their joints, "
+            "bodies and clips, so that other scenes can use them")
+        add("export", "Export results…", self.export_results, tip="Write the shown run, policy version or experiment to a file")
+        add("bring", "Import results…", self.import_results, tip="Add an exported policy or experiment and measure it again")
         add("close_project", "Close project", self.close_project)
         add("exit", "Exit", self.close, "Ctrl+Q")
         add("undo", "Undo", s.undo, "Ctrl+Z", "undo")
@@ -217,6 +225,8 @@ class Shell(QMainWindow):
         for name, tip in (("local", "Handles follow the object"), ("world", "Handles follow the world axes")):
             group.addAction(add(name, name.capitalize(), lambda name=name: v.set_space(name), None, None, tip, True))
         self.actions_["local"].setChecked(True)
+        add("reach", "Reach", lambda: v.set_reaching(self.actions_["reach"].isChecked()), "I", "rig",
+            "Move an object and let the joints above it follow", True)
         add("space", "Switch local and world", self.switch_space, "X")
         add("play", "Play", self.toggle_play, "Space", "play", "Preview physics. The document does not change.")
         add("run", "Run", self.start_run, "F5", "play", "Run or resume the scenario")
@@ -250,10 +260,12 @@ class Shell(QMainWindow):
             add(name, text, lambda yaw=yaw, pitch=pitch: v.look(yaw, pitch))
         add("ortho", "Orthographic", lambda: v.set_ortho(self.actions_["ortho"].isChecked()), "O", check=True)
         for name, text, icon in (("grid", "Grid", "grid"), ("colliders", "Collider outlines", "cube"),
+                                 ("forces", "Contacts and forces", None),
                                  ("bones", "Joints and bones", "rig"), ("isolate", "Rig only", "cube")):
             add(name, text, lambda name=name: self.toggle_view(name), None, icon, f"Show {text.lower()}", True)
         self.actions_["grid"].setChecked(v.style_.grid)
         self.actions_["colliders"].setChecked(v.colliders)
+        self.actions_["forces"].setChecked(v.forces)
         self.actions_["bones"].setChecked(v.bones)
         self.actions_["isolate"].setChecked(v.isolate)
         group = QActionGroup(self)
@@ -550,16 +562,30 @@ class Shell(QMainWindow):
         for dock in self.docks.values():
             mates = [d for d in self.tabifiedDockWidgets(dock) if not d.isHidden()]
             dock.titleBarWidget().set_tabbed(bool(mates) and not dock.isFloating())
-        for bar in self.findChildren(QTabBar):
-            if bar.parent() is self:
-                bar.setExpanding(False)
-                bar.setDrawBase(False)
-                bar.setAccessibleName("Panel tabs")
+        for bar in self._panel_bars():
+            bar.setExpanding(False)
+            bar.setDrawBase(False)
+            bar.setAccessibleName("Panel tabs")
+            if not bar.count():  # Qt keeps empty ones and uses them again
+                bar.hide()
+
+    def _panel_bars(self):
+        return [bar for bar in self.findChildren(QTabBar) if bar.parent() is self]
+
+    def _drop_bars(self):
+        """Qt forgets the bars of a layout it replaces, but leaves them on the screen."""
+        for bar in self._panel_bars():
+            bar.hide()
+
+    def _restore(self, state):
+        self._drop_bars()
+        return self.restoreState(state, LAYOUT_VERSION)
 
     def default_layout(self, workspace):
         for dock in self.docks.values():
             dock.setFloating(False)
             self.removeDockWidget(dock)
+        self._drop_bars()
         for name, dock in self.docks.items():
             if name not in workspace.panels:
                 # Saved layouts only stay exact when they know every panel, hidden ones too.
@@ -622,7 +648,7 @@ class Shell(QMainWindow):
             if key in workspace.panels:
                 dock.setWindowTitle(workspace.panels[key][1])
         stored = self.prefs.layout(f"layout.{name}")
-        if not (stored and self.restoreState(stored, LAYOUT_VERSION)):
+        if not (stored and self._restore(stored)):
             self.default_layout(workspace)
         for key, dock in self.docks.items():
             if key not in workspace.panels:
@@ -654,7 +680,7 @@ class Shell(QMainWindow):
                 dock.hide()
         else:
             state, self.large = self.large, None
-            self.restoreState(state, LAYOUT_VERSION)
+            self._restore(state)
         self.actions_["large"].setChecked(self.large is not None)
         self._tabs_later()
 
@@ -706,7 +732,8 @@ class Shell(QMainWindow):
         file = fill(self.menus.addMenu("File"), ("new", "open_project"))
         self.recent_menu = file.addMenu("Recent projects")
         self.recent_menu.aboutToShow.connect(self._recent)
-        fill(file, (None, "open", "import", None, "save", "save_as", None, "close_project", "exit"))
+        fill(file, (None, "open", "import", None, "save", "save_as", "keep_part", None, "export", "bring", None,
+                    "close_project", "exit"))
         edit = fill(self.menus.addMenu("Edit"), ("undo", "redo", None))
         self.add_menu = edit.addMenu("Add")
         for text, kind in (("Group", "group"), ("Box", "box"), ("Sphere", "sphere"), ("Cylinder", "cylinder"),
@@ -721,7 +748,7 @@ class Shell(QMainWindow):
             shading = menu.addMenu("Shading")
             for mode in MODES:
                 shading.addAction(a[f"mode_{mode}"])
-            fill(menu, ("grid", "colliders", "bones", "isolate", "hide"))
+            fill(menu, ("grid", "colliders", "forces", "bones", "isolate", "hide"))
         view.addSeparator()
         self.panel_menu = view.addMenu("Panels")
         self.panel_menu.aboutToShow.connect(self._panels)
@@ -777,7 +804,7 @@ class Shell(QMainWindow):
         for signal in (s.opened, s.changed, s.selected, s.jobs, s.connection, s.history, s.playback):
             signal.connect(self._refresh)
         for signal in (self.studio.changed, self.studio.trained, self.studio.tested, self.studio.played,
-                       self.studio.listed, self.studio.staged):
+                       self.studio.listed, self.studio.staged, self.studio.bench.changed):
             signal.connect(self._refresh)
         s.noticed.connect(self.show_notice)
         s.diverged.connect(self.diverged)
@@ -789,6 +816,7 @@ class Shell(QMainWindow):
         self.properties.measure.connect(v.begin_measure)
         self.properties.look.connect(v.look_through)
         self.properties.locate.connect(self.locate)
+        self.outliner.keep.connect(self.keep_part)
         self.assets.open_file.connect(self.open_document)
         self.assets.place_file.connect(lambda name: self.place(name, (*v.camera.target[:2], 0.0)))
 
@@ -835,7 +863,7 @@ class Shell(QMainWindow):
         self.facts.setText(("    |    " if simulation else "   •   ").join(facts))
         level = s.worker_state()[0]
         self.light.setVisible(simulation or level == "error")
-        colour = theme.RED if level == "error" else theme.AMBER if s.playing == "run" else theme.ACCENT
+        colour = theme.DANGER if level == "error" else theme.ACCENT if s.playing == "run" else theme.OK
         self.light.setStyleSheet(f"background: {colour}; border-radius: 6px;")
         editable, some = s.editable and not lab, bool(s.selection)
         shown = info is not None and not lab
@@ -846,6 +874,8 @@ class Shell(QMainWindow):
             (("save_as",), info is not None and s.playing != "run"),
             (("import", "select_all", "find"), editable), (("open", "close_project", "folder"), project),
             (("undo",), s.can("undo")), (("redo",), s.can("redo")),
+            (("keep_part",), editable and some), (("export",), self._exported() is not None),
+            (("bring",), project and self.studio.allowed or project and self.workspace.name == "experiment"),
             (("rename",), editable and len(s.selection) == 1), (("duplicate", "delete"), editable and some),
             (("hide",), some and not lab), ((SELECT, MOVE, ROTATE, "local", "world", "space"), shown),
             ((SCALE,), shown and not rigging),
@@ -884,7 +914,7 @@ class Shell(QMainWindow):
         self._place()
 
     def show_notice(self, level, text):
-        colour = {"error": theme.RED, "warning": theme.AMBER}.get(level, theme.MUTED)
+        colour = {"error": theme.DANGER, "warning": theme.ACCENT_INK}.get(level, theme.MUTED)
         self.notice.setStyleSheet(f"color: {colour};")
         self.notice.setText(text)
         self.notice.setToolTip(text)
@@ -940,7 +970,7 @@ class Shell(QMainWindow):
         """Whether F5 can start what this workspace runs."""
         name, studio = self.workspace.name, self.studio
         if name == "game":
-            return studio.lab is not None
+            return studio.unplayable() is None
         return self.workspace.lab and studio.why_not() is None and (name != "training" or studio.allowed)
 
     def _can_stop(self):
@@ -956,9 +986,9 @@ class Shell(QMainWindow):
         idle = studio.why_not() is None
         for name, on in (("train", idle and studio.allowed), ("train_pause", training), ("train_save", training),
                          ("train_stop", training), ("trial", idle), ("trial_stop", busy and not training),
-                         ("round", studio.lab is not None), ("round_stop", now is not None),
+                         ("round", studio.unplayable() is None), ("round_stop", now is not None),
                          ("round_pause", now is not None and now.state in ("running", "paused")),
-                         ("advise", now is not None and now.state in ("running", "paused")
+                         ("advise", now is not None and now.driver == "player" and now.state in ("running", "paused")
                           and not studio.session.link.missing()),
                          ("accept", now is not None and now.advice is not None and now.state == "paused")):
             a[name].setEnabled(on)
@@ -974,6 +1004,36 @@ class Shell(QMainWindow):
     def start_round(self):
         if self.match.begin() is not None:
             self.stage.view.setFocus()
+
+    def play_environment(self, wanted):
+        """Open the game of a user-defined environment, named by its title or identity, and start a round.
+
+        Without a SLAI worker the scene cannot be compiled, so its last frozen version is played.
+        """
+        studio, bench = self.studio, self.studio.bench
+        if studio.lab is None:
+            return
+        name = next((n for n, d in bench.rows.items() if wanted in (d.name, str(d.id), n)), None)
+        frozen = [c for c in studio.lab.environments.all() if c.definition.id.hex == name]
+        if name is None or self.session.link.missing() and not frozen:
+            self.show_notice("error", f"Play: {classify(EngineError('reference', reason='environment_missing'))}")
+            return
+        self.set_workspace("game")
+
+        def begin(ready=name):
+            # A scene that is still opening can ask for another preparation. Its signal follows.
+            if ready == name and studio.task in (name, *(c.key for c in frozen)) and studio.unplayable() is None:
+                bench.prepared.disconnect(begin)
+                self.match.play_yourself()
+                self.start_round()
+
+        bench.prepared.connect(begin)
+        if self.session.link.missing():
+            newest = next((c for c in frozen if c.definition == bench.rows[name]), frozen[-1])
+            studio.choose(newest.key)
+            begin()
+        else:
+            studio.choose(name)
 
     def pause_training(self):
         trainer = self.studio.trainer
@@ -1044,6 +1104,7 @@ class Shell(QMainWindow):
         except (EngineError, OSError) as exc:
             self.show_notice("error", f"New project: {classify(exc)}")
             return
+        self.connected()
         self.session.create_project(dialog.root(), files)
 
     def choose_project(self):
@@ -1054,6 +1115,7 @@ class Shell(QMainWindow):
 
     def open_project(self, root):
         if self.leave():
+            self.connected()
             self.session.open_project(root)
 
     def close_project(self):
@@ -1073,6 +1135,8 @@ class Shell(QMainWindow):
 
     def open_document(self, name):
         """Open a project file, or bring a copy of an outside file into the project."""
+        if not self.connected():
+            return
         if self.session.playing:
             self.session.stop()
         path = Path(name)
@@ -1101,6 +1165,11 @@ class Shell(QMainWindow):
 
     def place(self, name, position):
         """Add a project asset or an outside file to the scene."""
+        if not self.connected():
+            return
+        if self.session.info is None:  # no scene yet that could take it
+            self.open_document(name)
+            return
         path = Path(name)
         try:
             if not path.is_absolute():
@@ -1113,6 +1182,64 @@ class Shell(QMainWindow):
         roots = [o.id for o in info.objects if o.parent is None]
         parent = roots[0] if len(roots) == 1 and self.session.object(roots[0]).kind == "group" else None
         self.session.place(data, path.name, position, parent)
+
+    def _exported(self):
+        """What the shown workspace can write to a file: (suggested name, formats, how to write it), or None."""
+        s, studio, name = self.session, self.studio, self.workspace.name
+        if name in ("scene", "simulation"):
+            run = s.run
+            if run is None or s.playing == "run":
+                return None
+            stem = f"{Path(s.path or 'scene').stem}-{s.run_settings.scenario}-{s.run_settings.seed}"
+            return stem, (JSON, CSV), lambda path: s.submit(f"Export {path.name}", lambda: report.save(run, path),
+                                                            lambda _: self.show_notice("info", f"Exported {path.name}"))
+        if studio.lab is None:
+            return None
+        if name == "training":
+            saved = self.policies.record
+            if saved is None or s.link.missing():
+                return None
+            version = saved.checkpoint.version
+            return f"{saved.name}-{version[:9]}", (JSON,), lambda path: studio.export_policy(self.policies.model, version, path)
+        if name == "experiment":
+            found = self.findings.record
+            return found and (found.name, (JSON, CSV), lambda path: studio.export_experiment(found, path))
+        return None
+
+    def export_results(self):
+        stem, formats, write = self._exported()
+        stem = re.sub(r"[^\w-]+", "-", stem).strip("-").lower() or "results"
+        chosen, kind = QFileDialog.getSaveFileName(self, "Export results", str(Path.home() / f"{stem}.json"), ";;".join(formats))
+        if chosen:
+            path = Path(chosen)
+            if path.suffix.lower() not in (".json", ".csv") or path.suffix.lower() == ".csv" and CSV not in formats:
+                path = path.with_name(path.name + (".csv" if kind == CSV else ".json"))
+            write(path.resolve())
+
+    def import_results(self):
+        chosen, _ = QFileDialog.getOpenFileName(self, "Import results", str(Path.home()), JSON)
+        if chosen:
+            self.studio.bring(Path(chosen).resolve())
+
+    def keep_part(self):
+        s = self.session
+        name = s.object(s.roots(s.selection)[0]).name
+        start = self._free(re.sub(r"[^\w-]+", "_", name).strip("_").lower() or "part")
+        name, ok = QInputDialog.getText(self, "Save selection as asset", "File inside the project", text=start)
+        name = name.strip().replace("\\", "/")
+        if not ok or not name:
+            return
+        if not name.lower().endswith(".sgeo"):
+            name += ".sgeo"
+        try:
+            target = project_path(s.project.root, name)
+            if target.exists():
+                raise EngineError("conflict", reason="protected")
+            target.parent.mkdir(parents=True, exist_ok=True)
+        except (EngineError, OSError) as exc:
+            self.show_notice("error", f"Save selection as asset: {classify(exc)}")
+            return
+        s.keep_part(name)
 
     def save_as(self):
         start = self._free(Path(self.session.path or "scene.sgeo").name)
@@ -1146,6 +1273,13 @@ class Shell(QMainWindow):
             self.session.open_document(path, trust=False)
 
     # ---- Dialogs and closing ----
+
+    def connected(self):
+        """Ask for the SLAI connection where it is needed first. False when it is still missing."""
+        if self.session.link.missing():
+            self.edit_connection()
+            return not self.session.unconnected()
+        return True
 
     def edit_connection(self):
         dialog = ConnectionDialog(self, self.session.link, self.prefs.folder)

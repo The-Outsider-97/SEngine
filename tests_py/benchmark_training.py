@@ -28,7 +28,7 @@ def native(parameters, seconds=2.0):
 
 
 def learned(worker, parameters, lanes, episodes, mode):
-    spec = small(1, lanes, 0, 2, parameters=parameters)
+    spec = small(-(-episodes // lanes), lanes, 0, 2, parameters=parameters)  # the worker enforces this budget
     job = LearningJob(worker, spec, uuid4(), "train")
     try:
         worlds, turns = Lanes(parameters, lanes), []
@@ -72,6 +72,9 @@ class Benchmark(unittest.TestCase):
                                    ((1, "train"), (16, "train"), (48, "train"), (16, "evaluate"))]
                 cases = tuple(Case(name=str(i), parameters=arm, seed=i, actions=(-1,)) for i in range(24))
                 body = Study(op="simulation.study", schema_hash=make(arm).environment.schema, cases=cases)
+                began = time.perf_counter()
+                worker = bench.lab.worker("simulation.study")  # proves the agent on first use
+                out["agent_open_seconds"] = round(time.perf_counter() - began, 2)
                 began = time.perf_counter()
                 reply = worker.call(body)
                 spent = time.perf_counter() - began

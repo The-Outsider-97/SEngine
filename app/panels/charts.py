@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QToolTip, QWidget
 from ..shell import theme
 
 # Checked for colour-blind separation and contrast against the panel colour.
-COLOURS = {"policy": "#1baf7a", "reference": "#c98500", "random": "#9085e9"}
+COLOURS = {"policy": "#b89b00", "reference": "#548fd2", "random": "#e66a93"}
 NAMES = {"policy": "Policy", "reference": "Reference", "random": "Random"}
 
 
@@ -41,7 +41,7 @@ class Chart(QWidget):
         super().__init__()
         self.title, self.unit, self.bounds, self.empty = title, unit, bounds, empty
         self.setMouseTracking(True)
-        self.setMinimumSize(200, 120)
+        self.setMinimumSize(160, 120)
         self.setAccessibleName(title)
 
     def text(self, value):

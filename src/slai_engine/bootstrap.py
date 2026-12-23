@@ -167,7 +167,7 @@ def run(argv=None):
         "command",
         nargs="?",
         help="validate, version, schema, services, create, health, smoke, worker, player or editor. "
-        "train, experiment, play, policies and reproduce have their own --help",
+        "train, experiment, play, policies, reproduce, export, import, prune, environment and evidence have their own --help",
     )
     for flag in ("slai-root", "worker-python", "state-dir", "key-file"):
         parser.add_argument("--" + flag, type=Path)
@@ -176,6 +176,7 @@ def run(argv=None):
     parser.add_argument("--log-level")
     parser.add_argument("--step-seconds")
     parser.add_argument("--ticks", type=int)
+    parser.add_argument("--play", metavar="ENVIRONMENT", help="with editor and --project: start this game, by name or id")
     parser.add_argument("--report", type=Path, help="Absolute receipt output path")
     parser.add_argument(
         "--template", type=Path, help="Validate an absolute data template path"
@@ -200,6 +201,11 @@ def run(argv=None):
         ticks = args.pop("ticks")
         if ticks is not None and command not in {"player", "simulation", "runtime"}:
             raise EngineError("validation")
+        game = args.pop("play")
+        if game is not None:
+            if command != "editor" or args["project"] is None:
+                raise EngineError("validation")
+            args["play"] = game
         report = args.pop("report")
         template = args.pop("template")
         manifest = args.pop("model_manifest")

@@ -4,25 +4,51 @@ import logging
 import platform
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from importlib.metadata import version as installed
 from uuid import uuid4
 
+from ..api.contracts.requests import Weights
 from ..domain.contracts.environment import scenario_hash
-from ..domain.contracts.training import Evaluation, VersionRecord
-from ..simulation.tasks import TASKS
+from ..domain.contracts.training import MANUAL_SAVES, Checkpoint, Evaluation, Origin, VersionRecord
+from ..simulation.tasks import environment_of
 from ..utils.engine_errors import EngineError, classify
-from .dataset import baseline
+from .dataset import baseline, build, verify
 from .environment_adapter import Lanes, LearningJob
-from .model_registry import Registry
 
 log = logging.getLogger("sengine.training")
 
+# The other states are final: finished, stopped, timed-out and failed.
 ACTIVE = ("starting", "running", "paused", "evaluating", "saving", "stopping")
 
 
 class Cancelled(Exception):
     pass
+
+
+class TimeUp(Exception):
+    pass
+
+
+class Clock:
+    """Active time of a job. Pauses do not count."""
+
+    def __init__(self, now=time.monotonic):
+        self.now, self.began, self.idle, self.since = now, now(), 0.0, None
+
+    @property
+    def active(self):
+        return (self.now() if self.since is None else self.since) - self.began - self.idle
+
+    @contextmanager
+    def paused(self):
+        self.since = self.now()
+        try:
+            yield
+        finally:
+            self.idle += self.now() - self.since
+            self.since = None
 
 
 @dataclass(frozen=True)
@@ -64,19 +90,27 @@ class Trainer:
     Only `pause`, `resume`, `stop`, `save` and `rollback` may be called from other threads.
     """
 
-    def __init__(self, lab, spec, name, *, model=None, version=None, changed=lambda: None):
-        self.lab, self.spec, self.name = lab, spec, name
-        self.model, self.version = model or uuid4(), version
-        self.registry = Registry(lab.root)
-        self.environment = TASKS[spec.parameters.task].environment
+    def __init__(self, lab, spec, name, *, saved=None, changed=lambda: None, release=lambda: None):
+        """`saved` is the version to continue. In another scenario its weights start a new policy instead."""
+        self.lab, self.spec, self.name, self.release = lab, spec, name, release
+        self.registry = lab.registry
+        self.environment = environment_of(spec.parameters)
+        self.model, self.version, self.policy, self.origin, self.weights = uuid4(), None, None, None, None
         self.scenario = scenario_hash(self.environment, spec.parameters)
+        if saved is not None:
+            version, policy = saved.checkpoint.version, saved.checkpoint.policy.parameter_hash
+            if saved.scenario == self.scenario:
+                self.model, self.version, self.policy, self.origin = saved.model, version, policy, saved.origin
+            else:
+                self.origin = Origin(project=saved.project, model=saved.model, version=version, scenario=saved.scenario)
+                self.weights = Weights(model=saved.model, version=version, policy=policy)
         self.changed = changed
         self.progress = Progress()
         self.id = uuid4()
         self._free = threading.Event()
         self._free.set()
         self._stop = threading.Event()
-        self._orders = []
+        self._orders, self.saves = [], 0
         self._lock = threading.Lock()
         self.thread = threading.Thread(target=self._run, name="sengine-training", daemon=True)
 
@@ -107,6 +141,7 @@ class Trainer:
         self._free.set()
 
     def save(self):
+        """Evaluate and save after the present batch. A job accepts `MANUAL_SAVES` of these."""
         self._order(("save", None))
 
     def rollback(self, version):
@@ -116,6 +151,10 @@ class Trainer:
         with self._lock:
             if not self.active:
                 raise EngineError("conflict")
+            if order[0] == "save":
+                if self.saves >= MANUAL_SAVES:
+                    raise EngineError("conflict")
+                self.saves += 1
             self._orders.append(order)
 
     def join(self, timeout=None):
@@ -126,33 +165,38 @@ class Trainer:
 
     def _report(self, **values):
         now = self.progress
-        self.progress = Progress(**{**now.__dict__, "seconds": time.monotonic() - self.began, **values})
+        self.progress = Progress(**{**now.__dict__, "seconds": self.clock.active, **values})
         self.changed()
 
     def _gate(self):
-        """Between two decisions: honour pause and stop."""
+        """Between two decisions: honour pause, stop and the deadline of the present phase."""
         if not self._free.is_set():
             state = self.progress.state
             self._report(state="paused")
-            while not self._free.wait(0.2):
-                pass
+            with self.clock.paused():
+                while not self._free.wait(0.2):
+                    pass
             self._report(state=state)
         if self._stop.is_set():
             raise Cancelled
+        if self.clock.active > self.deadline:
+            raise TimeUp
 
     def _run(self):
-        self.began = time.monotonic()
+        self.clock = Clock()
         self.job = None
         try:
-            self._train()
+            end = self._train()
         except Cancelled:
-            self._report(state="stopped", message="Stopped before the final evaluation.")
+            end = dict(state="stopped", message="Stopped before the final evaluation. Saved versions are kept.")
+        except TimeUp:
+            end = dict(state="timed-out", message="Time ran out during the final evaluation. Saved versions are kept.")
         except BaseException as exc:
             failure = classify(exc)
             log.warning("training failed: %s", failure, exc_info=True)
-            self._report(state="failed", message=str(failure))
-        finally:
-            self._close()
+            end = dict(state="failed", message=str(failure))
+        self._close()
+        self._report(**end)
 
     def _close(self):
         job, self.job = self.job, None
@@ -162,12 +206,16 @@ class Trainer:
             except EngineError as exc:
                 # The grant expires on its own when the worker is gone.
                 log.warning("job end was not confirmed: %s", exc)
-        self.changed()
+        self.lanes = None
+        self.release()
 
     def _train(self):
         budget = self.spec.budget
-        worker = self.lab.worker("learning.train")
-        self.job = LearningJob(worker, self.spec, self.model, "train", self.version)
+        self.deadline = budget.minutes * 60
+        worker = self.lab.worker("learning.train", self.spec.parameters)
+        self.registry.reconcile(worker)
+        self.job = LearningJob(worker, self.spec, self.model, "train", self.version, policy=self.policy,
+                               origin=self.weights)
         self.lanes = Lanes(self.spec.parameters, budget.lanes)
         first = self.first = self.job.policy.step
         self.restored = self.version
@@ -183,9 +231,6 @@ class Trainer:
             self._judge()
             for number in range(budget.updates):
                 self._obey()
-                if time.monotonic() - self.began > budget.minutes * 60:
-                    stopped = "time"
-                    break
                 self._report(state="running")
                 self._batch()
                 every = budget.evaluate_every
@@ -194,7 +239,10 @@ class Trainer:
         except Cancelled:
             stopped = "user"
             self.job.abort()
-        self._finish(stopped)
+        except TimeUp:
+            stopped = "time"
+            self.job.abort()
+        return self._finish(stopped)
 
     def _batch(self):
         """One batch of episodes under one policy, answered by one update."""
@@ -212,19 +260,21 @@ class Trainer:
                       success=sum(s.success for s in batch.scores) / n, reward=sum(s.reward for s in batch.scores) / n,
                       distance=sum(s.distance for s in batch.scores) / n,
                       collisions=sum(s.outcome == "collision" for s in batch.scores) / n, entropy=update.entropy,
-                      gradient=update.gradient, seconds=time.monotonic() - self.began)
+                      gradient=update.gradient, seconds=self.clock.active)
         self._report(points=(*self.progress.points, point), policy=self.job.policy,
                      decisions=self.lanes.counts.executed, rejected=self.lanes.counts.rejected)
 
-    def evaluate(self, split):
+    def evaluate(self, split, verified=False):
         """Greedy episodes. The policy must be the same before and after."""
         before = self.job.policy
         batch = self.lanes.run(self.job, self.spec.evaluation(split), "evaluate", self._gate)
         if batch.updates or self.job.policy != before:
             raise EngineError("internal")
         self._report(shown=(before.step, split, batch.scores[0].seed, batch.actions[0]))
+        again = sum(verify(self.spec.parameters, a, s, self._gate) for a, s in zip(batch.actions, batch.scores)) \
+            if verified else None
         return Evaluation(controller="policy", split=split, scenario=self.scenario, policy=before,
-                          scores=tuple(batch.scores))
+                          scores=tuple(batch.scores), verified=again)
 
     def _judge(self):
         """Evaluate on the fixed seeds and save the version together with its evidence."""
@@ -234,9 +284,11 @@ class Trainer:
         self._save((found, *self.baselines), "running")
 
     def _save(self, evaluations, stopped):
+        """Commit the weights, then their evidence. The intent lets a later start finish a broken save."""
         self._report(state="saving")
-        checkpoint = self.job.save()
-        previous = self._recorded(checkpoint.version)
+        policy = self.job.policy
+        version = f"s{policy.step:08d}-{policy.state_hash[:12]}"
+        previous = self._recorded(version)
         if previous is not None:  # the same parameters again: keep what was measured before
             fresh = {(e.controller, e.split) for e in evaluations}
             evaluations = (*evaluations, *(e for e in previous.evaluations if (e.controller, e.split) not in fresh))
@@ -244,17 +296,25 @@ class Trainer:
             model=self.model, job=self.job.id, name=self.name, project=self.job.worker.scope.project,
             project_revision=self.job.worker.scope.revision, slai=self.job.worker.hello.commit,
             sengine=installed("sengine"), engine=self.environment.engine, python=platform.python_version(),
-            spec=self.spec, scenario=self.scenario, checkpoint=checkpoint, restored_from=self.restored,
-            evaluations=evaluations, seconds=time.monotonic() - self.began, stopped=stopped)
-        self.registry.save(record)
+            build=build(), spec=self.spec, scenario=self.scenario, restored_from=self.restored, origin=self.origin,
+            checkpoint=Checkpoint(version=version, checkpoint="pending", policy=policy, created="",
+                                  schema_hash=self.job.schema),
+            evaluations=evaluations, seconds=self.clock.active, stopped=stopped)
+        self.registry.intend(record)
+        checkpoint = self.job.save()
+        if checkpoint.version != version or checkpoint.policy != policy:
+            raise EngineError("asset")
+        record = self.registry.settle(record.model_copy(update={"checkpoint": checkpoint}))
         self._report(versions=self.job.checkpoints, best=self._best())
         return record
 
     def _recorded(self, version):
+        """Earlier evidence for this version, if it was measured in the present scenario."""
         try:
-            return self.registry.records(self.model).load(version)
+            record = self.registry.load(self.model, version)
         except EngineError:
             return None
+        return record if record.scenario == self.scenario else None
 
     def _best(self):
         best = self.registry.policy(self.model).best
@@ -270,29 +330,38 @@ class Trainer:
                 self._restore(version)
 
     def _restore(self, version):
-        checkpoint = self.registry.records(self.model).load(version).checkpoint
+        checkpoint = self.registry.load(self.model, version).checkpoint
         self.job.restore(checkpoint)
         self.restored = version
         self._report(policy=self.job.policy, message=f"Rolled back to {version}.")
 
     def _finish(self, stopped):
-        """Select on the fixed seeds, then measure the selected version once on held-out seeds."""
+        """Select on the fixed seeds, then measure the selected version once on held-out seeds.
+
+        This phase has its own allowance, so a job that used its time still ends with evidence.
+        """
         self._stop.clear()
+        self.deadline = self.clock.active + self.spec.budget.final_minutes * 60
+        self._save((), stopped)  # what was learned is safe before anything else is measured
         self._judge()
         chosen = self.registry.policy(self.model).best
         if chosen.checkpoint.policy.parameter_hash != self.job.policy.parameter_hash:
             self._restore(chosen.checkpoint.version)
         self._report(state="evaluating", message=f"Selected {chosen.checkpoint.version[:9]} on the fixed seeds.")
         seeds = self.spec.evaluation("held-out")
-        found = (self.evaluate("held-out"),
-                 *(baseline(self.spec.parameters, name, "held-out", seeds) for name in ("random", "reference")))
+        found = (self.evaluate("held-out", verified=True),
+                 *(baseline(self.spec.parameters, name, "held-out", seeds, self._gate)
+                   for name in ("random", "reference")))
         self._report(evaluations=(*self.progress.evaluations, *((self.job.policy.step, e) for e in found)))
         record = self._recorded(chosen.checkpoint.version)
         kept = tuple(e for e in record.evaluations if e.split != "held-out")
         self.registry.save(record.model_copy(update={"evaluations": (*kept, *found), "stopped": stopped}))
         rejected = self.job.status().rejected
-        self._report(state="stopped" if stopped == "user" else "finished", counts=rejected,
-                     best=chosen.checkpoint.version, policy=self.job.policy)
+        message = {"user": "Stopped. The best version was measured on unseen episodes.",
+                   "time": "The time limit ended training early. The best version was measured on unseen episodes.",
+                   "budget": self.progress.message}[stopped]
+        return dict(state={"user": "stopped", "time": "timed-out", "budget": "finished"}[stopped], counts=rejected,
+                    best=chosen.checkpoint.version, policy=self.job.policy, message=message)
 
 
-__all__ = ["Point", "Progress", "Trainer"]
+__all__ = ["Clock", "Point", "Progress", "Trainer"]

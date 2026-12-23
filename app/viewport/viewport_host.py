@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QWidget
 
 from ...domain.contracts.asset import Transform
 from ...geometry.placement import rigid_axes
-from ...simulation.run import outline
+from ...simulation.solids import outline
 from ...utils.engine_errors import EngineError
 from ..shell import theme
 from ..shell.session import flat, world_locals
@@ -77,8 +77,10 @@ class Viewport(QOpenGLWidget):
         self.tool = SELECT
         self.space = "local"
         self.colliders = True
+        self.forces = True  # simulation: contacts, forces and joint measurements of the shown tick
         self.isolate = True  # rigging shows the rig without its surroundings
         self.bones = True
+        self.reaching = False  # rigging: the move handle poses the joints above an object
         self.renderer = None
         self.info = {}
         self.error = None
@@ -140,7 +142,11 @@ class Viewport(QOpenGLWidget):
     def _sync(self):
         """Upload the shown document. Needs the current context."""
         asset = self.session.asset
-        if asset is not None and self.loaded is not asset:
+        if asset is None:
+            if self.loaded is not None:
+                self.renderer.unload()
+                self.loaded = None
+        elif self.loaded is not asset:
             self.renderer.load(asset)
             first = asset.info.document not in self.framed
             self.loaded = asset
@@ -269,6 +275,8 @@ class Viewport(QOpenGLWidget):
             return
         if self.session.workspace == "rigging" and self.bones:
             self._draw_bones(p, w, h)
+        if self.session.workspace == "simulation" and self.forces and self.session.run is not None:
+            self._draw_forces(p, w, h)
         for gizmo in self.gizmos():
             self._draw_gizmo(p, gizmo, w, h)
         if self.measuring is not None or self.measurement:
@@ -276,7 +284,7 @@ class Viewport(QOpenGLWidget):
         if self.band:
             a, b = self.band
             p.setPen(QPen(QColor(theme.ACCENT), 1))
-            p.setBrush(QColor(47, 220, 199, 36))
+            p.setBrush(QColor(214, 179, 0, 36))
             p.drawRect(QRectF(a, b))
         self._draw_axes(p, w, h)
         if self.session.info is not None and not self.session.info.objects:
@@ -304,10 +312,10 @@ class Viewport(QOpenGLWidget):
             if np.linalg.norm(tip) > 0.12:
                 arrow(p, centre, end, colour, 2.0, 8)
             label = centre + tip * 47 if np.linalg.norm(tip) > 0.12 else centre + (12, -10)
-            p.setPen(QColor("#f2f5f7"))
+            p.setPen(QColor(theme.TEXT))
             p.drawText(QRectF(label[0] - 10, label[1] - 10, 20, 20), Qt.AlignmentFlag.AlignCenter, "XYZ"[i])
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#f2f5f7"))
+        p.setBrush(QColor(theme.TEXT))
         p.drawEllipse(QPointF(*centre), 3, 3)
 
     def pivots(self):
@@ -341,8 +349,8 @@ class Viewport(QOpenGLWidget):
         ids = list(spots)
         pixels, depth = self.camera.project(np.array([spots[i] for i in ids]), w, h)
         at = {i: (pixels[n], depth[n]) for n, i in enumerate(ids)}
-        teal = QColor("#35ead6")
-        p.setPen(round_pen(teal, 4))
+        bone = QColor(theme.ACCENT_INK)
+        p.setPen(round_pen(bone, 4))
         for a, b in links:
             if at[a][1] > 0 and at[b][1] > 0:
                 p.drawLine(QPointF(*at[a][0]), QPointF(*at[b][0]))
@@ -350,18 +358,18 @@ class Viewport(QOpenGLWidget):
             if d <= 0:
                 continue
             if oid in self.session.selection:
-                p.setPen(QPen(QColor("#ffb35c"), 2))
-                p.setBrush(QColor(255, 106, 40, 225))
+                p.setPen(QPen(QColor(theme.MARK), 2))
+                p.setBrush(QColor(36, 58, 85, 235))
                 p.drawEllipse(QPointF(*spot), 15, 15)
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor("#ffe2cc"))
+                p.setBrush(QColor(theme.MARK))
                 p.drawEllipse(QPointF(*spot), 5, 5)
             else:
-                p.setPen(QPen(teal, 2))
-                p.setBrush(QColor(20, 90, 88, 215))
+                p.setPen(QPen(bone, 2))
+                p.setBrush(QColor(70, 67, 41, 225))
                 p.drawEllipse(QPointF(*spot), 9, 9)
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(teal)
+                p.setBrush(bone)
                 p.drawEllipse(QPointF(*spot), 4, 4)
 
     def joint_at(self, x, y):
@@ -382,7 +390,7 @@ class Viewport(QOpenGLWidget):
         active = (self.drag["gizmo"].mode, self.drag["handle"]) if self.drag else self.hover
         for handle in gizmo.layout(self.camera, w, h):
             lit = (gizmo.mode, handle.name) == active
-            colour = QColor(theme.AMBER if lit else "#e8edf1")
+            colour = QColor(theme.ACCENT if lit else "#e8edf1")
             if handle.name in AXES and not lit:
                 colour = QColor(theme.AXIS[AXES.index(handle.name)])
             if handle.kind == "axis":
@@ -401,19 +409,56 @@ class Viewport(QOpenGLWidget):
                 p.drawPolyline(QPolygonF([QPointF(*q) for q in handle.points]))
             elif handle.kind == "plane":
                 axis = {"yz": 0, "zx": 1, "xy": 2}[handle.name]
-                fill = QColor(theme.AMBER if lit else theme.AXIS[axis])
+                fill = QColor(theme.ACCENT if lit else theme.AXIS[axis])
                 fill.setAlpha(150)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(fill)
                 p.drawPolygon(QPolygonF([QPointF(*q) for q in handle.points]))
             else:
-                p.setPen(QPen(QColor("#0d1620"), 1))
+                p.setPen(QPen(QColor(theme.WINDOW), 1))
                 p.setBrush(colour)
                 x, y = handle.points[0]
                 p.drawRect(QRectF(x - 5, y - 5, 10, 10))
         if self.drag and self.drag.get("text"):
             x, y = self.drag["now"]
             label(p, x + 18, y + 18, self.drag["text"])
+
+    def _draw_forces(self, p, w, h):
+        """What the solver measured at the shown tick. Arrow length grows with the square root of the force."""
+        session, run = self.session, self.session.run
+        tick = min(session.run_tick, run.tick)
+        frame = run.frames[tick]
+        rows = [(point, force, theme.ACCENT) for point, force, _, _ in run.touching(tick) or ()]
+        rows += [(frame[part][:3, 3], force, theme.MARK) for part, force in run.pushed(tick)]
+        top = max([run.hardest, *(np.linalg.norm(f) for _, f, _ in rows)], default=0)
+        if rows and top > 0:
+            sizes = np.array([np.linalg.norm(f) for _, f, _ in rows])
+            starts = np.array([a for a, _, _ in rows], float)
+            reach = self.camera.distance * 0.12 * np.sqrt(sizes / top) / np.maximum(sizes, 1e-12)
+            ends = starts + np.array([f for _, f, _ in rows]) * reach[:, None]
+            a, front = self.camera.project(starts, w, h)
+            b, far = self.camera.project(ends, w, h)
+            for i in np.flatnonzero((front > 0) & (far > 0)):
+                colour = QColor(rows[i][2])
+                arrow(p, a[i], b[i], colour, 2.0, 8)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(colour)
+                p.drawEllipse(QPointF(*a[i]), 3, 3)
+            for i in np.argsort(-sizes)[:3]:  # the strongest ones with their value
+                if sizes[i] > 0 and front[i] > 0 and far[i] > 0:
+                    label(p, *(b[i] + (8, -8)), f"{sizes[i]:.3g} N")
+        rig = session.info.rig
+        joints = [j for j in rig.joints if run.joint(tick, j.object)] if rig else []
+        if len(joints) > 8:
+            joints = [j for j in joints if j.object in session.selection]
+        places = self.pivots()[0] if joints else {}
+        for j in joints:
+            value, _, effort = run.joint(tick, j.object)
+            turns = j.kind != "prismatic"
+            at, front = self.camera.project(places[j.object], w, h)
+            if front[0] > 0:
+                label(p, at[0][0] + 14, at[0][1], f"{np.degrees(value):.0f}°, {effort:.3g} N m" if turns
+                      else f"{value * 1000:.0f} mm, {effort:.3g} N")
 
     def _draw_measure(self, p, w, h):
         points = list(self.measuring or ())
@@ -422,12 +467,12 @@ class Viewport(QOpenGLWidget):
             *points, text = self.measurement
         if points:
             pixels, depth = self.camera.project(np.array(points), w, h)
-            p.setPen(QPen(QColor(theme.AMBER), 2))
+            p.setPen(QPen(QColor(theme.ACCENT), 2))
             if len(points) == 2 and (depth > 0).all():
                 p.drawLine(QPointF(*pixels[0]), QPointF(*pixels[1]))
                 if text:
                     label(p, *(pixels.mean(0) + (10, -10)), text)
-            p.setBrush(QColor(theme.AMBER))
+            p.setBrush(QColor(theme.ACCENT))
             for q in pixels[depth > 0]:
                 p.drawEllipse(QPointF(*q), 4, 4)
         if self.measuring is not None:
@@ -439,6 +484,11 @@ class Viewport(QOpenGLWidget):
     def set_tool(self, tool):
         self.tool = tool
         self.tool_changed.emit(tool)
+        self.refresh()
+
+    def set_reaching(self, on):
+        """Whether the move handle poses the joints above an object instead of moving the object itself."""
+        self.reaching = bool(on)
         self.refresh()
 
     def set_space(self, space):
@@ -464,7 +514,7 @@ class Viewport(QOpenGLWidget):
         main = self.gizmo()
         if main is None:
             return []
-        if self.tool == SELECT and self.session.workspace == "rigging":
+        if self.tool == SELECT and self.session.workspace == "rigging" and main.mode != MOVE:
             world = self.session.world_of(self.session.selection[-1])
             axes = rigid_axes(world) if self.space == "local" else np.eye(3)
             return [Gizmo(MOVE, world[:3, 3].copy(), axes, reach=64), main]
@@ -492,6 +542,8 @@ class Viewport(QOpenGLWidget):
         origin = world[:3, 3].copy()
         mode, names = self.tool, AXES
         joint = self._joint(oid)
+        if session.workspace == "rigging" and self.reaching and mode == SELECT and session.chain(oid):
+            return Gizmo(MOVE, origin, axes)
         if session.workspace == "rigging" and mode in (SELECT, ROTATE) and joint is not None:
             # A joint turns only around its own axis.
             if joint.kind != "revolute":
@@ -634,7 +686,11 @@ class Viewport(QOpenGLWidget):
         joint = self._joint(session.selection[-1])
         turning = session.workspace == "rigging" and gizmo.mode == ROTATE and joint is not None and joint.kind == "revolute"
         self.drag = dict(gizmo=gizmo, handle=handle, start=at, now=at, text="", moved=False)
-        if turning:
+        chain = session.chain(session.selection[-1]) if self.reaching and session.workspace == "rigging" \
+            and gizmo.mode == MOVE else ()
+        if chain:
+            self.drag.update(chain=session.selection[-1], point=gizmo.origin.copy(), result=None)
+        elif turning:
             value = session.worlds()[2][joint.object]
             self.drag.update(joint=joint, value=value, result=value)
         else:
@@ -658,6 +714,13 @@ class Viewport(QOpenGLWidget):
             drag["result"] = float(np.clip(drag["value"] + angle, joint.lower, joint.upper))
             drag["text"] = f"{np.degrees(drag['result']):.1f}°"
             session.preview(joints={joint.object: drag["result"]})
+            return
+        if "chain" in drag:
+            point = drag["point"] + delta[:3, 3]
+            session.joints = {}
+            drag["result"], miss = session.reach(drag["chain"], point)
+            drag["text"] = "Reached" if miss < 0.001 else f"{miss * 1000:.0f} mm short"
+            session.preview(joints=drag["result"])
             return
         targets = {oid: delta @ world for oid, world in drag["targets"].items()}
         drag["result"] = world_locals(session.info, drag["worlds"], targets)
@@ -788,6 +851,10 @@ class Viewport(QOpenGLWidget):
         session = self.session
         if "joint" in drag:
             session.set_joint(drag["joint"].object, drag["result"])
+            return
+        if "chain" in drag:
+            if not drag["result"] or not session.set_joints("Reach", drag["result"]):
+                session.preview()
             return
         changes = [Transform(op="transform", id=oid, value=flat(m)) for oid, m in (drag["result"] or {}).items()]
         word = {MOVE: "Move", ROTATE: "Rotate", SCALE: "Scale"}[drag["gizmo"].mode]
@@ -929,7 +996,7 @@ def label(p, x, y, text):
     width = metrics.horizontalAdvance(text) + 16
     box = QRectF(x, y - 11, width, 22)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(13, 22, 32, 225))
+    p.setBrush(QColor(*theme.SCRIM, 225))
     p.drawRoundedRect(box, 3, 3)
     p.setPen(QColor("#ffffff"))
     p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)

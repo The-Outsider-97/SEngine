@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 from ..shell import theme
 from .fields import Choice, button
 
-COLOUR = {logging.WARNING: theme.AMBER, logging.ERROR: theme.RED, logging.CRITICAL: theme.RED}
+COLOUR = {logging.WARNING: theme.ACCENT_INK, logging.ERROR: theme.DANGER, logging.CRITICAL: theme.DANGER}
 
 
 class Relay(QObject):

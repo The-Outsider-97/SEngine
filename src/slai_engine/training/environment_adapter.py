@@ -15,7 +15,7 @@ from ..api.contracts.requests import (
 )
 from ..domain.contracts.environment import Observed, Result
 from ..domain.contracts.training import Score
-from ..simulation.tasks import TASKS, make
+from ..simulation.tasks import environment_of, make
 from ..utils.engine_errors import EngineError
 from ..utils.engine_helpers import canonical_bytes, digest
 
@@ -25,19 +25,22 @@ RENEW_SECONDS = 60
 class LearningJob:
     """The caller's end of one authorised job. It renews its grant before that expires."""
 
-    def __init__(self, worker, spec, model, purpose, version=None):
+    def __init__(self, worker, spec, model, purpose, version=None, policy=None, origin=None,
+                 release=lambda: None):
+        """`policy` is the parameter hash that `version` must have. The worker refuses anything else."""
         self.worker, self.spec, self.model, self.purpose = worker, spec, model, purpose
-        self.id = uuid4()
-        self.schema = TASKS[spec.parameters.task].environment.schema
-        self.turn = 0
+        self.id, self.version = uuid4(), version
+        self.schema = environment_of(spec.parameters).schema
+        self.turn, self.release = 0, release
         self.checkpoints = ()
-        self.authorise(version)
+        self.authorise(version, policy, origin)
 
-    def authorise(self, version=None):
+    def authorise(self, version=None, policy=None, origin=None, renew=False):
         """Ask Governance again. The answer replaces the grant of this job."""
         body = LearningStart(op="learning.start", model=self.model, job=self.id, purpose=self.purpose, spec=self.spec,
                              digest=digest(canonical_bytes(self.spec.model_dump(mode="json"))),
-                             schema_hash=self.schema, version=version)
+                             schema_hash=self.schema, version=version, policy=policy, origin=origin,
+                             renew=renew)
         reply = self.worker.call(body)
         self.grant, self.expires, self.algorithm = reply.grant, reply.expires, reply.algorithm
         self.policy, self.checkpoints = reply.policy, reply.checkpoints
@@ -45,7 +48,7 @@ class LearningJob:
 
     def renew(self):
         if self.expires - time.time() < RENEW_SECONDS:
-            self.authorise()
+            self.authorise(renew=True)
 
     def step(self, lanes):
         self.renew()
@@ -85,7 +88,11 @@ class LearningJob:
 
     def stop(self):
         """End the job and revoke its grant."""
-        return self._status("learning.stop")
+        try:
+            self.renew()
+            return self._status("learning.stop")
+        finally:
+            self.release()
 
 
 def checked(task, choice, live):
@@ -179,4 +186,4 @@ def score(task, reward):
     if not math.isfinite(reward):
         raise EngineError("native")
     return Score(seed=task.seed, outcome=task.outcome, success=task.success, reward=reward, decisions=task.decisions,
-                 distance=task.distance, digest=task.digest())
+                 distance=task.distance, digest=task.digest(), trajectory=task.trajectory)

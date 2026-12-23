@@ -242,7 +242,7 @@ class Online(StudioCase):
         self.assertEqual([table.topLevelItem(i).text(1) for i in range(3)], ["Policy", "Reference", "Random"])
         self.assertEqual([r[2] for r in w.shell.results.success.rows], [g.success for g in run.status.result.groups])
         QTest.mouseClick(w.shell.findings.again, Qt.MouseButton.LeftButton)
-        w.until(lambda: "Identical" in w.shell.findings.verdict.text())
+        w.until(lambda: "repeated exactly" in w.shell.findings.verdict.text())
 
         self.workspace("game")
         setup = w.shell.match

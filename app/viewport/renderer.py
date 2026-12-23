@@ -195,8 +195,8 @@ class Style:
     hidden: frozenset = frozenset()
     lines: tuple = ()  # (points (n, 2, 3), rgba)
     transparent: bool = False
-    background: tuple = (0.020, 0.026, 0.034)
-    accent: tuple = (0.18, 0.87, 0.80)
+    background: tuple = (0.021, 0.024, 0.031)
+    accent: tuple = (0.84, 0.70, 0.0)  # as displayed, the editor's accent
     sun: tuple = ((-0.38, -0.56, 0.74), (3.2, 3.1, 2.95))  # towards the light, colour
     points: tuple = field(default=())  # (position, colour)
     line_width: float = 2.0
@@ -254,6 +254,14 @@ class Renderer:
             texture.release()
         self.meshes, self.textures = used, images
         self.asset = asset
+
+    def unload(self):
+        """Forget the scene. A closed project may not leave its geometry on screen."""
+        for mesh in self.meshes.values():
+            self._release(mesh)
+        for texture in self.textures.values():
+            texture.release()
+        self.meshes, self.textures, self.objects, self.materials, self.asset = {}, {}, [], {}, None
 
     def _mesh(self, v, f, n, uv):
         corners, normals = smooth(np.asarray(v), np.asarray(f), np.asarray(n))
@@ -475,7 +483,7 @@ class Renderer:
                 rows.append(np.stack((a, b), 1))
             strong = np.tile(np.arange(-half, half + 1) % 10 == 0, 2)
             segments = np.concatenate(rows)
-            colours = np.where(strong[:, None], (0.30, 0.36, 0.42, 0.55), (0.24, 0.29, 0.34, 0.28))
+            colours = np.where(strong[:, None], (0.33, 0.36, 0.42, 0.55), (0.26, 0.29, 0.34, 0.28))
             self._segments(segments, colours, reach)
         if style.lines:
             self.ctx.disable(moderngl.DEPTH_TEST)

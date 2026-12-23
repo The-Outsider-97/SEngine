@@ -1,13 +1,13 @@
 """Experiments: one question, common episodes and the measured answer."""
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QBoxLayout, QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from ...domain.contracts.experiment import TUNABLE, Axis, ExperimentSpec, PolicyVersion
 from ...utils.engine_errors import EngineError
 from .charts import COLOURS, NAMES, Dots, Lines, Series
 from .fields import Choice, Number, Section, note
-from .task_form import FIELDS, TaskSection, elastic, fill, limits, table
+from .task_form import FIELDS, TaskSection, elastic, fact, fill, limits, table
 from .training import scroll
 
 KINDS = {"compare": ("Compare controllers", "Runs every controller in the same episodes."),
@@ -73,7 +73,7 @@ class ExperimentSetup(QWidget):
         box.addWidget(self.why)
         box.addStretch()
         outer.addWidget(scroll(inside))
-        for signal in (studio.changed, studio.trained, studio.tested, studio.listed):
+        for signal in (studio.changed, studio.trained, studio.tested, studio.listed, studio.bench.changed):
             signal.connect(self.refresh)
         self.refresh()
 
@@ -86,8 +86,8 @@ class ExperimentSetup(QWidget):
         studio, name = self.studio, self.axis.currentData()
         text = self.values.get((studio.task, name))
         if text is None:
-            low, high = limits(type(studio.current), name)
-            base = getattr(studio.current, name) or high / 4
+            low, high = limits(studio.kind, name)
+            base = getattr(studio.current, name, None) or high / 4
             text = ", ".join(f"{min(high, max(low, base * f)):.4g}" for f in (0.5, 0.75, 1, 1.5, 2))
             text = ", ".join(dict.fromkeys(text.split(", ")))
         self.list.setText(text)
@@ -99,7 +99,7 @@ class ExperimentSetup(QWidget):
         self.kind.fill([(t, k) for k, (t, _) in KINDS.items()], self.kind_)
         self.about.setText(KINDS[self.kind_][1])
         sweep = self.kind_ == "sweep"
-        names = TUNABLE[studio.task]
+        names = TUNABLE[studio.kind.model_fields["task"].default]
         now = self.axis.currentData()
         self.axis.fill([(FIELDS[n][0], n) for n in names], now if now in names else names[0])
         if now not in names or not self.list.text():
@@ -161,23 +161,28 @@ class Results(QWidget):
         box.addWidget(self.line)
         row = QHBoxLayout()
         inside = QWidget(objectName="panel")
-        charts = QHBoxLayout(inside)
+        charts = self.charts = QHBoxLayout(inside)
         charts.setContentsMargins(0, 0, 0, 0)
         empty = "Run an experiment, or choose a saved one."
-        self.success = Dots("Successful episodes", "%", (0, 1), empty)
-        self.reward = Dots("Mean reward with 95 % interval", empty=empty)
-        self.success_line = Lines("Successful episodes", "", "%", (0, 1))
-        self.reward_line = Lines("Mean reward with 95 % interval", "")
+        self.success = Dots("Success, 95 % interval", "%", (0, 1), empty)
+        self.reward = Dots("Mean reward, 95 % interval", empty=empty)
+        self.success_line = Lines("Success, 95 % interval", "", "%", (0, 1))
+        self.reward_line = Lines("Mean reward, 95 % interval", "")
         for w in (self.success, self.success_line, self.reward, self.reward_line):
             charts.addWidget(w, 1)
         row.addWidget(scroll(inside), 5)
-        self.table = table(["Group", "Controller", "Success", "Reward", "Miss (m)", "Reward per unit",
+        self.table = table(["Group", "Controller", "Success", "Reward", "Miss", "Reward per unit",
                              "Computed by"], "Experiment results", 6)
         row.addWidget(self.table, 4)
         box.addLayout(row, 1)
         studio.tested.connect(self.refresh)
         studio.changed.connect(self._project)
         self.refresh()
+
+    def resizeEvent(self, event):
+        """Side by side while both charts have room, else one above the other."""
+        super().resizeEvent(event)
+        self.charts.setDirection(QBoxLayout.Direction.LeftToRight if self.width() >= 700 else QBoxLayout.Direction.TopToBottom)
 
     def _project(self):
         if self.studio.lab is None:
@@ -199,7 +204,8 @@ class Results(QWidget):
             e = self.experiment
             groups, effects, axis = e.groups, e.effects, e.spec.axis
             text = f"{e.name}: {sum(len(g.scores) for g in groups)} episodes in {e.seconds:.1f} s"
-            text += ". First episode reproduced exactly." if e.verified else ". The first episode was NOT reproduced."
+            text += f". {sum(g.verified or 0 for g in e.groups) or int(e.verified)} of {e.episodes} episodes repeated exactly." \
+                + ("" if e.verified else " Do not compare these results.")
             self.line.setText(text)
         else:
             groups, effects = (), ()
@@ -215,15 +221,15 @@ class Results(QWidget):
                 out = []
                 for kind in dict.fromkeys(g.controller for g in groups):
                     mine = sorted((g for g in groups if g.controller == kind), key=lambda g: getattr(g.parameters, axis.name))
-                    spread = dict(lows=tuple(g.interval[0] for g in mine),
-                                  highs=tuple(g.interval[1] for g in mine)) if name == "reward" else {}
+                    known = [g.interval if name == "reward" else g.success_interval for g in mine]
+                    spread = dict(lows=tuple(a for a, _ in known), highs=tuple(b for _, b in known)) if all(known) else {}
                     out.append(Series(NAMES[kind], COLOURS[kind], tuple(getattr(g.parameters, axis.name) for g in mine),
                                       tuple(getattr(g, name) for g in mine), **spread))
                 chart.show_series(out)
         else:
             many = len({g.label for g in groups}) > 1
             labels = [g.label if many else NAMES[g.controller] for g in groups]
-            self.success.show_rows((t, g.controller, g.success, None, None) for t, g in zip(labels, groups))
+            self.success.show_rows((t, g.controller, g.success, *(g.success_interval or (None, None))) for t, g in zip(labels, groups))
             self.reward.show_rows((t, g.controller, g.reward, *g.interval) for t, g in zip(labels, groups))
         slopes = {(x.controller, x.parameter): f"{x.effect:+.3g}" for x in effects}
         fill(self.table, [((g.label, NAMES[g.controller], f"{g.success:.0%}", f"{g.reward:.3f}", f"{g.distance:.3f}",
@@ -245,7 +251,7 @@ class Findings(QWidget):
         box.addWidget(self.list, 3)
         row = QHBoxLayout()
         self.again = QPushButton("Reproduce")
-        self.again.setToolTip("Repeat the recorded first episode now and compare its final state")
+        self.again.setToolTip("Repeat every recorded episode now and compare the whole trajectory")
         self.again.clicked.connect(self._again)
         row.addWidget(self.again)
         self.verdict = QLabel(objectName="note")
@@ -291,16 +297,18 @@ class Findings(QWidget):
         if show:
             self.studio.show_experiment(e)
         spec = e.spec
-        facts = [("Task", spec.parameters.task), ("Seed", spec.seed), ("Physics", e.engine),
+        facts = [("Task", self.studio.title(spec.parameters)), ("Seed", spec.seed), ("Physics", e.engine),
                  ("SLAI revision", e.slai[:12]), ("Project revision", e.project_revision),
                  ("Scenario hash", e.groups[0].scenario[:16]), ("Created", e.created[:19].replace("T", " "))]
         if spec.policy:
             facts.insert(1, ("Policy", f"{spec.policy.version[:9]}, {spec.policy.parameter_hash[:12]}"))
-        facts += [(FIELDS[n][0], f"{v:g}{FIELDS[n][1]}") for n, v in spec.parameters.model_dump().items() if n != "task"]
+        if spec.parameters.task == "authored":
+            facts.insert(1, ("Environment", spec.parameters.environment[:16]))
+        facts += [fact(n, v, spec.parameters.task) for n, v in spec.parameters.model_dump().items() if n in FIELDS]
         self.details.setText("<table cellspacing=6>" + "".join(f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in facts)
                              + "</table>")
 
     def _again(self):
         self.verdict.setText("Repeating…")
-        self.studio.reproduce(self.record, lambda same: self.verdict.setText(
-            "Identical final state." if same else "The final state differs."))
+        self.studio.reproduce(self.record, lambda same: self.verdict.setText(f"{same}." if same else (
+            f"Differs: {same}." if same is not False else "It could not be repeated.")))

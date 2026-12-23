@@ -95,6 +95,11 @@ PYBIND11_MODULE(_native, m) {
       .def_readwrite("restitution", &Entity::restitution)
       .def_readwrite("trigger", &Entity::trigger)
       .def_readwrite("hinge", &Entity::hinge)
+      .def_readwrite("slide", &Entity::slide)
+      .def_readwrite("weld", &Entity::weld)
+      .def_readwrite("lower", &Entity::lower)
+      .def_readwrite("damping", &Entity::damping)
+      .def_readwrite("exclude", &Entity::exclude)
       .def_readwrite("kinematic", &Entity::kinematic)
       .def_readwrite("anchor", &Entity::anchor)
       .def_readwrite("axis", &Entity::axis)
@@ -123,7 +128,8 @@ PYBIND11_MODULE(_native, m) {
                              [](const Pose &v) { return v.velocity; })
       .def_property_readonly("angle", [](const Pose &v) { return v.angle; })
       .def_property_readonly("rate", [](const Pose &v) { return v.rate; })
-      .def_property_readonly("effort", [](const Pose &v) { return v.effort; });
+      .def_property_readonly("effort", [](const Pose &v) { return v.effort; })
+      .def_property_readonly("inertia", [](const Pose &v) { return v.inertia; });
   py::class_<Event>(m, "Event")
       .def_property_readonly("tick", [](const Event &v) { return v.tick; })
       .def_property_readonly("kind", [](const Event &v) { return v.kind; })
@@ -147,6 +153,9 @@ PYBIND11_MODULE(_native, m) {
       })
       .def("velocities", [](const Snapshot &v) {
         return table(v.poses.size(), 3, [&](size_t i) { return v.poses[i].velocity.data(); });
+      })
+      .def("joints", [](const Snapshot &v) { // angle, rate, effort, inertia
+        return table(v.poses.size(), 4, [&](size_t i) { return &v.poses[i].angle; });
       })
       .def_property_readonly("stamp", [](const Snapshot &v) { return v.stamp; })
       .def_property_readonly("poses", [](const Snapshot &v) { return v.poses; })
@@ -241,6 +250,14 @@ PYBIND11_MODULE(_native, m) {
       .def("snapshot", &Runtime::snapshot)
       .def("pump", &Runtime::pump)
       .def("ray", &Runtime::ray)
+      .def("contacts", [](const Runtime &v) { // rows of point, normal, force, then both bodies
+        auto found = v.contacts();
+        std::vector<std::pair<Handle, Handle>> bodies;
+        for (auto &c : found)
+          bodies.emplace_back(c.a, c.b);
+        return py::make_tuple(
+            table(found.size(), 9, [&](size_t i) { return found[i].point.data(); }), bodies);
+      })
       .def("render_probe", &Runtime::render_probe)
       .def("step", &Runtime::step, py::arg("stamp"), py::arg("count") = 1,
            py::arg("actions") = std::vector<Force>{},

@@ -21,10 +21,12 @@ if TOOLKIT:
     from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt
     from PySide6.QtGui import QDropEvent, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox
 
     from slai_engine.assets import library
-    from slai_engine.editor.launchers.editor import compose
+    from slai_engine.editor.launchers.editor import compose, connection, installed
+    from slai_engine.editor.shell import theme
+    from slai_engine.editor.shell.dialogs import ConnectionDialog
     from slai_engine.editor.viewport.viewport_host import MIME
 
 LEFT = Qt.MouseButton.LeftButton if TOOLKIT else None
@@ -176,6 +178,12 @@ class EditorCase(unittest.TestCase):
     def errors(self):
         return [t for level, t in self.w.notes if level == "error"]
 
+    def shot(self, name):
+        folder = os.environ.get("EDITOR_SCREENSHOTS")
+        if folder:
+            self.w.spin(0.2)
+            self.w.shell.grab().save(f"{folder}/{name}.png")
+
 
 class Offline(EditorCase):
     connected, files = False, ()
@@ -196,6 +204,34 @@ class Offline(EditorCase):
         self.assertIn("not configured", w.shell.facts.text())
         self.assertIsNone(w.session.info)
         self.assertTrue(any("not configured" in t for _, t in w.notes))
+        # A model says what is missing, instead of a capability that nobody can place.
+        with mock.patch.object(ConnectionDialog, "exec", return_value=0) as asked:
+            w.shell.open_document(str(library.ROOT / "geometry" / "crate.sgeo"))
+        self.assertEqual(asked.call_count, 1)
+        self.assertIn("SGEO files open through SLAI", self.errors()[-1])
+        self.assertFalse((root / "assets" / "crate.sgeo").exists())
+
+    def test_the_installation_is_found(self):
+        base, folder = self.w.base / "install", self.w.base / "own"
+        python = base / "worker" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+        for place in (base / "SLAI" / "src", python.parent, base / "editor", folder / "keys"):
+            place.mkdir(parents=True)
+        python.touch()
+        self.assertEqual(installed(folder, base / "worker"), {})
+        self.assertEqual(installed(folder, base / "editor"), dict(slai_root=base / "SLAI", worker_python=python))
+        key = folder / "governance.key"
+        key.touch()
+        self.assertEqual(installed(folder, base / "editor")["key_file"], key)
+        prefs = self.w.shell.prefs
+        prefs.folder, before = folder, prefs.folder
+        self.addCleanup(setattr, prefs, "folder", before)
+        with mock.patch.object(sys, "prefix", str(base / "editor")):
+            self.assertEqual(connection(prefs, {}), [base / "SLAI", python, key, None])
+            prefs.set(slai_root=str(base / "moved away"), key_file=str(python))
+            self.assertEqual(connection(prefs, {}), [base / "SLAI", python, python, None])
+            self.assertEqual(connection(prefs, dict(key_file=key))[2], key)
+        (folder / "keys" / "governance-1.key").touch()
+        self.assertNotIn("key_file", installed(folder, base / "editor"), "two keys, and no way to tell which")
 
     def test_layouts(self):
         w = self.w
@@ -231,6 +267,29 @@ class Offline(EditorCase):
         w.spin()
         self.assertTrue(shell.docks["outliner"].isVisible())
 
+    def test_no_leftover_tab_bars(self):
+        """Coming back to a workspace once left the previous one's tabs on top of the panels."""
+        shell = self.w.shell
+
+        def shown():
+            self.w.spin(0.2)
+            return [[b.tabText(i) for i in range(b.count())] for b in shell._panel_bars()
+                    if b.isVisible() and b.count()]
+
+        names = tuple(shell.tabs)
+        first = {}
+        for name in names:
+            shell.set_workspace(name)
+            first[name] = shown()
+            self.assertEqual(len(first[name]), 1, (name, first[name]))
+        for name in names * 2:
+            shell.set_workspace(name)
+            self.assertEqual(shown(), first[name], name)
+        shell.toggle_large()
+        self.assertEqual(shown(), [])
+        shell.toggle_large()
+        self.assertEqual(shown(), first[names[-1]])
+
     def test_window(self):
         w = self.w
         shell = w.shell
@@ -249,6 +308,18 @@ class Offline(EditorCase):
             self.assertEqual(shell.workspace.name, name)
             self.assertGreaterEqual(shell.viewport.width(), 320)
 
+    def test_logo(self):
+        """The packaged logo reaches the window and the taskbar in every size Windows asks for."""
+        icon = self.w.shell.windowIcon()
+        self.assertEqual({16, 32, 48, 256} - {s.width() for s in icon.availableSizes()}, set())
+        for dark in (False, True):
+            image = theme.logo(dark).pixmap(48, 48).toImage()
+            solid = [image.pixelColor(x, y) for x in range(48) for y in range(48)
+                     if image.pixelColor(x, y).alpha() > 200]
+            self.assertGreater(len(solid), 300)
+            yellow = np.mean([c.redF() - c.blueF() for c in solid])
+            (self.assertLess if dark else self.assertGreater)(yellow, 0.3)
+
     def test_accessible_controls(self):
         """Every control that takes focus has a name for screen readers."""
         from PySide6.QtWidgets import QAbstractButton, QAbstractSpinBox, QComboBox, QLineEdit
@@ -262,6 +333,41 @@ class Offline(EditorCase):
                 if not (widget.accessibleName() or (isinstance(widget, QAbstractButton) and widget.text())):
                     missing.append(f"{type(widget).__name__} {widget.objectName()} in {type(widget.parent()).__name__}")
         self.assertEqual(missing, [])
+
+
+@unittest.skipUnless(READY, "needs the SLAI worker environment")
+class FirstStart(EditorCase):
+    """Started without arguments, as an operator does. The other tests hand over the connection."""
+
+    connected, files = False, ()
+
+    def fill(self, dialog):
+        dialog.root.text.setText(os.environ["SLAI_ROOT"])
+        dialog.python.text.setText(os.environ["SLAI_WORKER_PYTHON"])
+        dialog.create_key()
+        dialog.finish()
+        self.asked += 1
+        return dialog.result()
+
+    def test_a_model_opens_after_one_question(self):
+        w, self.asked = self.w, 0
+        w.session.create_project(w.base / "First", library.template("empty"))
+        w.until(lambda: w.session.project is not None)
+        model = w.base / "outside.sgeo"
+        model.write_bytes(library.read("geometry/crate.sgeo"))
+        with mock.patch.object(ConnectionDialog, "exec", lambda dialog: self.fill(dialog)):
+            w.shell.open_document(str(model))
+            w.settle(True)
+        self.assertEqual((w.session.path, self.asked), ("assets/outside.sgeo", 1))
+        self.assertEqual(self.errors(), [])
+        self.finish()
+        w = self.launch()  # the answer is remembered
+        self.assertIsNone(w.session.link.missing())
+        w.shell.open_project(w.base / "First")
+        w.until(lambda: w.session.asset is not None)
+        w.settle(True)
+        self.assertEqual(w.session.path, "assets/outside.sgeo")
+        self.assertEqual(self.errors(), [])
 
 
 @unittest.skipUnless(READY, "real SLAI worker is not configured")
@@ -426,7 +532,6 @@ class Editing(EditorCase):
         w, s = self.w, self.w.session
         root = s.project.root
         w.choose("Crate")
-        out = w.shell.outliner
         path = root / s.path
         original = path.read_bytes()
         w.shell.properties.name.name.setText("Saved crate")
@@ -591,6 +696,40 @@ class Rigging(EditorCase):
             np.testing.assert_allclose(shown[i], np.reshape(reference[obj.id][0], (4, 4)), atol=1e-9)
         self.assertEqual(self.errors(), [])
 
+    def test_reach_poses_the_whole_arm(self):
+        w, s = self.w, self.w.session
+        palm = w.named("Palm")
+        s.seek(1.0)
+        w.choose("Palm")
+        joints = [s.object(j.object).name for j in s.chain(palm.id)]
+        self.assertEqual(joints[:2], ["Wrist", "Elbow"])
+        frame = s.object(palm.id).local
+        start = s.world_of(palm.id)[:3, 3].copy()
+        w.view.set_tool("select")
+        w.trigger("reach")
+        self.assertTrue(w.view.reaching)
+        handle = w.handle("x", "move")
+        undo = len(s.documents.history.undo)
+        w.drag(handle, handle + QPoint(-30, 12))
+        shown = s.world_of(palm.id)[:3, 3].copy()
+        w.settle()
+        self.assertGreater(np.linalg.norm(shown - start), 0.03)
+        np.testing.assert_allclose(s.world_of(palm.id)[:3, 3], shown, atol=1e-6)
+        self.assertEqual(s.object(palm.id).local, frame, "the part itself was not moved")
+        self.assertEqual(len(s.documents.history.undo), undo + 1, "one drag is one step")
+        # The same by numbers, and a point that no pose reaches.
+        w.shell.properties.reach.at.boxes[2].setValue(float(shown[2]) + 0.05)
+        w.settle()
+        self.assertAlmostEqual(s.world_of(palm.id)[2, 3], round(float(shown[2]) + 0.05, 3), places=3)
+        w.shell.properties.reach.at.boxes[2].setValue(9.0)
+        w.settle()
+        self.assertIn("closest pose", w.notes[-1][1])
+        for j in s.info.rig.joints:
+            self.assertTrue(j.lower - 1e-9 <= s.joint_value(j.object) <= j.upper + 1e-9)
+        w.trigger("reach")
+        self.assertFalse(w.view.reaching)
+        self.assertEqual(self.errors(), [])
+
     def test_timeline(self):
         w, s = self.w, self.w.session
         t = w.shell.timeline.tracks
@@ -665,6 +804,34 @@ class Rigging(EditorCase):
 class Preview(EditorCase):
     files = ("environments/test_cell.sgeo",)
 
+    def test_selection_becomes_a_reusable_asset(self):
+        """A rigged arm is stored with its joints and clips, and works again in another scene."""
+        w, s = self.w, self.w.session
+        w.choose("Robot Arm")
+        before = (s.info, s.handle, s.path)
+        with mock.patch.object(QInputDialog, "getText", return_value=("assets/my_arm", True)):
+            w.trigger("keep_part")
+            w.settle(True)
+            self.assertEqual((s.info, s.handle, s.path), before, "the open scene does not change")
+            w.trigger("keep_part")  # an existing file is never replaced
+        self.assertIn("Save selection as asset", w.shell.notice.text())
+        s.open_document("assets/my_arm.sgeo")
+        w.until(lambda: s.path == "assets/my_arm.sgeo")
+        names = {o.name for o in s.info.objects}
+        self.assertTrue({"Robot Arm", "Shoulder", "Palm"} <= names)
+        self.assertNotIn("Crate", names)
+        root, = (o for o in s.info.objects if o.parent is None)
+        self.assertEqual(root.name, "Robot Arm")
+        np.testing.assert_allclose(s.world_of(root.id)[:3, 3], 0, atol=1e-9)
+        self.assertEqual(len(s.info.rig.joints), len(before[0].rig.joints))
+        self.assertTrue(any(c.tracks for c in s.info.rig.clips))
+        s.open_document(before[2])
+        w.until(lambda: s.path == before[2])
+        w.shell.place("assets/my_arm.sgeo", (2.0, 1.0, 0.5))
+        w.settle(True)
+        self.assertEqual(len(s.info.rig.joints), 2 * len(before[0].rig.joints))
+        self.assertEqual(self.errors(), [])
+
     def test_scene_and_thumbnails(self):
         w, s = self.w, self.w.session
         image = w.view.grabFramebuffer()
@@ -721,6 +888,17 @@ class Preview(EditorCase):
         w.shell.docks["metrics"].raise_()
         w.spin(0.1)
         self.assertGreater(w.shell.metrics.table.topLevelItemCount(), 5)
+        self.assertIn("Contact force", [w.shell.metrics.table.topLevelItem(i).text(0) for i in range(5)])
+        shown = w.shell.viewport.overlay.grab().toImage()
+        self.shot("forces")
+        w.trigger("forces")
+        self.assertNotEqual(w.shell.viewport.overlay.grab().toImage(), shown, "forces are drawn over the scene")
+        w.trigger("forces")
+        out = w.base / "run"  # the chosen kind of file adds its ending
+        with mock.patch.object(QFileDialog, "getSaveFileName", return_value=(str(out), "Table (*.csv)")):
+            w.trigger("export")
+        w.until(lambda: out.with_suffix(".csv").exists())
+        self.assertEqual(len(out.with_suffix(".csv").read_text().splitlines()), 242)
         self.assertEqual(w.shell.metrics.events.topLevelItemCount(), len(s.run.events))
         w.trigger("reset")
         self.assertEqual((s.run_tick, s.run.tick), (0, 0))
@@ -730,10 +908,12 @@ class Preview(EditorCase):
         w.spin()
         self.assertIsNone(s.run)
         w.trigger("step")
+        w.until(lambda: s.run_tick == 1)
         s.run.advance(239)
         self.assertNotEqual(s.run.digest(), first)
         w.shell.scenario.change(scenario="rig-motion")
         w.trigger("step")
+        w.until(lambda: s.run_tick == 1)
         s.run.advance(100)
         s.scrub(100)
         self.assertEqual((s.info, s.handle, s.project.manifest), source)

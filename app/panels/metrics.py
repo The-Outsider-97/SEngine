@@ -7,6 +7,8 @@ from PySide6.QtWidgets import QHBoxLayout, QHeaderView, QTreeWidget, QTreeWidget
 
 from ..shell import theme
 
+ROWS = 500  # newest events in the table
+
 
 class Plot(QWidget):
     """Kinetic energy against time, straight from the recording."""
@@ -30,19 +32,21 @@ class Plot(QWidget):
             p.setPen(QColor(theme.MUTED))
             p.drawText(area, Qt.AlignmentFlag.AlignCenter, "Run the simulation to record values.")
             return
-        values = np.array([s.kinetic for s in run.stats])
-        top = max(values.max(), 1e-9)
+        stats = run.stats
+        every = max(1, len(stats) // 600)  # one point for each pixel is enough
+        values = np.array([max(s.kinetic for s in stats[i:i + every]) for i in range(0, len(stats), every)])
+        top = max(run.peak.kinetic, 1e-9)
         p.setPen(QColor(theme.MUTED))
         p.drawText(QRectF(0, area.top() - 8, 54, 16), Qt.AlignmentFlag.AlignRight, f"{top:.3g}")
         p.drawText(QRectF(0, area.bottom() - 10, 54, 16), Qt.AlignmentFlag.AlignRight, "0")
         p.drawText(QRectF(area.left(), area.bottom() + 4, area.width(), 16), Qt.AlignmentFlag.AlignRight,
                    f"{run.time(run.total):.1f} s")
-        x = area.left() + np.arange(len(values)) / run.total * area.width()
+        x = area.left() + np.arange(len(values)) * every / run.total * area.width()
         y = area.bottom() - values / top * (area.height() - 4)
         p.setPen(QPen(QColor(theme.ACCENT), 2))
         p.drawPolyline(QPolygonF([QPointF(a, b) for a, b in zip(x, y)]))
-        at = x[min(self.session.run_tick, len(x) - 1)]
-        p.setPen(QPen(QColor(theme.AMBER), 1))
+        at = area.left() + self.session.run_tick / run.total * area.width()
+        p.setPen(QPen(QColor(theme.MARK), 1))
         p.drawLine(QPointF(at, area.top()), QPointF(at, area.bottom()))
 
 
@@ -59,7 +63,7 @@ class Metrics(QWidget):
         row.addWidget(self.table, 3)
         row.addWidget(self.plot, 3)
         row.addWidget(self.events, 4)
-        self.count = -1
+        self.count, self.source = 0, None
         session.playback.connect(self.refresh)
 
     @staticmethod
@@ -74,21 +78,33 @@ class Metrics(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.count = -1
         self.refresh()
 
     def rows(self):
         run, tick = self.session.run, self.session.run_tick
-        now, all_ = run.stats[tick], run.stats
-        steps = np.array([s.step_ns for s in all_[1:]] or [0]) / 1e6
+        now, peak, ran = run.stats[tick], run.peak, max(1, run.tick)
         yield "Tick", f"{tick}", f"{run.tick}"
-        yield "Contacts", now.contacts, max(s.contacts for s in all_)
-        yield "Penetration", f"{now.depth * 1000:.3f} mm", f"{max(s.depth for s in all_) * 1000:.3f} mm"
-        yield "Kinetic energy", f"{now.kinetic:.4f} J", f"{max(s.kinetic for s in all_):.4f} J"
-        yield "Potential energy", f"{now.potential:.4f} J", f"{max(s.potential for s in all_):.4f} J"
-        yield "Step time", f"{now.step_ns / 1e6:.3f} ms", f"{steps.max():.3f} ms"
-        yield "Mean step time", f"{steps.mean():.3f} ms", ""
+        yield "Contacts", now.contacts, peak.contacts
+        found = run.touching(tick)
+        if found is not None:
+            yield "Contact force", f"{max((np.linalg.norm(f) for _, f, _, _ in found), default=0):.2f} N", \
+                f"{run.hardest:.2f} N"
+        yield "Penetration", f"{now.depth * 1000:.3f} mm", f"{peak.depth * 1000:.3f} mm"
+        yield "Kinetic energy", f"{now.kinetic:.4f} J", f"{peak.kinetic:.4f} J"
+        yield "Potential energy", f"{now.potential:.4f} J", f"{peak.potential:.4f} J"
+        yield "Step time", f"{now.step_ns / 1e6:.3f} ms", f"{peak.step_ns / 1e6:.3f} ms"
+        yield "Mean step time", f"{run.busy / ran / 1e6:.3f} ms", ""
+        if self.session.pace is not None:
+            yield "Speed", f"{self.session.pace:.2f} × real time", ""
         yield "Bodies", len(run.parts), ""
+        if self.session.run_settings.scenario == "articulated":
+            for oid in self.session.selection:
+                found = run.joint(tick, oid)
+                if found:
+                    name = self.session.object(oid).name
+                    yield f"{name} value", f"{found[0]:.4f}", ""
+                    yield f"{name} rate", f"{found[1]:.4f}", ""
+                    yield f"{name} effort", f"{found[2]:.3f}", ""
 
     def refresh(self):
         if not self.isVisible():
@@ -98,13 +114,18 @@ class Metrics(QWidget):
         if run:
             for row in self.rows():
                 self.table.addTopLevelItem(QTreeWidgetItem([str(v) for v in row]))
-        count = (id(run), len(run.events)) if run else 0
-        if count != self.count:
-            self.count = count
+        events = run.events if run else []
+        if self.source is not events:
+            self.source, self.count = events, 0
             self.events.clear()
-            for tick, kind, a, b in run.events if run else ():
+        if len(events) > self.count:
+            fresh = events[max(self.count, len(events) - ROWS):]
+            self.count += len(events) - self.count
+            for tick, kind, a, b in fresh:
                 names = " · ".join(self.session.object(o).name for o in (a, b))
                 self.events.addTopLevelItem(QTreeWidgetItem(
                     [f"{run.time(tick):.3f} s", kind.replace(".", " ").capitalize(), names]))
+            while self.events.topLevelItemCount() > ROWS:
+                self.events.takeTopLevelItem(0)
             self.events.scrollToBottom()
         self.plot.update()

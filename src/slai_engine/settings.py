@@ -29,25 +29,32 @@ class Engine(Contract):
 
 
 class Rendering(Contract):
-    backend: Literal["disabled", "bgfx"]
+    """Only opengl is installed. bgfx is recognised to refuse it by name."""
+
+    backend: Literal["opengl", "bgfx"]
 
 
 class Physics(Contract):
-    backend: Literal["disabled", "jolt"]
+    """Only mujoco is installed. jolt is recognised to refuse it by name."""
+
+    backend: Literal["mujoco", "jolt"]
 
 
 class Simulation(Contract):
-    step_seconds: float = Field(gt=0, le=1)
+    """The range that the native world accepts for one step."""
+
+    step_seconds: float = Field(ge=0.0001, le=0.05)
 
 
 class Training(Contract):
     enabled: bool
-    workers: int = Field(ge=1, le=64)
+    lanes: int = Field(ge=1, le=48)  # parallel native worlds that one job may use on this host
 
 
 class Security(Contract):
-    max_workers: int = Field(ge=1, le=64)
+    max_workers: int = Field(ge=1, le=64)  # SLAI worker processes of one SEngine process
     timeout_seconds: float = Field(gt=0, le=3600)
+    start_seconds: float = Field(gt=0, le=3600)  # a cold start loads PyTorch, slow when memory is short
 
 
 class Lock(Contract):
@@ -79,7 +86,7 @@ class Settings(Contract):
                                            "sengine/effective-settings"),
                           revision=1, sha256=digest(canonical_bytes(payload)))
         return {"ok": True, "schema_version": 1, "artifact": ref.model_dump(mode="json"),
-                "warnings": ["Runtime capabilities have not been qualified."]}
+                "warnings": ["This checks settings only. sengine health tests the installed runtime."]}
 
 
 SECTIONS = {
@@ -104,6 +111,8 @@ def _layer(current, data, *, project=False):
         if project and (key not in {"engine", "simulation"} or
                         (key == "engine" and values.keys() - {"units", "asset_root"})):
             raise EngineError("permission", reason="project_policy")
+        if key == "training" and "workers" in values:
+            raise EngineError("configuration", reason="retired_workers", fields=("workers",))
         current[key] = SECTIONS[key].model_validate({**current[key].model_dump(), **values})
 
 
@@ -114,8 +123,6 @@ def _validate(current, root, home, lock):
     for i, path in enumerate(paths):
         if any(path.is_relative_to(other) or other.is_relative_to(path) for other in paths[:i]):
             raise EngineError("configuration", "resolve", reason="overlap")
-    if current["training"].workers > current["security"].max_workers:
-        raise EngineError("configuration", reason="worker_limit", fields=("workers", "max_workers"))
     return Settings(**current, lock=lock, assets=paths[0], cache=paths[1], recovery=paths[2])
 
 
@@ -188,7 +195,7 @@ def load_settings(*, user=None, project=None, environ=None, log_level=None, step
                     raise EngineError("configuration", reason="value", fields=("step_seconds",))
                 current["simulation"] = Simulation(step_seconds=float(step))
             result = _validate(current, root, home, lock)
-    if (result.physics.backend != "disabled"
-            or result.rendering.backend != "disabled"):
-        raise EngineError("capability")
+    for name, installed in (("physics", "mujoco"), ("rendering", "opengl")):
+        if getattr(result, name).backend != installed:
+            raise EngineError("capability", reason=name + "_backend", fields=(name, "backend"))
     return result

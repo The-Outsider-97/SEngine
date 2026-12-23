@@ -14,10 +14,11 @@ from uuid import uuid4
 
 import numpy as np
 from slai_engine.api.endpoints.documents import Documents
-from slai_engine.domain.contracts.asset import Rename, Transform
+from slai_engine.domain.contracts.asset import EditMaterial, Rename, Transform
 from slai_engine.utils.engine_errors import EngineError
 
 from slai_engine.assets.compiler import decode
+from slai_engine.commands.dispatcher import commit
 from slai_engine.integrations.slai.client import Worker
 from slai_engine.projects import persistence
 from slai_engine.projects.project_manager import Project
@@ -170,6 +171,71 @@ class DocumentsTest(unittest.TestCase):
         self.assertEqual(reader.inspect(redo).objects, reopened.objects)
         with self.assertRaises(EngineError):
             reader.edit(redo, changes, approved=True)
+
+    def test_incremental(self):
+        """Reusing unchanged surfaces gives exactly the bytes of a compile from nothing."""
+        d = self.d
+        h = d.inspect_file("model.sgeo", adopt=True)
+        info = d.inspect(h)
+        panel = next(o for o in info.objects if o.name == "panel")
+        moved, scaled = list(panel.local), list(panel.local)
+        moved[3] += 100.0
+        scaled[0] *= 1.5
+        for change in (
+            Transform(op="transform", id=panel.id, value=tuple(moved)),  # only the frame differs
+            Transform(op="transform", id=panel.id, value=tuple(scaled)),  # baked into the vertices
+            EditMaterial(op="material", value=info.materials[0].model_copy(update={"roughness": 0.25})),
+        ):
+            h = d.edit(h, (change,), approved=True)
+            edited = d.latest[1]
+            other = Documents(Worker(self.p, *self.args[:3], self.root.parent / f"fresh-{uuid4().hex}", self.args[4]))
+            try:
+                full, result = other.compile(h)
+            finally:
+                other.close()
+            self.assertFalse(result.hit)
+            self.assertEqual(edited.index, full.index)
+            # An edit runs the basic checks, a first compile adds the strict advice.
+            self.assertEqual(edited.info.model_copy(update={"diagnostics": full.info.diagnostics}), full.info)
+            for oid, buffers in full.buffers.items():
+                for a, b in zip(edited.buffers[oid], buffers):
+                    self.assertEqual(np.asarray(a).tobytes(), np.asarray(b).tobytes())
+
+    def test_undo_survives_a_restart(self):
+        d = self.d
+        h = first = d.inspect_file("model.sgeo", adopt=True)
+        panel = next(o for o in d.inspect(h).objects if o.name == "panel")
+        for name in ("one", "two", "three"):
+            h = d.edit(h, (Rename(op="rename", id=panel.id, value=name),), approved=True)
+        d.undo(approved=True)
+        document = h.reference.artifact_id
+        d.close()
+
+        def again():
+            session = Documents(Worker(self.p, *self.args, edit_documents=True))
+            self.addCleanup(session.close)
+            session.show(document)
+            return session
+
+        def name(session, handle):
+            return next(o for o in session.inspect(handle).objects if o.id == panel.id).name
+
+        d = again()
+        self.assertEqual((len(d.history.undo), len(d.history.redo)), (2, 1))
+        self.assertEqual(name(d, d.redo(approved=True)), "three")
+        for expected in ("two", "one", "panel"):
+            now = d.undo(approved=True)
+            self.assertEqual(name(d, now), expected)
+        self.assertFalse(d.history.undo)
+        d.close()
+        # A checkpoint that this journal does not know ends it, rather than undoing the wrong thing.
+        other = Documents(Worker(self.p, *self.args, edit_documents=True))
+        other._start()
+        commit(other.worker, now, (Rename(op="rename", id=panel.id, value="x"),), True)
+        other.close()
+        d = again()
+        self.assertEqual((d.history.undo, d.history.redo), ([], []))
+        self.assertNotEqual(first, now)
 
     def test_hostile_and_versions(self):
         d = self.d

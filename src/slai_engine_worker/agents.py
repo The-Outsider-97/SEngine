@@ -18,9 +18,11 @@ from slai_engine.utils.engine_helpers import canonical_bytes, digest
 from slai_engine.utils.host import owner
 
 from .artifact_bridge import verify_points
+from .environments import Loaded
 
 
 log = logging.getLogger("sengine.worker")
+LAZY = ("simulation.study", "learning.evaluate")
 
 
 def unavailable(reason):
@@ -32,6 +34,7 @@ class Services:
         self.identity = identity
         self.mode = mode
         self.learning = self.studies = None
+        self.environments = Loaded()
         self.factory = None
         self.registered = ()
         self.policy = None
@@ -62,13 +65,31 @@ class Services:
         try:
             if not os.environ.get("SLAI_GOVERNANCE_MASTER_KEY_FILE"):
                 raise EngineError("authority")
-            if not {"governance", "spatial"} <= set(self.registered):
+            if "governance" not in self.registered:
                 raise EngineError("dependency")
-            self.spatial = self.factory.create("spatial", scope_id=str(msg.scope.run))
-            self.gov = self.factory.get("governance")
+            self.gov = self.factory.create("governance", None)
             if self.gov is None:
                 raise EngineError("authority")
             self.check_gate()
+        except Exception as exc:
+            reason = exc.code if isinstance(exc, EngineError) else type(exc).__name__
+            if "SLAI_GOVERNANCE_MASTER_KEY_FILE" not in os.environ:
+                reason = "missing governance key file"
+            self.caps["governance"] = self.caps["spatial.distance"] = unavailable(reason)
+            return  # nothing runs without Governance
+        if self.mode in ("lab", "train"):
+            for name in LAZY:
+                self.caps[name] = Capability(status="deferred", reason="starts with its first use")
+            if self.mode == "train":
+                self.caps["learning.train"] = self.caps["learning.evaluate"]
+        self.start_spatial(msg)
+
+    def start_spatial(self, msg):
+        """Distance measurements. Their failure closes nothing else."""
+        try:
+            if "spatial" not in self.registered:
+                raise EngineError("dependency")
+            self.spatial = self.factory.create("spatial", scope_id=str(msg.scope.run))
             if (
                 not self.spatial.enabled
                 or "distance" not in self.spatial.capabilities()["operations"]
@@ -87,38 +108,36 @@ class Services:
             self.caps["spatial.distance"] = Capability(
                 status="ready", reason="governed numeric probe succeeded"
             )
-            if self.mode in ("lab", "train"):
-                self.open_lab(msg)
         except Exception as exc:
             reason = exc.code if isinstance(exc, EngineError) else type(exc).__name__
-            if "SLAI_GOVERNANCE_MASTER_KEY_FILE" not in os.environ:
-                reason = "missing governance key file"
+            log.warning("capability=spatial.distance unavailable: %s", reason, exc_info=True)
             self.caps["spatial.distance"] = unavailable(reason)
-            if not hasattr(self, "gov") or self.gov is None:
-                self.caps["governance"] = unavailable(reason)
 
-    def open_lab(self, msg):
-        """Prove each lab capability by using it. A failed one is reported and stays closed."""
-        from .learning import Learning
-        from .studies import Studies
+    def open(self, name, msg):
+        """Prove a lab capability by using it. A failed one is reported and stays closed."""
+        if self.caps[name].status != "deferred":
+            return
+        try:
+            if name == "simulation.study":
+                from .studies import Studies
 
-        for name, make in (("simulation.study", Studies), ("learning.evaluate", Learning)):
-            try:
-                service = make(self)
-                reason = service.probe(msg)
-            except Exception as exc:
-                log.warning("capability=%s unavailable: %s", name, type(exc).__name__, exc_info=True)
-                self.caps[name] = unavailable(getattr(exc, "public", None) or f"probe failed: {type(exc).__name__}")
-                continue
-            self.caps[name] = Capability(status="ready", reason=reason)
-            if service.__class__ is Learning:
-                self.learning = service
-                if service.trains:
-                    self.caps["learning.train"] = Capability(status="ready", reason=reason)
+                service = Studies(self)
             else:
+                from .learning import Learning
+
+                service = Learning(self)
+            found = Capability(status="ready", reason=service.probe(msg))
+        except Exception as exc:
+            log.warning("capability=%s unavailable: %s", name, type(exc).__name__, exc_info=True)
+            found = unavailable(getattr(exc, "public", None) or f"probe failed: {type(exc).__name__}")
+        else:
+            if name == "simulation.study":
                 self.studies = service
-        if self.mode == "train" and self.learning is None:
-            self.caps["learning.train"] = self.caps["learning.evaluate"]
+            else:
+                self.learning = service
+        self.caps[name] = found
+        if name == "learning.evaluate" and self.mode == "train":
+            self.caps["learning.train"] = found
 
     def check_gate(self):
         from src.agents.governance.agent_gate import installed_gate
@@ -234,10 +253,7 @@ class Services:
         from src.agents.governance.processing_context import GovernanceDenied
         from slai_engine.simulation.environment import DropModel
 
-        if (
-            self.caps["spatial.distance"].status != "ready"
-            or "simulation" not in self.registered
-        ):
+        if "simulation" not in self.registered:
             raise EngineError("capability")
         if not hasattr(self, "simulation"):
             agent = self.factory.create("simulation", scope_id=str(msg.scope.run))
@@ -282,14 +298,22 @@ class Services:
         if service is None:
             raise EngineError("permission")
         if op == "health":
-            if self.caps["spatial.distance"].status == "ready":
+            if self.caps["governance"].status == "ready":
                 self.check_gate()
             return self.health(op)
+        if self.caps["governance"].status != "ready":
+            raise EngineError("authority")
+        if op == "capability.open":
+            self.open(msg.body.capability, msg)
+            return self.health(op)
+        if op == "environment.load":
+            self.check_gate()
+            return self.environments.add(msg.body)
         if op == "simulation.rollout":
             return self.rollout(msg)
         if self.caps[service.capability].status != "ready":
             raise EngineError("capability")
-        if service.provider == "LearningAgent":
+        if service.capability in ("learning.evaluate", "learning.train"):
             return self.learning.dispatch(msg)
         if service.capability == "simulation.study":
             return self.studies.dispatch(msg)

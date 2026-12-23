@@ -48,9 +48,13 @@ class Task:
         self.snap = self.world.snapshot()
         self.decisions, self.streak, self.done, self.outcome = 0, 0, False, None
         self.actions, self.totals = [], dict.fromkeys(self.environment.reward, 0.0)
+        self.features = None
         self.events = []
         self.begin()
-        return self.observe()
+        features = self.observe()
+        self.trail = sha256(f"{self.scenario} {seed}".encode())
+        self.follow(None, 0.0, features)
+        return features
 
     def step(self, action, stamp=None):
         """Execute one legal action and measure its consequence."""
@@ -82,6 +86,8 @@ class Task:
         if truncated:
             self.outcome = "timeout"
         self.done = self.outcome is not None
+        self.features = None
+        self.follow(action, reward, self.observe())
         return reward, terms, self.done and not truncated, truncated
 
     def branch(self):
@@ -96,6 +102,7 @@ class Task:
         twin.rng.bit_generator.state = self.rng.bit_generator.state
         twin.watch = None
         twin.actions, twin.totals = list(self.actions), dict(self.totals)
+        twin.trail = self.trail.copy()
         self.copied(twin)
         return twin
 
@@ -121,8 +128,16 @@ class Task:
         return next(p.component.instance for p in self.snap.poses if p.id == handle)
 
     def observe(self):
-        """Scaled features in the order of the environment's observation terms."""
-        raw = self.sense()
+        """Scaled features of the present state in the order of the environment's observation terms.
+
+        Sensor noise is drawn once per decision, so asking twice gives the same answer.
+        """
+        if self.features is None:
+            self.features = self.measure()
+        return self.features
+
+    def measure(self):
+        self.raw = raw = self.sense()
         terms = self.environment.observation
         if len(raw) != len(terms) or not all(math.isfinite(v) for v in raw):
             raise native.NativeError("invalid observation")
@@ -132,8 +147,19 @@ class Task:
         """Exact fingerprint of the dynamic state, for replay checks."""
         h = sha256(np.asarray(self.snap.matrices(), "<f8").tobytes())
         h.update(np.asarray(self.snap.velocities(), "<f8").tobytes())
-        h.update(np.array([(p.angle, p.rate) for p in self.snap.poses], "<f8").tobytes())
+        h.update(np.asarray(self.snap.joints()[:, :2], "<f8").tobytes())
         return h.hexdigest()
+
+    def follow(self, action, reward, features):
+        """Extend the trajectory fingerprint. It keeps a constant size however long the episode is."""
+        self.trail.update(bytes.fromhex(self.digest()))
+        self.trail.update(np.asarray((*features, reward), "<f8").tobytes())
+        self.trail.update(repr((action, self.mask(), self.events, self.outcome)).encode())
+
+    @property
+    def trajectory(self):
+        """Fingerprint of everything that happened: states, contacts, observations, actions, rewards and ending."""
+        return self.trail.hexdigest()
 
     @property
     def success(self):
@@ -265,9 +291,9 @@ class Reach(Task):
     # ---- Motion ----
 
     def mask(self):
-        out = [True]
+        out, angles = [True], self.angles()
         for i, limit in enumerate(self.LIMITS):
-            lead = self.command[i] - self.angles()[i]
+            lead = self.command[i] - angles[i]
             out += [self.command[i] + self.TURN <= limit and lead + self.TURN <= self.LAG,
                     self.command[i] - self.TURN >= -limit and lead - self.TURN >= -self.LAG]
         return tuple(out)
@@ -287,7 +313,8 @@ class Reach(Task):
         return self.snap.poses[self.rows[name]]
 
     def angles(self):
-        return [self.pose(j).angle for j in self.JOINTS]
+        values = self.snap.joints()
+        return [float(values[self.rows[j], 0]) for j in self.JOINTS]
 
     def grip(self):
         """Grip point measured from the simulated hand, in world metres."""
@@ -344,7 +371,8 @@ class Reach(Task):
 
     def reference(self):
         """Hand-written comparison controller: the joint turn that closes the gap fastest."""
-        approach = self.sense()[12:15]
+        self.observe()
+        approach = self.raw[12:15]
         mask = self.mask()
         best, choice = 0.004, 0
         for i, gain in enumerate(approach):
@@ -426,9 +454,32 @@ class Drop(Task):
 TASKS = {t.environment.id: t for t in (Reach, Drop)}
 
 
+def task_type(parameters):
+    """The class that simulates these parameters: a built-in task or a registered environment."""
+    if parameters.task == "authored":
+        from .authored import task_class
+
+        return task_class(parameters)
+    return TASKS[parameters.task]
+
+
+def task_named(task):
+    """The same for the name of a task."""
+    if task in TASKS:
+        return TASKS[task]
+    from .authored import task_named
+
+    return task_named(task)
+
+
+def environment_of(parameters):
+    """What a policy for these parameters observes and may do."""
+    return task_type(parameters).environment
+
+
 def make(parameters):
-    """The registered task that owns these parameters."""
-    return TASKS[parameters.task](parameters)
+    """The task that owns these parameters."""
+    return task_type(parameters)(parameters)
 
 
 def replay(parameters, seed, actions):
