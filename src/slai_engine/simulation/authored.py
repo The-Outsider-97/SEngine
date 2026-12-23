@@ -925,8 +925,8 @@ class Authored(Task):
             return None
         gap = [b - a for a, b in zip(self.tip(), self.aim.target)]
         away, now, best = math.hypot(gap[0], gap[1]), self.heading(), None
-        if away < 0.3 * self.settings.tolerance:
-            return 0
+        if away < 0.3 * self.settings.tolerance:  # what is left is height, and steering knows nothing of that
+            return 0 if abs(gap[2]) < self.settings.tolerance else None
         for k, (x, y, _) in enumerate(self.gaits):
             if speeds[k] < 0.5 * max(speeds):
                 continue

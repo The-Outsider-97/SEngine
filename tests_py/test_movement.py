@@ -156,6 +156,11 @@ class Walking(unittest.TestCase):
         clumsy.reset(0)
         clumsy.reference()
         self.assertEqual(clumsy.gaits[0], (0.0, 0.0, 0.0))  # these steps are too long for a weak balance, and end in a fall
+        high, _ = task(clips=(legs(1.5, 1.5), legs(-1, 1), legs(1, -1)), moves=moves,
+                       goal=ReachGoal(object=IDS["body"], center=(0, 0, 0.9), half=(0.0, 0.0, 0.0)),
+                       balance=(Balance(body=IDS["body"], torque=8.0, bandwidth=16.0),))
+        high.reset(0)
+        self.assertIsNone(high.steer())  # the target is right above, so looking ahead has to choose
 
     def test_an_episode_repeats(self):
         now, kind = task(air=Air(wind=(1.0, 0.0, 0.0), wings=(IDS["plate"],)), senses=(
