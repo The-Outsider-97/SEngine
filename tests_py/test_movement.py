@@ -129,6 +129,34 @@ class Walking(unittest.TestCase):
             now.step(now.reference())
         self.assertEqual(now.outcome, "reached")
 
+    def test_the_reference_turns_and_walks(self):
+        """It measures what each move does on a copy, so the episode itself stays the same."""
+        def legs(left, right):  # higher steps than the plain walk, because the feet drag against each other in a turn
+            return tuple(f.model_copy(update={"values": tuple(round(v * way, 9) for v in f.values)})
+                         for f, way in zip(steps(120, 0.6), (left, 1.6, right, 1.6)))
+
+        moves = tuple(Move(name=n, clip=uuid4()) for n in ("Walk", "Left", "Right"))
+        now, kind = task(clips=(legs(1.5, 1.5), legs(-1, 1), legs(1, -1)), moves=moves, horizon=200,
+                         goal=ReachGoal(object=IDS["body"], center=(0, 0, 0.26), half=(1.0, 1.0, 0.0), clear=0.8),
+                         balance=(Balance(body=IDS["body"], torque=8.0, bandwidth=16.0),))
+        for seed in range(4):
+            now.reset(seed)
+            chosen = []
+            while not now.done:
+                chosen.append(now.reference())
+                now.step(chosen[-1])
+            self.assertLess(now.distance, 0.2, seed)
+            self.assertTrue({1} < set(chosen), chosen)
+            again = kind(kind.plan.compiled.parameters())
+            again.reset(seed)
+            for action in chosen:  # without a reference, so nothing was tried on a copy
+                again.step(action)
+            np.testing.assert_array_equal(again.snap.matrices(), now.snap.matrices())
+        clumsy, _ = task(clips=(legs(1.5, 1.5), legs(-1, 1), legs(1, -1)), moves=moves, rules=(Tilt(object=IDS["body"], limit=0.8),))
+        clumsy.reset(0)
+        clumsy.reference()
+        self.assertEqual(clumsy.gaits[0], (0.0, 0.0, 0.0))  # these steps are too long for a weak balance, and end in a fall
+
     def test_an_episode_repeats(self):
         now, kind = task(air=Air(wind=(1.0, 0.0, 0.0), wings=(IDS["plate"],)), senses=(
             Sense(object=IDS["body"], kind="spin"), Sense(object=IDS["foot l"], kind="contact")))

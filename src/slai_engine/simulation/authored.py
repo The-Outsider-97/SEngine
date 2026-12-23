@@ -28,6 +28,8 @@ BANDWIDTH = 25.0  # rad/s of the servos that follow a clip, as in a run with phy
 EFFORT = 1e4  # N m or N of the same servos
 GEAR = 0.3  # inertia of the drive of a loaded joint, as a part of what it carries
 AHEAD = 10  # decisions that the reference controller looks ahead when it chooses a move
+TRIAL = 2.0  # seconds that it tries each move
+TURNING = 0.02  # rad in one decision, from which a move counts as a turn
 
 
 def rows(m):
@@ -50,6 +52,11 @@ def aim(m, v):
 
 def cross(a, b):
     return a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]
+
+
+def wrapped(angle):
+    """The same angle between minus and plus half a turn."""
+    return math.atan2(math.sin(angle), math.cos(angle))
 
 
 def rigid(position, rotation):
@@ -421,6 +428,7 @@ class Authored(Task):
         self.happened = [False] * len(self.plan.events)
         self.fresh = []  # events of the present decision
         self.ended = None
+        self.gaits = None  # of the reference controller: what each move does
         self.route = None  # of the reference controller: the aim it was made for, and motor values
         self.read()
         self.aim = self.aimed()
@@ -485,6 +493,7 @@ class Authored(Task):
         twin.command, twin.waiting = list(self.command), deque(self.waiting)
         twin.fade, twin.phase = list(self.fade), list(self.phase)
         twin.happened, twin.fresh, twin.route = list(self.happened), list(self.fresh), self.route
+        twin.gaits = self.gaits
         world = {h.slot: h for h in twin.snap.ids()}
         twin.handles = [world[h.slot] for h in self.handles]
 
@@ -822,7 +831,8 @@ class Authored(Task):
             return self.ahead(mask) if plan.goal.kind == "survive" else 0
         best, choice = 0.0, 0
         if plan.moves:  # what a move does only shows by trying it
-            return self.ahead(mask, AHEAD)
+            action = self.steer() if aim.kind == "point" else None
+            return self.ahead(mask, AHEAD) if action is None else action
         if aim.kind == "point":
             if self.route is not None and self.route[0] == aim and self.gap() > 0.5 * self.settings.tolerance:
                 action = self.detour(mask)  # halfway, a single joint could lead back again
@@ -874,6 +884,61 @@ class Authored(Task):
                 action = 1 + 2 * k + (lead < 0)
                 return action if abs(lead) > 0.5 * m.step and mask[action] else 0
         return self.ahead(mask) if abs(gap) > 0.5 * self.settings.tolerance else 0
+
+    def heading(self):
+        """The angle about the vertical that the aiming part has turned since the start."""
+        now = self.turned(self.aim.part)
+        return math.atan2(now[1][0] - now[0][1], now[0][0] + now[1][1])
+
+    def tried(self):
+        """What each move does in one decision, from trying it for a while: the way in own level axes, and the turn."""
+        out = []
+        for k in range(len(self.plan.moves)):
+            twin = self.branch()
+            action = len(self.environment.actions) - len(self.plan.moves) + k
+            steps = max(8, math.ceil(TRIAL / self.plan.dt))
+            x = y = turn = count = 0.0
+            for n in range(steps):
+                if twin.done:
+                    break
+                at, angle = twin.tip(), twin.heading()
+                twin.step(action)
+                if n < steps // 4:
+                    continue  # it has to get going first
+                then = twin.tip()
+                dx, dy, c, s = then[0] - at[0], then[1] - at[1], math.cos(angle), math.sin(angle)
+                x, y, turn = x + c * dx + s * dy, y + c * dy - s * dx, turn + wrapped(twin.heading() - angle)
+                count += 1
+            good = count and twin.failed is None  # a move that ends in a fall is no way to go
+            out.append((x / count, y / count, turn / count) if good else (0.0, 0.0, 0.0))
+        return out
+
+    def steer(self):
+        """Turn towards the target, then go. None when no move turns the creature, so that looking ahead has to do."""
+        if self.gaits is None:
+            self.gaits = self.tried()
+        first = len(self.environment.actions) - len(self.plan.moves)
+        left = max(range(len(self.gaits)), key=lambda k: self.gaits[k][2])
+        right = min(range(len(self.gaits)), key=lambda k: self.gaits[k][2])
+        speeds = [math.hypot(x, y) for x, y, _ in self.gaits]
+        if self.gaits[left][2] < TURNING or self.gaits[right][2] > -TURNING or max(speeds) < 1e-3:
+            return None
+        gap = [b - a for a, b in zip(self.tip(), self.aim.target)]
+        away, now, best = math.hypot(gap[0], gap[1]), self.heading(), None
+        if away < 0.3 * self.settings.tolerance:
+            return 0
+        for k, (x, y, _) in enumerate(self.gaits):
+            if speeds[k] < 0.5 * max(speeds):
+                continue
+            off = wrapped(math.atan2(gap[1], gap[0]) - math.atan2(y, x) - now)
+            turn = left if off > 0 else right
+            cost = off / self.gaits[turn][2] + away / speeds[k]
+            if best is None or cost < best[0]:
+                best = cost, k, off, turn
+        _, k, off, turn = best
+        # Close by, the same angle misses by less. A step sways the body, so small angles say little.
+        fine = max(0.25, 0.6 * abs(self.gaits[turn][2]), math.asin(min(1.0, 0.7 * self.settings.tolerance / away)))
+        return first + (turn if abs(off) > fine else k)
 
     def detour(self, mask):
         """The way to a pose that solves the aim, for when no single joint brings the point closer, as with a
