@@ -42,3 +42,5 @@ Linux container with 4 cores and software graphics, all parts of the suite, seve
 - `test_scene_and_thumbnails` still fails here. It allows 250 ms for a picture with software graphics. This container needs 288 ms, and 297 ms for the baseline, so the change did not cause it. The limit was not changed.
 
 The tests that were touched by the fixes were run again, not the whole suite.
+
+Windows PC, build `bf08f6e`: 206 tests, 201 passed, 5 skipped, none failed. The window tests ran against the same build in a separate copy. `test_scene_and_thumbnails` measured 2.2 ms for a typical picture, with a limit of 33 ms. In the installed editor, on a copy of the project, the creature walked 1.13 m in 4 s with a lean of at most 12°, and hovering lifted it by 0.28 m, both in real time.
