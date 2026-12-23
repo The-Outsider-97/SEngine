@@ -18,10 +18,10 @@ READY = os.environ.get("SLAI_ROOT") and os.environ.get("SLAI_WORKER_PYTHON")
 TOOLKIT = find_spec("PySide6") is not None and find_spec("moderngl") is not None
 
 if TOOLKIT:
-    from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt
+    from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, Qt
     from PySide6.QtGui import QDropEvent, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox
+    from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QScrollArea
 
     from slai_engine.assets import library
     from slai_engine.editor.launchers.editor import compose, connection, installed
@@ -831,6 +831,29 @@ class Preview(EditorCase):
         w.settle(True)
         self.assertEqual(len(s.info.rig.joints), 2 * len(before[0].rig.joints))
         self.assertEqual(self.errors(), [])
+
+    def test_every_scenario_setting_has_its_place(self):
+        """All rows at once in a low window: none covers another, and each can be scrolled to."""
+        w = self.w
+        w.shell.set_workspace("simulation")
+        panel = w.shell.scenario
+        panel.change(scenario="articulated", air=True)
+        w.spin(0.2)
+        area = panel.findChild(QScrollArea)
+        fields = (panel.kind, panel.seed, panel.gravity, panel.motors, panel.grip, panel.air, panel.wind, panel.wind_angle,
+                  panel.about)
+        places = [QRect(f.mapTo(area.widget(), QPoint(0, 0)), f.size()) for f in fields]
+        for f, place, following in zip(fields, places, (*places[1:], None)):
+            self.assertGreaterEqual(place.height(), f.minimumSizeHint().height(), f.accessibleName())
+            if following is not None:
+                self.assertLess(place.bottom(), following.top(), f.accessibleName())
+        self.assertGreaterEqual(places[-1].height(), panel.about.heightForWidth(places[-1].width()), "the text is complete")
+        self.assertLessEqual(area.widget().minimumSizeHint().width(), area.viewport().width(), "nothing is cut off")
+        self.shot("scenario")
+        area.ensureWidgetVisible(panel.wind_angle)
+        w.spin(0.1)
+        self.assertTrue(area.viewport().rect().contains(panel.wind_angle.mapTo(area.viewport(), panel.wind_angle.rect().center())))
+        self.shot("scenario-end")
 
     def test_scene_and_thumbnails(self):
         w, s = self.w, self.w.session

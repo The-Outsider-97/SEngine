@@ -38,7 +38,7 @@ from .dialogs import SHORTCUTS, ConnectionDialog, ProjectDialog
 
 log = logging.getLogger("sengine.editor")
 LAYOUT_VERSION = 2
-MIN_WIDTH = {"outliner": 200, "scenario": 200, "properties": 356, "timeline": 460, "replay": 400,
+MIN_WIDTH = {"outliner": 200, "scenario": 220, "properties": 356, "timeline": 460, "replay": 400,
              "lesson": 290, "policies": 330, "trial": 290, "findings": 330, "match": 290, "scorecard": 330}
 FILTER = "SGEO documents (*.sgeo)"
 JSON, CSV = "SEngine evidence (*.json)", "Table (*.csv)"

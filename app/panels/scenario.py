@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QCheckBox, QFormLayout, QVBoxLayout, QWidget
 
 from ...utils.engine_errors import EngineError
 from .fields import Choice, Number, note
+from .training import scroll
 
 ABOUT = {
     "rigid-body": "Pushes every dynamic body once. The seed sets direction and strength.",
@@ -20,14 +21,17 @@ class Scenario(QWidget):
         super().__init__(objectName="panel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.session = session
-        box = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(1, 0, 1, 1)
+        inside = QWidget(objectName="panel")
+        box = QVBoxLayout(inside)
         box.setContentsMargins(14, 14, 14, 10)
         box.setSpacing(14)
         self.kind = Choice("Scenario")
         self.kind.chosen.connect(lambda v: self.change(scenario=v))
         box.addWidget(self.kind)
         form = QFormLayout()
-        form.setHorizontalSpacing(24)
+        form.setHorizontalSpacing(14)
         form.setVerticalSpacing(12)
         self.seed = Number("Seed", 0, 2**31 - 1, 0, 1, True)
         self.seed.edited.connect(lambda v: self.change(seed=int(v)))
@@ -58,6 +62,7 @@ class Scenario(QWidget):
         self.about = note()
         box.addWidget(self.about)
         box.addStretch()
+        outer.addWidget(scroll(inside))
         for signal in (session.playback, session.opened, session.changed):
             signal.connect(self.refresh)
         self.refresh()
