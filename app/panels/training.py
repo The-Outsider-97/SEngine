@@ -213,7 +213,7 @@ class Policies(QWidget):
         box.setSpacing(8)
         self.which = Choice("Policy")
         self.which.chosen.connect(self._choose)
-        self.model = None
+        self.model = self.task = None
         box.addWidget(self.which)
         self.list = table(["Version", "Fixed", "Held-out", "Reward"], "Policy versions")
         self.list.currentItemChanged.connect(lambda *_: self._details())
@@ -257,9 +257,15 @@ class Policies(QWidget):
         known = [p.model for p in studio.policies]
         if trainer is not None and trainer.active and trainer.model in known:
             self.model = trainer.model
-        elif self.model not in known:
-            newest = max(studio.policies, default=None, key=lambda p: p.latest.checkpoint.created)
-            self.model = newest.model if newest else None
+        else:
+            fitting = studio.usable()
+            if self.task != studio.task and fitting:  # another task was chosen, so show what was learned for it
+                self.model = None
+            if self.model not in known:
+                newest = max(fitting or studio.policies, default=None, key=lambda p: p.latest.checkpoint.created)
+                self.model = newest.model if newest else None
+            if fitting:
+                self.task = studio.task
         self.which.fill([(p.name, p.model) for p in studio.policies], self.model)
         self.which.setEnabled(bool(known))
         policy = self.policy

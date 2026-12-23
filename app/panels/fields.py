@@ -16,7 +16,7 @@ class Number(QDoubleSpinBox):
 
     def __init__(self, name, low=-1e6, high=1e6, decimals=3, step=0.01, buttons=False, suffix=""):
         super().__init__()
-        self.exact = 0.0
+        self._quiet, self.exact = False, 0.0
         self.setDecimals(decimals)
         self.setRange(low, high)
         self.setSingleStep(step)
@@ -30,7 +30,25 @@ class Number(QDoubleSpinBox):
             self.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
             self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.valueChanged.connect(self._changed)
+
+    def setDecimals(self, decimals):
+        if decimals != self.decimals():
+            self._reshape(super().setDecimals, decimals)
+
+    def setRange(self, low, high):
+        if (low, high) != (self.minimum(), self.maximum()):
+            self._reshape(super().setRange, low, high)
+
+    def setSuffix(self, suffix):
+        if suffix != self.suffix():
+            self._reshape(super().setSuffix, suffix)
+
+    def _reshape(self, change, *values):
+        """Another look of the field rounds or limits what it shows. That is never an edit of the operator."""
+        self._quiet = True
+        change(*values)
         self._quiet = False
+        self.show_value(self.exact)
 
     def show_value(self, value):
         """Display without reporting an edit. Text being typed is left alone."""
@@ -95,9 +113,7 @@ class Vector(QWidget):
 
     def set_suffix(self, suffix):
         for box in self.boxes:
-            box._quiet = True
             box.setSuffix(suffix)
-            box._quiet = False
 
 
 class Choice(QComboBox):

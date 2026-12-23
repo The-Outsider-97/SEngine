@@ -14,7 +14,9 @@ from uuid import uuid4
 
 import numpy as np
 from slai_engine.api.endpoints.documents import Documents
-from slai_engine.domain.contracts.asset import EditMaterial, Rename, Transform
+from slai_engine.domain.contracts.asset import (
+    Add, Body, Collider, Component, EditMaterial, Rename, SetComponent, Transform,
+)
 from slai_engine.utils.engine_errors import EngineError
 
 from slai_engine.assets.compiler import decode
@@ -200,6 +202,26 @@ class DocumentsTest(unittest.TestCase):
             for oid, buffers in full.buffers.items():
                 for a, b in zip(edited.buffers[oid], buffers):
                     self.assertEqual(np.asarray(a).tobytes(), np.asarray(b).tobytes())
+
+    def test_more_than_a_hundred_objects(self):
+        """SLAI answers a query with a hundred objects unless it is asked for more. None may be lost."""
+        d = self.d
+        h = d.inspect_file("model.sgeo", adopt=True)
+        before = {o.id for o in d.inspect(h).objects}
+        eye = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+        solid = Component(collider=Collider(type="box", size=(0.1, 0.1, 0.1), center=(0.0, 0.0, 0.0)))
+        added = [uuid4() for _ in range(130)]
+        h = d.edit(h, [Add(op="add", id=i, name=f"part {n}", shape="group", transform=eye) for n, i in enumerate(added)],
+                   approved=True)
+        self.assertEqual({o.id for o in d.inspect(h).objects}, before | set(added))
+        self.assertEqual(set(d.evaluate(h, 0.0)), before | set(added))
+        # Several changes of the same object and of others go in one step, in their order.
+        body = Component(body=Body(mass=2.0), collider=solid.collider)
+        h = d.edit(h, [SetComponent(op="component", id=added[0], value=solid), Rename(op="rename", id=added[0], value="first"),
+                       SetComponent(op="component", id=added[0], value=body), SetComponent(op="component", id=added[1], value=solid),
+                       SetComponent(op="component", id=added[1], value=None)], approved=True)
+        found = {o.id: o for o in d.inspect(h).objects}
+        self.assertEqual((found[added[0]].component, found[added[0]].name, found[added[1]].component), (body, "first", None))
 
     def test_undo_survives_a_restart(self):
         d = self.d

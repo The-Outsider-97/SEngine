@@ -23,6 +23,7 @@ class Runtime {
   void require(Stamp) const;
   void install(Scene, Stamp);
   void begin(Stamp);
+  Runtime(Config, Id world);
 
 public:
   explicit Runtime(Config = {});

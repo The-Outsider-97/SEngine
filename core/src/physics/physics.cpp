@@ -22,6 +22,9 @@ Physics::Physics(const Scene &s, Id world, Config c)
   xml << "<mujoco><compiler angle='radian' usethread='false'/><size "
          "memory='32M'/><option solver='Newton' iterations='50' timestep='"
       << c.dt / c.substeps << "' gravity='" << c.gravity
+      << "' density='" << c.density << "' viscosity='" << c.viscosity << "' wind='"
+      << c.wind
+      << (c.grip ? "' cone='elliptic' impratio='10' integrator='implicitfast" : "")
       << "'><flag energy='enable'/></option><asset>";
   for (Id i = 0; i < s.size(); i++)
     if (s[i].entity && s[i].entity->shape == "convex") {
@@ -43,9 +46,17 @@ Physics::Physics(const Scene &s, Id world, Config c)
           xml << "<joint type='" << (e.hinge ? "hinge" : "slide") << "' pos='"
               << e.anchor << "' axis='" << e.axis << "' damping='" << e.damping
               << "' limited='true' range='" << e.low() << " " << e.limit
-              << "'/>";
+              << "' stiffness='" << e.stiffness << "' springref='" << e.rest
+              << "' armature='" << e.armature << "'/>";
         else if (e.mass && !e.weld)
           xml << "<freejoint/>";
+        // A joint that only carries other joints weighs a gram, because the solver needs a mass.
+        if (e.joint() && !e.mass &&
+            std::none_of(s.begin(), s.end(), [&](auto &other) {
+              return other.entity && other.entity->weld &&
+                     other.entity->parent == Handle{world, i, s[i].generation};
+            }))
+          xml << "<inertial pos='0 0 0' mass='.001' diaginertia='1e-6 1e-6 1e-6'/>";
         if (e.shape != "none") {
           xml << "<geom name='" << name(i) << "' ";
           if (e.shape == "convex")
@@ -54,6 +65,8 @@ Physics::Physics(const Scene &s, Id world, Config c)
             xml << "type='" << e.shape << "' size='" << e.size;
           xml << "' mass='" << e.mass << "' friction='" << e.friction
               << "' solref='0.02 " << 1 - .95 * e.restitution << "'";
+          if (e.wing) // takes the wing out of the solver's own drag, see blow
+            xml << " fluidshape='ellipsoid' fluidcoef='0 0 0 0 0'";
           if (e.trigger)
             xml << " contype='0' conaffinity='0'";
           xml << "/>";
@@ -88,10 +101,13 @@ Physics::Physics(const Scene &s, Id world, Config c)
       mj_deleteSpec);
   if (!spec)
     throw Error(err);
-  model.reset(mj_compile(spec.get(), nullptr),
+  mjModel *made = mj_compile(spec.get(), nullptr);
+  model.reset(made,
               [](const mjModel *m) { mj_deleteModel(const_cast<mjModel *>(m)); });
   if (!model)
     throw Error(mjs_getError(spec.get()));
+  for (int g = 0; g < made->ngeom; g++) // and out of its added mass
+    mju_zero(made->geom_fluid + mjNFLUID * g + 1, mjNFLUID - 1);
   data.reset(mj_makeData(model.get()));
   if (!data)
     throw Error("physics allocation");
@@ -112,11 +128,53 @@ Physics::Physics(const Scene &s, Id world, Config c)
     if (s[i].entity && s[i].entity->joint())
       data->qpos[model->jnt_qposadr[model->body_jntadr[bodies[i]]]] =
           s[i].entity->angle;
+  for (int g = 0; g < model->ngeom; g++) {
+    auto &e = *s[geoms[g].slot].entity;
+    if (e.trigger)
+      triggers.push_back(g);
+    if (e.wing && c.density)
+      wings.push_back({g, e.wing});
+  }
   mj_forward(model.get(), data.get());
+  ready = true;
+  prepare(s, world);
 }
-Physics::Physics(const Physics &other, Id world)
+// What never changes is placed once. Only the rest is read back from the solver.
+void Physics::prepare(const Scene &s, Id world) {
+  for (Id i = 0; i < s.size(); i++)
+    if (s[i].entity) {
+      auto component = std::make_shared<const Entity>(*s[i].entity);
+      auto &e = *component;
+      Pose p{{world, i, s[i].generation}, component, local(e), {}};
+      p.world = p.local;
+      bool still = !e.moves();
+      for (auto parent = e.parent; parent && still;) {
+        auto &a = *s[parent->slot].entity;
+        still = !a.moves();
+        p.world = compose(local(a), p.world);
+        parent = a.parent;
+      }
+      if (!still)
+        movers.push_back(static_cast<int>(frames.size()));
+      frames.push_back(std::move(p));
+    }
+}
+void Physics::rename(Snapshot &out) const {
+  for (size_t i = 0; i < out.poses.size(); i++) {
+    out.poses[i].id = frames[i].id;
+    out.poses[i].component = frames[i].component;
+  }
+}
+Physics::Physics(const Physics &other, const Scene &s, Id world)
     : model(other.model), bodies(other.bodies), geoms(other.geoms),
-      cfg(other.cfg) {
+      triggers(other.triggers), wings(other.wings), frames(other.frames), movers(other.movers),
+      cfg(other.cfg), ready(other.ready) {
+  for (auto &p : frames)
+    if (p.id.world != world) {
+      p.id.world = world;
+      if (p.component->parent)
+        p.component = std::make_shared<const Entity>(*s[p.id.slot].entity);
+    }
   data.reset(mj_makeData(model.get()));
   if (!data)
     throw Error("physics allocation");
@@ -126,6 +184,45 @@ Physics::Physics(const Physics &other, Id world)
   for (auto [trigger, a, b] : other.active) {
     a.world = b.world = world;
     active.emplace(trigger, a, b);
+  }
+}
+// Air on thin plates. Each panel feels the pressure of a flat plate at its own angle and
+// speed, with a normal force coefficient of 2 sin(angle) as Cory and Tedrake measured on
+// gliders (AIAA 2008-7256), and a little friction along the plate. A flapping or turning
+// wing gets its forces from this, since every panel moves at its own speed.
+void Physics::blow() {
+  constexpr int LONG = 6, WIDE = 3;
+  constexpr double FRICTION = .02;
+  auto m = model.get();
+  auto d = data.get();
+  for (auto [g, gain] : wings) {
+    const double *half = m->geom_size + 3 * g, *r = d->geom_xmat + 9 * g;
+    int n = int(std::min_element(half, half + 3) - half), u = (n + 1) % 3, v = (n + 2) % 3;
+    if (half[u] < half[v])
+      std::swap(u, v);
+    int b = m->geom_bodyid[g];
+    double vel[6], area = 4 * half[u] * half[v] / (LONG * WIDE);
+    mj_objectVelocity(m, d, mjOBJ_GEOM, g, vel, 0); // turning, then moving
+    double normal[3] = {r[n], r[3 + n], r[6 + n]}, *out = d->xfrc_applied + 6 * b;
+    for (int i = 0; i < LONG; i++)
+      for (int j = 0; j < WIDE; j++) {
+        double a = half[u] * ((2 * i + 1.) / LONG - 1), c = half[v] * ((2 * j + 1.) / WIDE - 1);
+        double at[3], flow[3], force[3], arm[3], torque[3];
+        for (int k = 0; k < 3; k++)
+          at[k] = a * r[3 * k + u] + c * r[3 * k + v];
+        mju_cross(flow, vel, at);
+        for (int k = 0; k < 3; k++)
+          flow[k] += vel[3 + k] - cfg.wind[k];
+        double speed = mju_norm3(flow), across = mju_dot3(flow, normal);
+        double push = -.5 * cfg.density * area * gain * speed;
+        for (int k = 0; k < 3; k++) {
+          force[k] = push * (2 * across * normal[k] + FRICTION * (flow[k] - across * normal[k]));
+          arm[k] = d->geom_xpos[3 * g + k] + at[k] - d->xipos[3 * b + k];
+        }
+        mju_cross(torque, arm, force);
+        mju_addTo3(out, force);
+        mju_addTo3(out + 3, torque);
+      }
   }
 }
 void Physics::advance(const Scene &s, Id world,
@@ -138,9 +235,10 @@ void Physics::advance(const Scene &s, Id world,
   for (auto &f : forces) {
     if (!lookup(s, world, f.body).mass || !seen.insert(f.body).second)
       throw Error("invalid force target");
-    for (double x : f.newtons)
-      if (!(std::abs(x) <= 10000))
-        throw Error("invalid force");
+    for (auto &v : {f.newtons, f.torque})
+      for (double x : v)
+        if (!(std::abs(x) <= 10000))
+          throw Error("invalid force");
   }
   for (auto &v : motions) {
     if (!lookup(s, world, v.body).kinematic || !seen.insert(v.body).second)
@@ -178,14 +276,28 @@ void Physics::advance(const Scene &s, Id world,
   }
   mju_zero(d->qfrc_applied, m->nv);
   mju_zero(d->xfrc_applied, 6 * m->nbody);
-  for (auto &f : forces)
-    mju_copy3(d->xfrc_applied + 6 * bodies[f.body.slot], f.newtons.data());
-  for (int i = 0; i < cfg.substeps; i++) {
-    if (drives.empty()) {
-      mj_step(m, d);
-      continue;
+  auto push = [&] {
+    for (auto &w : wings)
+      mju_zero(d->xfrc_applied + 6 * m->geom_bodyid[w.first], 6);
+    for (auto &f : forces) {
+      int b = bodies[f.body.slot];
+      double *out = d->xfrc_applied + 6 * b;
+      if (f.own) {
+        mju_mulMatVec3(out, d->xmat + 9 * b, f.newtons.data());
+        mju_mulMatVec3(out + 3, d->xmat + 9 * b, f.torque.data());
+      } else {
+        mju_copy3(out, f.newtons.data());
+        mju_copy3(out + 3, f.torque.data());
+      }
     }
-    mj_step1(m, d);
+    blow();
+  };
+  for (int i = 0; i < cfg.substeps; i++) {
+    // The evaluation at the end of the last tick holds as long as nothing was moved by hand.
+    if (!ready || !motions.empty())
+      mj_step1(m, d);
+    ready = false;
+    push();
     for (size_t k = 0; k < drives.size(); k++) {
       auto &v = drives[k];
       int dof = m->jnt_dofadr[joints[k]];
@@ -197,6 +309,7 @@ void Physics::advance(const Scene &s, Id world,
     mj_step2(m, d);
   }
   mj_forward(m, d);
+  ready = true;
   for (auto &w : d->warning)
     if (w.number)
       throw Error("solver warning: reset required");
@@ -210,51 +323,51 @@ Snapshot Physics::observe(const Scene &s, Stamp stamp) {
     out.stats.depth = std::max(out.stats.depth, -d->contact[i].dist);
   out.stats.potential = d->energy[0];
   out.stats.kinetic = d->energy[1];
-  for (Id i = 0; i < s.size(); i++)
-    if (s[i].entity) {
-      auto &e = *s[i].entity;
-      Pose p{{stamp.world, i, s[i].generation}, e, local(e), {}};
-      int b = bodies[i];
-      if (e.moves()) {
-        double vel[6];
-        mj_objectVelocity(m, d, mjOBJ_BODY, b, vel, 0);
-        mju_copy3(p.velocity.data(), vel + 3);
-        if (e.joint()) {
-          int j = m->body_jntadr[b], dof = m->jnt_dofadr[j];
-          p.angle = d->qpos[m->jnt_qposadr[j]];
-          p.rate = d->qvel[dof];
-          p.effort = d->qfrc_applied[dof];
-          p.inertia = d->qM[m->dof_Madr[dof]];
-        }
-        int parent = m->body_parentid[b];
-        double ip[3], iq[4], pos[3], q[4], r[9];
-        mju_negPose(ip, iq, d->xpos + 3 * parent, d->xquat + 4 * parent);
-        mju_mulPose(pos, q, ip, iq, d->xpos + 3 * b, d->xquat + 4 * b);
-        mju_quat2Mat(r, q);
-        for (int j = 0; j < 3; j++) {
-          std::copy_n(r + 3 * j, 3, &p.local[4 * j]);
-          p.local[4 * j + 3] = pos[j];
-        }
+  out.poses = frames;
+  for (int row : movers) {
+    auto &p = out.poses[row];
+    auto &e = *p.component;
+    int b = bodies[p.id.slot];
+    if (e.moves()) {
+      double vel[6];
+      mj_objectVelocity(m, d, mjOBJ_BODY, b, vel, 0);
+      mju_copy3(p.spin.data(), vel);
+      mju_copy3(p.velocity.data(), vel + 3);
+      if (e.joint()) {
+        int j = m->body_jntadr[b], dof = m->jnt_dofadr[j];
+        p.angle = d->qpos[m->jnt_qposadr[j]];
+        p.rate = d->qvel[dof];
+        p.effort = d->qfrc_applied[dof];
+        p.inertia = d->qM[m->dof_Madr[dof]];
       }
-      p.world = p.local;
-      for (auto parent = e.parent; parent;) {
-        auto &a = *s[parent->slot].entity;
-        if (a.moves()) {
-          int k = bodies[parent->slot];
-          Matrix mat{};
-          mat[15] = 1;
-          for (int j = 0; j < 3; j++) {
-            std::copy_n(d->xmat + 9 * k + 3 * j, 3, &mat[4 * j]);
-            mat[4 * j + 3] = d->xpos[3 * k + j];
-          }
-          p.world = compose(mat, p.world);
-          break;
-        }
-        p.world = compose(local(a), p.world);
-        parent = a.parent;
+      int parent = m->body_parentid[b];
+      double ip[3], iq[4], pos[3], q[4], r[9];
+      mju_negPose(ip, iq, d->xpos + 3 * parent, d->xquat + 4 * parent);
+      mju_mulPose(pos, q, ip, iq, d->xpos + 3 * b, d->xquat + 4 * b);
+      mju_quat2Mat(r, q);
+      for (int j = 0; j < 3; j++) {
+        std::copy_n(r + 3 * j, 3, &p.local[4 * j]);
+        p.local[4 * j + 3] = pos[j];
       }
-      out.poses.push_back(p);
     }
+    p.world = p.local;
+    for (auto parent = e.parent; parent;) {
+      auto &a = *s[parent->slot].entity;
+      if (a.moves()) {
+        int k = bodies[parent->slot];
+        Matrix mat{};
+        mat[15] = 1;
+        for (int j = 0; j < 3; j++) {
+          std::copy_n(d->xmat + 9 * k + 3 * j, 3, &mat[4 * j]);
+          mat[4 * j + 3] = d->xpos[3 * k + j];
+        }
+        p.world = compose(mat, p.world);
+        break;
+      }
+      p.world = compose(local(a), p.world);
+      parent = a.parent;
+    }
+  }
   Pairs now;
   auto add = [&](bool trigger, int i, int j) {
     auto a = geoms.at(i), b = geoms.at(j);
@@ -262,11 +375,9 @@ Snapshot Physics::observe(const Scene &s, Stamp stamp) {
   };
   for (int i = 0; i < d->ncon; i++)
     add(false, d->contact[i].geom[0], d->contact[i].geom[1]);
-  for (int i = 0; i < m->ngeom; i++)
-    for (int j = i + 1; j < m->ngeom; j++)
-      if ((s[geoms[i].slot].entity->trigger ||
-           s[geoms[j].slot].entity->trigger) &&
-          mj_geomDistance(m, d, i, j, 1, nullptr) <= 0)
+  for (int i : triggers)
+    for (int j = 0; j < m->ngeom; j++)
+      if (i != j && mj_geomDistance(m, d, std::min(i, j), std::max(i, j), 1, nullptr) <= 0)
         add(true, i, j);
   for (auto &pair : active)
     if (!now.contains(pair)) {

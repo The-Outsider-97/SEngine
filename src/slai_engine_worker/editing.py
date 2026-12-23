@@ -34,11 +34,12 @@ def attribute(metadata, key, contract):
     return None if value is None else contract.model_validate_json(json.dumps(value))
 
 
-def _metadata(doc, oid, key, value):
-    current = {k: v for k, v in doc.get(oid).get("metadata", {}).items() if k != key}
+def _metadata(now, oid, key, value):
+    """The operation that changes one entry of an object's metadata, which is `now` this."""
+    current = {k: v for k, v in now.items() if k != key}
     if value is not None:
         current[key] = value.model_dump(mode="json", exclude_none=True)
-    doc.apply([{"op": "metadata", "id": oid, "value": current}])
+    return {"op": "metadata", "id": oid, "value": current}
 
 
 def _add(doc, change):
@@ -61,7 +62,8 @@ def _add(doc, change):
     else:
         doc.add_cylinder(x / 2, z, **options)
     if change.component:
-        _metadata(doc, str(change.id), COMPONENT, change.component)
+        oid = str(change.id)
+        doc.apply([_metadata(doc.get(oid).get("metadata", {}), oid, COMPONENT, change.component)])
 
 
 def _material(doc, value):
@@ -209,17 +211,20 @@ def apply(doc, changes, other):
     if structural and spec is not None:
         # SGEO refuses to remove animated objects, so detach the rig for the batch.
         animation.write(doc, None)
-    simple = []
+    simple, known = [], {}  # every call of `doc.apply` checks the whole document, so plain changes wait for each other
     for change in changes:
         if isinstance(change, (Rename, Transform)):
             simple.append(change.model_dump(mode="json"))
             continue
+        if isinstance(change, SetComponent):
+            oid = str(change.id)
+            simple.append(_metadata(known.get(oid) or doc.get(oid).get("metadata", {}), oid, COMPONENT, change.value))
+            known[oid] = simple[-1]["value"]
+            continue
         if simple:
             doc.apply(simple)
-            simple = []
-        if isinstance(change, SetComponent):
-            _metadata(doc, str(change.id), COMPONENT, change.value)
-        elif isinstance(change, Reparent):
+            simple, known = [], {}
+        if isinstance(change, Reparent):
             doc.reparent(str(change.id), str(change.value) if change.value else None, keep_world=True)
         elif isinstance(change, Remove):
             removed = doc.remove_tree(str(change.id))

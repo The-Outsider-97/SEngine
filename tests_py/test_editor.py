@@ -8,6 +8,7 @@ import tempfile
 import time
 import traceback
 import unittest
+from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
 from unittest import mock
@@ -18,10 +19,10 @@ READY = os.environ.get("SLAI_ROOT") and os.environ.get("SLAI_WORKER_PYTHON")
 TOOLKIT = find_spec("PySide6") is not None and find_spec("moderngl") is not None
 
 if TOOLKIT:
-    from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt
+    from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, Qt
     from PySide6.QtGui import QDropEvent, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox
+    from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QScrollArea
 
     from slai_engine.assets import library
     from slai_engine.editor.launchers.editor import compose, connection, installed
@@ -468,6 +469,34 @@ class Editing(EditorCase):
         self.assertEqual({s.object(o).material for o in parts}, {other})
         self.assertEqual(self.errors(), [])
 
+    def test_looking_at_an_object_changes_nothing(self):
+        """The fields show few digits for round numbers. That once rewrote a light body when it was selected."""
+        w, s = self.w, self.w.session
+        w.choose("Crate")
+        w.shell.set_workspace("simulation")
+        body = w.shell.properties.body_
+        for mass, friction in ((0.01, 0.55), (0.0126, 0.125), (12.0, 1.0)):
+            with self.subTest(mass=mass):
+                w.choose("Crate")
+                body.mass.setValue(1.0)
+                w.settle()
+                body.change("Physics", mass=mass, friction=friction)
+                w.settle()
+                before, undo = s.info.revision, len(s.documents.history.undo)
+                others = s.info.objects if mass == 0.01 else ()
+                for other in (*others, w.named("Crate")):
+                    for workspace in ("scene", "rigging", "simulation"):
+                        s.select([other.id])
+                        w.shell.set_workspace(workspace)
+                        w.spin()
+                w.choose("Crate")
+                w.settle()
+                now = w.named("Crate").component.body
+                self.assertEqual((now.mass, now.friction), (mass, friction))
+                self.assertEqual((s.info.revision, len(s.documents.history.undo)), (before, undo))
+                self.assertAlmostEqual(body.mass.value(), mass, delta=0.0005)
+        self.assertEqual(self.errors(), [])
+
     def test_hierarchy_and_assets(self):
         w, s = self.w, self.w.session
         out = w.shell.outliner
@@ -832,6 +861,55 @@ class Preview(EditorCase):
         self.assertEqual(len(s.info.rig.joints), 2 * len(before[0].rig.joints))
         self.assertEqual(self.errors(), [])
 
+    def test_every_scenario_setting_has_its_place(self):
+        """All rows at once in a low window: none covers another, and each can be scrolled to."""
+        w = self.w
+        w.shell.set_workspace("simulation")
+        panel = w.shell.scenario
+        panel.change(scenario="articulated", air=True)
+        w.spin(0.2)
+        area = panel.findChild(QScrollArea)
+        fields = (panel.kind, panel.seed, panel.gravity, panel.motors, panel.grip, panel.air, panel.wind, panel.wind_angle,
+                  panel.about)
+        places = [QRect(f.mapTo(area.widget(), QPoint(0, 0)), f.size()) for f in fields]
+        for f, place, following in zip(fields, places, (*places[1:], None)):
+            self.assertGreaterEqual(place.height(), f.minimumSizeHint().height(), f.accessibleName())
+            if following is not None:
+                self.assertLess(place.bottom(), following.top(), f.accessibleName())
+        self.assertGreaterEqual(places[-1].height(), panel.about.heightForWidth(places[-1].width()), "the text is complete")
+        self.assertLessEqual(area.widget().minimumSizeHint().width(), area.viewport().width(), "nothing is cut off")
+        self.shot("scenario")
+        area.ensureWidgetVisible(panel.wind_angle)
+        w.spin(0.1)
+        self.assertTrue(area.viewport().rect().contains(panel.wind_angle.mapTo(area.viewport(), panel.wind_angle.rect().center())))
+        self.shot("scenario-end")
+
+    def test_values_in_the_viewport_do_not_cover_each_other(self):
+        """Two feet on the ground seen from far away: every value stays readable."""
+        from slai_engine.editor.viewport import viewport_host
+        crowd = [QRectF(100 + 7 * i, 200 + 3 * (i % 4), 60, 22) for i in range(11)] + [QRectF(400, 200, 60, 22)]
+        moved = viewport_host.apart(crowd)
+        self.assertEqual((moved[0], moved[-1]), (crowd[0], crowd[-1]), "what has room stays")
+        for i, box in enumerate(moved):
+            self.assertEqual(box.x(), crowd[i].x())
+            self.assertFalse(any(box.intersects(other) for other in moved[:i]))
+        w, s = self.w, self.w.session
+        w.shell.set_workspace("simulation")
+        w.trigger("run")
+        w.until(lambda: s.run_tick >= 60)
+        w.trigger("pause")
+        w.view.camera = replace(w.view.camera, distance=4 * w.view.camera.distance)
+        w.view.update()
+        drawn = []
+        with mock.patch.object(viewport_host, "label", side_effect=lambda p, x, y, text: drawn.append(
+                (viewport_host.badge(p, x, y, text), text))):
+            w.shell.viewport.overlay.grab()
+        values = [box for box, text in drawn if text.endswith(" N")]
+        self.assertEqual(len(values), 3)
+        for i, box in enumerate(values):
+            self.assertFalse(any(box.intersects(other) for other in values[:i]))
+        self.shot("values")
+
     def test_scene_and_thumbnails(self):
         w, s = self.w, self.w.session
         image = w.view.grabFramebuffer()
@@ -920,6 +998,23 @@ class Preview(EditorCase):
         self.assertIn("Source unchanged", w.shell.facts.text())
         w.trigger("stop") if w.shell.actions_["stop"].isEnabled() else None
         self.assertIsNone(s.run)
+        self.assertEqual(self.errors(), [])
+
+    def test_slow_pictures_do_not_slow_the_physics(self):
+        """A picture that takes 70 ms still shows a run at the speed of the clock."""
+        w, s = self.w, self.w.session
+        w.shell.set_workspace("simulation")
+        w.view.hide()  # software drawing is slower than any graphics card
+        s.posed.connect(lambda: time.sleep(0.07 if s.playing == "run" else 0))
+        w.trigger("run")
+        w.until(lambda: s.run_tick >= 20)
+        began, tick = time.perf_counter(), s.run_tick
+        w.until(lambda: s.run_tick >= tick + 120)
+        speed = (s.run_tick - tick) * s.run.settings.dt / (time.perf_counter() - began)
+        self.assertGreater(speed, 0.8)
+        self.assertIn("Tick", w.shell.replay.hint.text())
+        w.trigger("pause")
+        self.assertEqual(s.run_tick, s.run.tick)
         self.assertEqual(self.errors(), [])
 
 

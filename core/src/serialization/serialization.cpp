@@ -18,7 +18,7 @@ std::vector<std::uint8_t> encode_frame(const Snapshot &s) {
   for (auto &p : s.poses) {
     integer(p.id.slot);
     integer(p.id.generation);
-    auto &e = p.component;
+    auto &e = *p.component;
     for (auto *str :
          {&e.source, &e.object, &e.instance, &e.asset, &e.material}) {
       integer(str->size());

@@ -2,7 +2,8 @@
 
 This is not animation: gravity, contacts and effort decide how far a joint comes. With motors, each
 joint has an ideal position servo that follows the active clip, or holds its pose when no clip moves
-it. Without motors the joints swing freely.
+it. Springy joints, such as antennas and tails, give way to what the rest of the model does and swing
+back. Without motors the joints swing freely.
 """
 
 import numpy as np
@@ -11,10 +12,11 @@ from .. import _native as native
 from ..domain.contracts.world import metres
 from ..rigging.animation import Player, clip_of
 from ..utils.engine_errors import EngineError
-from .run import PUSH, PUSH_SECONDS, Run
+from .run import PUSH, PUSH_SECONDS, Run, surroundings, thin
 from .scene import build, compile_scene, matrix
 
 BANDWIDTH = 25.0  # rad/s of the servos
+SPRINGY = 12.0, 0.15  # rad/s of a springy joint, and its damping as a part of what stops it without swinging
 EFFORT = 1e4  # N m or N, more than any joint of a supported scene should need
 
 
@@ -23,10 +25,9 @@ class Articulated(Run):
         clip = clip_of(info.rig)
         self.player = Player(info, clip=clip)
         scene = self.scene = compile_scene(self.asset)
-        config = native.Config()
-        config.dt, config.seed = self.settings.dt, self.settings.seed
-        config.gravity = (0.0, 0.0, self.settings.gravity)
-        self.world, self.handles, _ = build(scene.parts, config=config)
+        wings = {i: {"wing": 1.0} for i, p in enumerate(scene.parts)
+                 if self.settings.air and p.mass and thin(p.shape, p.half, p.hull)}
+        self.world, self.handles, _ = build(scene.parts, config=surroundings(self.settings), extra=wings)
         self.parts = scene.parts
         self.names = {h.slot: p.object for h, p in zip(self.handles, scene.parts)}
         self.moves = [p.kind != "static" for p in scene.parts]
@@ -52,7 +53,12 @@ class Articulated(Run):
         self.sort = [rows.index(h.slot) for h in self.handles]
         inertia = snap.joints()[self.sort, 3]
         self.world.stop()
-        self.gains = {i: (min(1e6, inertia[i] * BANDWIDTH**2), min(1e6, 2 * inertia[i] * BANDWIDTH)) for i in self.joints}
+        driven = {t.object for t in clip.tracks if t.property == "joint"} if clip else set()
+        self.gains = {}
+        for i in self.joints:
+            springy = self.settings.motors == "springy" and scene.parts[i].object not in driven
+            speed, damped = SPRINGY if springy else (BANDWIDTH, 1.0)
+            self.gains[i] = min(1e6, inertia[i] * speed**2), min(1e6, 2 * damped * inertia[i] * speed)
         rng = np.random.default_rng(self.settings.seed)
         self.pushes = []
         for handle, part in zip(self.handles, scene.parts):

@@ -22,6 +22,7 @@ Point = tuple[Coordinate, Coordinate, Coordinate]
 Length = Annotated[float, Field(ge=0, le=1e3)]
 Size = tuple[Length, Length, Length]
 Half = Annotated[float, Field(ge=0.001, le=1000)]
+Speed = Annotated[float, Field(ge=-100, le=100)]
 Weight = Annotated[float, Field(ge=0, le=5)]
 BYTES = 1024**2  # of one compiled environment
 SAMPLES = 2400  # of one joint in a clip that plays during an episode
@@ -64,13 +65,82 @@ class Thruster(Record):
 
     body: UUID
     force: float = Field(gt=0, le=10000)
-    axes: tuple[Literal["x", "y", "z"], ...] = Field(default=("x", "y"), min_length=1, max_length=3)
+    axes: tuple[Literal["x", "y", "z"], ...] = Field(default=("x", "y"), max_length=3)
+    turns: tuple[Literal["x", "y", "z"], ...] = Field(default=(), max_length=3)  # axes of a turning push
+    torque: float = Field(default=0.0, ge=0, le=10000)  # N m of a turning push
+    own: bool = False  # in the axes of the body, which turn with it, instead of the world
 
     @model_validator(mode="after")
     def once(self):
-        if len(set(self.axes)) != len(self.axes):
+        if len(set(self.axes)) != len(self.axes) or len(set(self.turns)) != len(self.turns):
             raise ValueError("repeated axis")
+        if not self.axes and not self.turns or bool(self.turns) != bool(self.torque):
+            raise ValueError("a thruster needs an axis, and a torque to turn")
         return self
+
+    @model_serializer(mode="wrap")
+    def plain(self, handler):
+        return without(self, handler, "turns", "torque", "own")
+
+
+class Balance(Record):
+    """What a flight controller or a sense of balance does by itself: hold a free body upright, and carry its weight.
+
+    The torque acts on the body from outside. It stands for the reaction of wings or a gyroscope.
+    """
+
+    body: UUID
+    torque: float = Field(default=0.0, ge=0, le=10000)  # largest N m, zero for no help
+    bandwidth: float = Field(default=8.0, ge=0.5, le=30)  # rad/s, how fast it comes upright
+    lift: float = Field(default=0.0, ge=0, le=10000)  # largest N along its own up axis, against its weight and no more
+    heading: bool = False  # also keep the direction that it faces at the start
+
+
+class Passive(Record):
+    """A joint that nothing drives, next to a clip or not. A spring can pull it back to where it starts."""
+
+    joint: UUID
+    stiffness: float = Field(default=0.0, ge=0, le=1e6)  # N m/rad or N/m
+    damping: float = Field(default=0.0, ge=0, le=1e5)  # N m s/rad or N s/m, on top of the damping of every joint
+
+
+class Move(Record):
+    """One action that plays a clip on every joint without a motor, such as a step forward or a wing beat.
+
+    While the action is chosen the clip goes on from where it was and fades in. With another action it fades out.
+    """
+
+    name: str = Field(min_length=1, max_length=40)
+    clip: UUID
+    speed: float = Field(default=1.0, ge=-10, le=10)  # backwards below zero
+    blend: float = Field(default=0.15, ge=0, le=5)  # seconds to fade in or out
+
+    @model_validator(mode="after")
+    def going(self):
+        if not self.speed:
+            raise ValueError("a move needs a speed")
+        return self
+
+
+class Air(Record):
+    """Air that slows what moves. Wings feel drag and lift from the way the air meets them."""
+
+    density: float = Field(default=1.204, gt=0, le=2000)  # kg/m³, dry air at 20 °C
+    viscosity: float = Field(default=1.8e-5, ge=0, le=10)  # Pa s
+    wind: tuple[Speed, Speed, Speed] = (0.0, 0.0, 0.0)  # m/s
+    wings: tuple[UUID, ...] = Field(default=(), max_length=16)
+    gain: float = Field(default=1.0, gt=0, le=100)  # of the force on wings. Above one it is stronger than real air
+
+
+class Sense(Record):
+    """Something more that the policy observes about a moving object.
+
+    tilt: how far it leans along its own x and y axis. spin: turning speed in its own axes. velocity: in its own axes.
+    contact: whether it, or a part below it, touches anything. bearing: the level direction to the target in its axes.
+    """
+
+    object: UUID
+    kind: Literal["tilt", "spin", "velocity", "contact", "bearing"]
 
 
 class ReachGoal(Record):
@@ -150,7 +220,15 @@ class Zone(Record):
     half: Size
 
 
-Rule = Annotated[Contacts | Range | Zone, Field(discriminator="kind")]
+class Tilt(Record):
+    """The episode fails when an object leans further than this from how it stands at the start."""
+
+    kind: Literal["tilt"] = "tilt"
+    object: UUID
+    limit: float = Field(gt=0, le=3.1)  # rad
+
+
+Rule = Annotated[Contacts | Range | Zone | Tilt, Field(discriminator="kind")]
 
 
 class Touch(Record):
@@ -214,6 +292,13 @@ class Definition(Record):
     watch: tuple[UUID, ...] = Field(default=(), max_length=8)  # further joints to observe
     clearance: bool = False  # observe the free height below the reaching point
     clip: UUID | None = None  # joints without a motor follow this clip over and over, instead of swinging freely
+    moves: tuple[Move, ...] = Field(default=(), max_length=8)
+    passive: tuple[Passive, ...] = Field(default=(), max_length=32)
+    loaded: tuple[UUID, ...] = Field(default=(), max_length=32)  # joints that carry the whole body, such as legs
+    balance: tuple[Balance, ...] = Field(default=(), max_length=4)
+    air: Air | None = None
+    grip: bool = False  # contacts that hold on slopes and under legs. New tasks have it
+    senses: tuple[Sense, ...] = Field(default=(), max_length=16)
     start: Start = Start()
     rewards: Rewards = Rewards()
     density: float = Field(default=1000.0, gt=0, le=25000)  # kg/m³ of moving solids without a mass
@@ -227,9 +312,11 @@ class Definition(Record):
 
     @model_validator(mode="after")
     def consistent(self):
-        if not self.motors and not self.thrusters:
+        if not self.motors and not self.thrusters and not self.moves:
             raise ValueError("an environment needs a motor or a thruster")
-        for items in ([m.joint for m in self.motors], [t.body for t in self.thrusters], self.watch):
+        for items in ([m.joint for m in self.motors] + [p.joint for p in self.passive], [t.body for t in self.thrusters],
+                      self.watch, self.loaded, [b.body for b in self.balance], self.air.wings if self.air else (),
+                      [m.name.lower() for m in self.moves], [(x.object, x.kind) for x in self.senses]):
             if len(set(items)) != len(items):
                 raise ValueError("repeated object")
         if self.actions > 32:
@@ -246,11 +333,11 @@ class Definition(Record):
 
     @model_serializer(mode="wrap")
     def plain(self, handler):
-        return without(self, handler, "clip")
+        return without(self, handler, "clip", "moves", "passive", "loaded", "balance", "air", "grip", "senses")
 
     @property
     def actions(self):
-        return 1 + 2 * len(self.motors) + 2 * sum(len(t.axes) for t in self.thrusters)
+        return 1 + 2 * len(self.motors) + 2 * sum(len(t.axes) + len(t.turns) for t in self.thrusters) + len(self.moves)
 
 
 # ---- What the scene supplies ----
@@ -372,10 +459,11 @@ class Compiled(Record):
     definition: Definition
     scene: SceneModel
     follow: tuple[Follow, ...] = Field(default=(), max_length=512)
+    moves: tuple[tuple[Follow, ...], ...] = Field(default=(), max_length=8)  # for each move of the definition
 
     @model_serializer(mode="wrap")
     def plain(self, handler):
-        return without(self, handler, "follow")
+        return without(self, handler, "follow", "moves")
 
     @model_validator(mode="after")
     def resolved(self):
@@ -385,6 +473,7 @@ class Compiled(Record):
         goal = d.goal
         joints = [m.joint for m in d.motors] + list(d.watch) + [r.joint for r in d.rules if r.kind == "range"]
         joints += [e.when.joint for e in d.events if e.when.kind == "range"]
+        joints += [p.joint for p in d.passive] + list(d.loaded)
         if goal.kind == "joint":
             joints.append(goal.joint)
         if any(scene.joint(o) is None for o in joints):
@@ -394,7 +483,7 @@ class Compiled(Record):
             if not part.lower <= goal.lower <= goal.upper <= part.upper:
                 raise ValueError("goal outside the joint limits")
         touching = [o for e in d.events if e.when.kind == "touch" for o in (e.when.object, e.when.other)]
-        placed = [r.object for r in d.rules if r.kind == "zone"]
+        placed = [r.object for r in d.rules if r.kind in ("zone", "tilt")] + [x.object for x in d.senses]
         placed += [e.when.object for e in d.events if e.when.kind in ("zone", "touch")]
         placed += ([goal.object] if goal.kind == "reach" else [])
         if any(scene.mount(o) is None or scene.mount(o).part is None for o in placed):
@@ -402,13 +491,23 @@ class Compiled(Record):
         if any(not scene.solids(o) for o in touching) or any(
                 not scene.solids(o) for r in d.rules if r.kind == "contact" for o in r.objects):
             raise ValueError("the object has no solid")
-        if any(scene.pushed(t.body) is None for t in d.thrusters):
+        touching = [x.object for x in d.senses if x.kind == "contact"]
+        if any(not scene.solids(o) for o in touching):
+            raise ValueError("the object has no solid")
+        if any(scene.pushed(t.body) is None for t in (*d.thrusters, *d.balance)):
             raise ValueError("a thruster needs a moving solid")
-        driven = {scene.joint(m.joint) for m in d.motors}
+        wings = [scene.solids(o) for o in d.air.wings] if d.air else []
+        if any(not found or any(not scene.parts[i].mass or scene.parts[i].shape == "sphere" for i in found) for found in wings):
+            raise ValueError("a wing needs a moving solid")
+        driven = {scene.joint(x.joint) for x in (*d.motors, *d.passive)}
         rest = [i for i, p in enumerate(scene.parts) if p.joint and i not in driven] if d.clip else []
         if [f.part for f in self.follow] != rest:
             raise ValueError("a clip moves every joint without a motor")
-        for f in self.follow:
+        if len(self.moves) != len(d.moves) or any(not move for move in self.moves):
+            raise ValueError("a move needs a clip that moves a joint without a motor")
+        if any(f.part in driven or not scene.parts[f.part].joint for move in self.moves for f in move):
+            raise ValueError("a clip moves every joint without a motor")
+        for f in (*self.follow, *(f for move in self.moves for f in move)):
             if not all(scene.parts[f.part].lower <= v <= scene.parts[f.part].upper for v in f.values):
                 raise ValueError("clip outside the joint limits")
         return self

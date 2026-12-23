@@ -65,7 +65,7 @@ def inspect_document(doc, data, mode="strict", record=None):
 
     objects = []
     known = {o["id"]: o for o in (record or doc.as_dict())["objects"]}
-    for oid in doc.query_ids():
+    for oid in doc.query_ids(limit=max(1, len(doc))):
         obj = known[oid]
         kind = (obj.get("geometry") or {}).get("kind", "group")
         if kind not in {
@@ -128,7 +128,7 @@ def evaluate(doc, time):
     return canonical_bytes(
         {
             oid: {"world": list(map(float, pose.world_transform(oid))), "visible": pose.visible(oid)}
-            for oid in doc.query_ids()
+            for oid in doc.query_ids(limit=max(1, len(doc)))
         }
     )
 
