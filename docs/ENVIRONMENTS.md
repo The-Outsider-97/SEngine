@@ -29,7 +29,7 @@ A scene that is edited afterwards gives a new frozen environment. Policies and e
 
 ## Creatures that walk and fly
 
-A model moves freely when its main solid has a dynamic body and no joint above it. Its limbs hang below it on joints.
+A model moves freely when its main solid has a dynamic body and no joint above it. Its limbs hang below it on joints. In Training, Game and Experiment the camera travels with such a model and keeps it and the target in view. Orbit, pan and zoom still work, and Home goes back to the usual view.
 
 1. In **Rigging**, make a clip of one stride. Each foot sweeps back on the ground for half of the clip and comes forward in the air for the other half, and the feet take turns. Forward motion comes from friction under the feet only.
 2. In **Training**, switch off the motors of the legs and add the clip under **Walking and flying**. It becomes one action. Add it again with speed −1 to walk backwards. While the action is chosen the clip goes on from where it was and fades in, otherwise it fades out to the clip of **Other joints**, or to the pose of the scene.

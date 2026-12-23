@@ -17,6 +17,10 @@ from ..utils.host import read_at, write_at
 IMPORTS = ("sgeo.inspect", "sgeo.compile", "sgeo.copy")
 
 
+# SLAI checks every number of a document in Python, several times for one edit.
+PATIENCE = 60  # further seconds for each MiB that is sent
+
+
 @dataclass(frozen=True)
 class Reply:
     result: DocumentResult
@@ -66,11 +70,9 @@ def exchange(
             offset += len(part)
         from ..api.transport.client import remaining
 
-        timeout = (
-            worker.timeout
-            if deadline_ns is None
-            else min(worker.timeout, remaining(deadline_ns))
-        )
+        timeout = worker.timeout + PATIENCE * offset / (1 << 20)
+        if deadline_ns is not None:
+            timeout = min(timeout, remaining(deadline_ns))
         result = worker._exchange(body, timeout)
         size = result.source_size
         source = read_at(fd, size, 0)

@@ -6,6 +6,7 @@ It draws the simulated colliders themselves at the poses that the physics engine
 import json
 import logging
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import UUID, uuid5
 
@@ -149,6 +150,8 @@ class StageView(QOpenGLWidget):
         self.renderer = self.asset = self.loaded = self.error = None
         self.matrices = np.zeros((0, 4, 4))
         self.extra = self.mounts = None
+        self.track = None  # which corners the camera stays with, for a creature that travels
+        self.fit = None
         self.keys = frozenset()  # names that a running round listens to
         self.down = set()
         self.drag = None
@@ -160,10 +163,11 @@ class StageView(QOpenGLWidget):
 
     # ---- Content ----
 
-    def set_model(self, solids, goal, tolerance, box, scene=None, mounts=None, zones=()):
+    def set_model(self, solids, goal, tolerance, box, scene=None, mounts=None, zones=(), track=None):
         """Show other solids. `box` is what the camera should fit.
 
-        With `scene` its own geometry is drawn, held by the solids as `mounts` says.
+        With `scene` its own geometry is drawn, held by the solids as `mounts` says. With `track` the camera
+        travels along, so that these corners and the target stay in view.
         """
         fresh = box != self.box
         self.asset = scene_model(scene, tolerance, goal, zones) if scene is not None \
@@ -173,15 +177,31 @@ class StageView(QOpenGLWidget):
         self.extra = np.tile(np.eye(4), (len(spots), 1, 1))
         if spots:
             self.extra[:, :3, 3] = spots
+        self.track, self.goal = track, goal if np.ndim(goal) == 1 else None
         if fresh:
-            self.box = box
+            self.box, self.fit = box, None
             self.home()
 
     def set_pose(self, matrices):
         if self.mounts is not None:
             matrices = self.mounts.place(matrices)
         self.matrices = matrices if self.extra is None else np.concatenate((matrices, self.extra))
+        self.go_along()
         self.update()
+
+    def go_along(self):
+        """Move the camera with a creature that travels. What the user did to the view stays."""
+        if self.track is None or self.asset is None or len(self.matrices) != len(self.asset.index.surfaces):
+            return  # the poses still belong to the task before this one
+        aspect = self.width() / max(1, self.height())
+        now = Camera().frame(*self.track(self.matrices, self.goal), aspect).zoom(0.86)
+        if self.fit is None:
+            self.camera = replace(self.camera, target=now.target, distance=now.distance)
+        else:
+            shift = np.subtract(now.target, self.fit.target)
+            self.camera = replace(self.camera, target=tuple(map(float, np.add(self.camera.target, shift))),
+                                  distance=self.camera.distance * now.distance / self.fit.distance)
+        self.fit = now
 
     def clear(self):
         self.asset = self.box = None
@@ -192,6 +212,8 @@ class StageView(QOpenGLWidget):
         if self.box:
             aspect = self.width() / max(1, self.height())
             self.camera = Camera(yaw=np.radians(-68), pitch=np.radians(14)).frame(*self.box, aspect).zoom(0.86)
+            self.fit = None
+            self.go_along()
         self.update()
 
     # ---- OpenGL ----
@@ -297,21 +319,31 @@ BOXES = {"arm-reach": ((-0.55, -0.6, 0.0), (1.5, 0.6, 1.75)), "drop-target": ((-
 
 
 class Mounts:
-    """Where the objects of a document are, given the poses of the simulated solids."""
+    """Where the objects of a document are, given the poses of the simulated solids.
 
-    def __init__(self, compiled, surfaces):
-        rows = [compiled.scene.mount(s.id) for s in surfaces]
-        self.local = np.array([matrix(m.position, m.rotation) for m in rows])
-        self.part = np.array([-1 if m.part is None else m.part for m in rows])
+    `rows` says which pose belongs to each part, because the native engine sorts its bodies in its own way.
+    """
+
+    def __init__(self, compiled, surfaces, rows):
+        self.row = np.array(rows)
+        mounts = [compiled.scene.mount(s.id) for s in surfaces]
+        self.local = np.array([matrix(m.position, m.rotation) for m in mounts])
+        self.part = np.array([-1 if m.part is None else m.part for m in mounts])
 
     def place(self, poses):
         out = self.local.copy()
         moved = self.part >= 0
-        out[moved] = poses[self.part[moved]] @ self.local[moved]
+        out[moved] = poses[self.row[self.part[moved]]] @ self.local[moved]
         return out
 
 
-def frame_of(compiled, poses, scene, mounts):
+def corners_of(scene, surface):
+    """The corners of an object in its own frame, or None when it draws nothing. `bounds` are in the frame of the scene."""
+    v = np.asarray(scene.buffers[surface.id][0]) if surface.bounds is not None else ()
+    return np.array(np.meshgrid(*zip(v.min(0), v.max(0)))).reshape(3, -1).T if len(v) else None
+
+
+def frame_of(compiled, poses, scene, mounts, rows):
     """The box around what moves and where the target is. A large floor does not push the camera away."""
     points = []
     goal = compiled.definition.goal
@@ -324,17 +356,47 @@ def frame_of(compiled, poses, scene, mounts):
     if scene is not None:
         placed = mounts.place(poses)
         for i, s in enumerate(scene.index.surfaces):
-            if mounts.part[i] >= 0 and s.bounds is not None:
-                corners = np.array(np.meshgrid(*zip(*s.bounds))).reshape(3, -1)
-                points += list((placed[i][:3, :3] @ corners + placed[i][:3, 3:]).T)
+            corners = corners_of(scene, s) if mounts.part[i] >= 0 else None
+            if corners is not None:
+                points += list(corners @ placed[i][:3, :3].T + placed[i][:3, 3])
     else:
-        for part, pose in zip(parts, poses):
+        for part, pose in zip(parts, poses[rows]):
             if part.kind != "static":
                 points += [pose[:3, 3] - max(part.half), pose[:3, 3] + max(part.half)]
     low, high = np.min(points, 0), np.max(points, 0)
     room = 0.25 * max(high - low)
     low, high = low - room, high + room
     return tuple(np.round(low, 2).tolist()), tuple(np.round(high, 2).tolist())
+
+
+def travelling(compiled, scene, mounts, order):
+    """For a creature that moves freely: the box around it and the target, from the poses on show. Otherwise None."""
+    parts = compiled.scene.parts
+
+    def root(i):
+        while parts[i].parent is not None:
+            i = parts[i].parent
+        return i
+
+    limbs = {i for i, p in enumerate(parts) if parts[root(i)].kind == "free"}
+    if not any(parts[i].joint for i in limbs):
+        return None
+    if scene is None:
+        rows = [(order[i], np.array(parts[i].hull) if parts[i].hull else np.outer((-1, 1), parts[i].half))
+                for i in sorted(limbs) if parts[i].shape != "none"]
+    else:
+        rows = [(i, corners_of(scene, s)) for i, s in enumerate(scene.index.surfaces) if mounts.part[i] in limbs]
+        rows = [(i, corners) for i, corners in rows if corners is not None]
+
+    def box(matrices, goal):
+        points = np.concatenate([corners @ matrices[i][:3, :3].T + matrices[i][:3, 3] for i, corners in rows])
+        low, high = points.min(0), points.max(0)
+        if goal is not None:
+            low, high = np.minimum(low, goal), np.maximum(high, goal)
+        room = 0.15 * max(high - low)
+        return low - room, high + room
+
+    return box
 
 
 class Stage(QWidget):
@@ -417,13 +479,16 @@ class Stage(QWidget):
             return
         compiled = task_type(parameters).plan.compiled
         scene = self.studio.bench.scenery(compiled)
-        mounts = Mounts(compiled, scene.index.surfaces) if scene is not None else None
+        names = {s.name: row for row, s in enumerate(solids)}
+        rows = [names[p.name] for p in compiled.scene.parts]
+        mounts = Mounts(compiled, scene.index.surfaces, rows) if scene is not None else None
         # One box for one environment: the camera stays when only the target or the replay changes.
         if (compiled.key, scene is None) not in self.boxes:
-            self.boxes = {(compiled.key, scene is None): frame_of(compiled, poses, scene, mounts)}
+            self.boxes = {(compiled.key, scene is None): frame_of(compiled, poses, scene, mounts, rows)}
         self.view.set_model(solids, goal, parameters.tolerance, self.boxes[compiled.key, scene is None], scene, mounts,
                             [SimpleNamespace(center=e.when.center, half=e.when.half, ends=e.ends)
-                             for e in compiled.definition.events if e.when.kind == "zone"])
+                             for e in compiled.definition.events if e.when.kind == "zone"],
+                            travelling(compiled, scene, mounts, rows))
 
     def _seen(self):
         """The authored geometry of what is on show may have arrived."""
