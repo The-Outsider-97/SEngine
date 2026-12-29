@@ -49,7 +49,9 @@ class Records:
         data = sealed(record)
         if len(data) > LIMIT:
             raise EngineError("configuration", reason="oversize")
-        for parent in reversed([p for p in path.parents if p.is_relative_to(self.root) and p != self.root]):
+        # The path is resolved, so the root must be too: a link or a short Windows name spells it differently.
+        root = self.root.resolve()
+        for parent in reversed([p for p in path.parents if p.is_relative_to(root) and p != root]):
             private_directory(parent, exist_ok=True)
         atomic_write(path, data)
         return record

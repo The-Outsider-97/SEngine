@@ -87,7 +87,7 @@ jobs:
           "$base/editor/$bin/python" -m pip install -q "$wheel$extra" pydantic==2.13.4 PyYAML==6.0.3
           "$base/worker/$bin/python" -m pip install -q "$wheel" -r requirements-training.txt
           worker="$base/worker/$bin/python"
-          [ "$RUNNER_OS" = Windows ] && worker="$(cygpath -w "$worker").exe"
+          [ "$RUNNER_OS" = Windows ] && worker="$(cygpath -w "$worker.exe")"
           echo "SLAI_WORKER_PYTHON=$worker" >> "$GITHUB_ENV"
           echo "EDITOR=$base/editor/$bin" >> "$GITHUB_ENV"
       - name: Check out SPADRA, whose Modeller writes and reads back the files of the ownership tests
@@ -101,7 +101,7 @@ jobs:
           "$base/spadra/$bin/python" -m pip install -q numpy==2.6.0 trimesh==5.2.6 manifold3d==3.5.5 shapely==2.2.0 \
             jsonschema==4.26.0 PyYAML==6.0.3
           python="$base/spadra/$bin/python"
-          [ "$RUNNER_OS" = Windows ] && { root="$(cygpath -w "$root")"; python="$(cygpath -w "$python").exe"; }
+          [ "$RUNNER_OS" = Windows ] && { root="$(cygpath -w "$root")"; python="$(cygpath -w "$python.exe")"; }
           echo "SPADRA_ROOT=$root" >> "$GITHUB_ENV"
           echo "SPADRA_PYTHON=$python" >> "$GITHUB_ENV"
       - name: Install a display and software OpenGL

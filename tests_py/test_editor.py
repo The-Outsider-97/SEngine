@@ -1043,9 +1043,10 @@ class Preview(EditorCase):
             w.view.camera = w.view.camera.orbit(0.05, 0)
             w.view.grabFramebuffer()
             times.append(w.view.frame_ms)
-        # 30 frames per second on a graphics card. Software drawing only has to stay usable.
+        # 30 frames per second on a graphics card. Software drawing only has to stay usable, also on a
+        # shared machine: GitHub's took 270 ms in one run and under 250 in another run of the same code.
         software = any(n in w.view.info["GL_RENDERER"].lower() for n in ("llvmpipe", "softpipe", "swrast"))
-        self.assertLess(np.median(times), 250 if software else 33)
+        self.assertLess(np.median(times), 400 if software else 33)
 
     def test_simulation(self):
         w, s = self.w, self.w.session
