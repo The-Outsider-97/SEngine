@@ -647,7 +647,7 @@ class Deployment(SceneCase):
     def test_another_project(self):
         """A package brings its environment along. Nothing else is needed to run the policy elsewhere."""
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "balancer.json"
+            path = Path(tmp).resolve() / "balancer.json"
             self.lab.export_policy(self.best.model, self.best.checkpoint.version, path)
             other = Bench(tmp, "other")
             try:
