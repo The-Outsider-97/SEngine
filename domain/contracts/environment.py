@@ -108,6 +108,42 @@ def scenario_hash(environment, parameters):
                                    "parameters": parameters.model_dump(mode="json")}))
 
 
+Words = Annotated[str, Field(min_length=1, max_length=160)]
+
+
+class Limit(Record):
+    """The largest effort of one actuator."""
+
+    name: str = Field(min_length=1, max_length=80)
+    unit: Literal["N", "N m"]
+    most: float = Field(ge=0, le=1e6)
+
+
+class Conditions(Record):
+    """The physics behind a measured result, as far as it decides what the result is worth."""
+
+    help: tuple[Words, ...] = Field(default=(), max_length=16)  # what acts on a model from outside, which a real one lacks
+    wing: float | None = Field(default=None, gt=0, le=100)  # force on wings, relative to the given air. None: no wings
+    actuators: tuple[Limit, ...] = Field(default=(), max_length=64)
+    contact: Literal["pyramidal", "elliptic"]  # friction cone. The elliptic one also resists creeping
+    solver: str = Field(min_length=1, max_length=80)
+    timestep: float = Field(gt=0, le=0.05)
+    substeps: int = Field(ge=1, le=64)
+    noise: float = Field(default=0.0, ge=0, le=1)  # of the sensors, in the measure of the task
+    latency: int = Field(default=0, ge=0, le=10)  # decisions
+
+    @property
+    def assisted(self):
+        """Whether the result says something about a real model at all."""
+        return bool(self.help) or self.wing not in (None, 1.0)
+
+    def __str__(self):
+        out = list(self.help)
+        if self.wing not in (None, 1.0):
+            out.append(f"wings get {self.wing:g} times the force of the given air")
+        return "; ".join(out) or "none"
+
+
 class Instant(Record):
     """Where in which native world a value was read."""
 
@@ -133,5 +169,5 @@ class Result(Record):
     outcome: Name | None = None
 
 
-__all__ = ["Action", "AuthoredParameters", "DropParameters", "Environment", "Hash", "Instant", "Observed", "Parameters",
+__all__ = ["Action", "AuthoredParameters", "Conditions", "DropParameters", "Environment", "Hash", "Instant", "Limit", "Observed", "Parameters",
            "ReachParameters", "Result", "Seed", "TaskId", "Term", "scenario_hash", "task_key"]

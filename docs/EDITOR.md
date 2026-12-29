@@ -53,7 +53,16 @@ With this layout the editor finds SLAI, the worker and a single existing key by 
 - Older checkpoints are dropped when a project reaches 120 records or 48 MiB. The newest one of each document always stays.
 - **Import SGEO** adds a copy of a file to the open scene. You can also drag files from the Asset Browser into the view. **Open SGEO** opens a file from the project, or copies an outside file into `assets/`.
 
-## View
+### Models made in SPADRA Modeller
+
+An SGEO file from SPADRA Modeller holds an editable model next to the ordinary objects. Modeller writes those objects again from its own model whenever it saves, so an edit made only here would be lost there.
+
+- SEngine opens, simulates and compiles such a file as it is. The first edit asks once whether to make an **independent version**. The question lists what that version no longer has, such as dimensions, constraints or modifiers.
+- The version keeps the document, its objects, clips and everything trained on it. It records which revision it came from. The tooltip of the name in the Inspector shows that.
+- **Undo** past that first edit returns the original with its editable model.
+- **Save** never replaces a file that holds the editable model with a version that lost it. It asks for another name.
+- If objects were already edited here before this protection existed, a notice says that Modeller will not show those edits.
+
 
 | Input | Action |
 | --- | --- |
@@ -132,9 +141,13 @@ These workspaces show the task on the geometry of its own scene, at the poses th
 
 Closing a project with a running job asks first. Saved versions stay.
 
+**Help from outside** in the Simulation, Training and Experiment workspaces names every force that a real model would not have, such as a balance torque. The Simulation workspace also shows the work of the motors and of the help in joules, the contact model and the solver.
+
 ## SLAI worker
 
 The status bar shows the observed state of the worker process. The lab's own process starts with the first job, which takes 10 to 15 s. If it stops, the next operation starts it once more. After a second failure use **Project > Restart SLAI worker**. **Cancel** ends the operation in progress. The document then keeps either its old or its complete new revision. Measure distance asks the governed Spatial agent for the result.
+
+**Check nearest object** in the Inspector finds the object nearest to the selected one and names the distance, the revision and the agent that measured it. It compares boxes around the objects, along the axes of the scene. Curved or tilted objects can therefore be farther apart than it says, but not closer. If the gap is smaller than the wanted **Clearance**, **Move it clear** moves the selected object once along one axis. Nothing moves before you press it, a suggestion for an earlier revision is refused, and Undo brings the object back.
 
 ## Files outside the project
 

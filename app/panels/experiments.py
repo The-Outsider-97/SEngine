@@ -1,5 +1,7 @@
 """Experiments: one question, common episodes and the measured answer."""
 
+from html import escape
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QBoxLayout, QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
@@ -72,7 +74,7 @@ class ExperimentSetup(QWidget):
         self.why.setContentsMargins(14, 8, 10, 8)
         box.addWidget(self.why)
         box.addStretch()
-        outer.addWidget(scroll(inside))
+        outer.addWidget(scroll(inside, column=True))
         for signal in (studio.changed, studio.trained, studio.tested, studio.listed, studio.bench.changed):
             signal.connect(self.refresh)
         self.refresh()
@@ -300,6 +302,7 @@ class Findings(QWidget):
         facts = [("Task", self.studio.title(spec.parameters)), ("Seed", spec.seed), ("Physics", e.engine),
                  ("SLAI revision", e.slai[:12]), ("Project revision", e.project_revision),
                  ("Scenario hash", e.groups[0].scenario[:16]), ("Created", e.created[:19].replace("T", " "))]
+        facts.append(("Help from outside", escape(str(e.groups[0].conditions or "not recorded"))))
         if spec.policy:
             facts.insert(1, ("Policy", f"{spec.policy.version[:9]}, {spec.policy.parameter_hash[:12]}"))
         if spec.parameters.task == "authored":

@@ -23,11 +23,12 @@ from slai_engine.api.endpoints.jobs import Lab
 from slai_engine.bootstrap import main, make_worker
 from slai_engine.domain.contracts.environment import DropParameters, ReachParameters
 from slai_engine.domain.contracts.experiment import Axis, ExperimentSpec, PolicyVersion
-from slai_engine.domain.contracts.training import HELD_OUT_SEEDS, Budget, TrainingSpec
+from slai_engine.domain.contracts.training import DRAWN_SEEDS, HELD_OUT_SEEDS, Budget, SeedRange, TrainingSpec
 from slai_engine.experiments.evidence import Evidence
 from slai_engine.games.play_session import Play
 from slai_engine.projects.project_manager import Project
 from slai_engine.settings import load_settings
+from slai_engine.simulation.conditions import conditions
 from slai_engine.training import environment_adapter
 from slai_engine.training.environment_adapter import Lanes, LearningJob
 from slai_engine.training.model_registry import compare, measured
@@ -134,6 +135,9 @@ class Learning(LabCase):
         for v in self.policy.versions:
             self.assertEqual(v.checkpoint.policy.episodes, v.checkpoint.policy.step * 16)
             self.assertEqual(v.slai, self.lab.process.hello.commit)
+            self.assertEqual(v.conditions, conditions(BALL))
+            count = v.checkpoint.policy.episodes
+            self.assertEqual(v.trained, (SeedRange(first=v.spec.seeds(0, 1).start, count=count),) if count else ())
         self.assertEqual([v.stopped for v in self.policy.versions if v is self.policy.best], ["budget"])
 
     def test_authored_files_do_not_change(self):
@@ -164,6 +168,19 @@ class Learning(LabCase):
         job = self.lab.experiment(wrong, "Wrong hash")
         self.assertTrue(job.join(60))
         self.assertEqual(job.status.state, "failed")
+
+    def test_random_starts_are_drawn_apart_and_shared(self):
+        """Every controller gets the same drawn episodes, and no final evaluation uses one of them."""
+        spec = ExperimentSpec(kind="random", parameters=BALL, controllers=("reference", "random"), episodes=30)
+        job = self.lab.experiment(spec, "Drawn")
+        self.assertTrue(job.join(60))
+        self.assertEqual(job.status.state, "finished", job.status.message)
+        one, two = ([s.seed for s in g.scores] for g in job.status.result.groups)
+        self.assertEqual(one, two)
+        self.assertEqual(len(set(one)), 30)
+        self.assertTrue(all(s in DRAWN_SEEDS for s in one))
+        self.assertEqual(job.status.result.groups[0].conditions, conditions(BALL))
+        self.assertTrue(Evidence.reproduce(job.status.result))
 
     def test_policy_round(self):
         best = self.policy.best

@@ -1,0 +1,34 @@
+{
+ "sunflower.sgeo": {
+  "objects": 13,
+  "bytes": 2148387,
+  "edits": 20,
+  "cold": {
+   "p50_ms": 863.4,
+   "p95_ms": 1196.95
+  },
+  "incremental": {
+   "p50_ms": 452.91,
+   "p95_ms": 631.82
+  },
+  "hits": 113,
+  "misses": 7,
+  "buffers_mb": 4.17
+ },
+ "crate.sgeo": {
+  "objects": 3,
+  "bytes": 155620,
+  "edits": 20,
+  "cold": {
+   "p50_ms": 55.3,
+   "p95_ms": 93.1
+  },
+  "incremental": {
+   "p50_ms": 30.64,
+   "p95_ms": 47.4
+  },
+  "hits": 53,
+  "misses": 7,
+  "buffers_mb": 0.27
+ }
+}

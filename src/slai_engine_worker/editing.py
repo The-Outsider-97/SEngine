@@ -8,6 +8,7 @@ from slai_engine.domain.contracts.asset import (
     Animate,
     Assign,
     Component,
+    Detach,
     Duplicate,
     EditMaterial,
     Merge,
@@ -23,7 +24,7 @@ from slai_engine.domain.contracts.rig import Rig
 from slai_engine.domain.contracts.world import metres
 from slai_engine.utils.engine_errors import EngineError
 
-from . import animation
+from . import animation, authoring
 
 COMPONENT = "sengine:component"
 SOURCE = "sengine:source"
@@ -80,7 +81,7 @@ def _material(doc, value):
         doc.add_material(material_id=str(value.id), **fields)
 
 
-def _merge(doc, other, change, rig):
+def _merge(doc, other, change, rig, other_hash):
     """Copy every object, material and image with new identities.
 
     A single root becomes the placed object itself. Several roots share a new group.
@@ -91,6 +92,9 @@ def _merge(doc, other, change, rig):
     if spec is not None and animation.exclusions(spec):
         raise EngineError("capability")
     incoming = animation.read(other)
+    # The host names the file. Only the document itself can say who owns its shape.
+    owner = authoring.read(other, other.as_dict())
+    taken = authoring.origin_of(other, other_hash, owner) if owner else authoring.origin(other)
     model = other.copy(fresh_id=True)
     before = metres(1, model.unit)
     model.convert_unit(doc.unit)
@@ -101,7 +105,7 @@ def _merge(doc, other, change, rig):
         return str(uuid5(change.id, old))
 
     root = str(change.id)
-    origin = change.source.model_dump(mode="json")
+    origin = change.source.model_copy(update={"origin": taken}).model_dump(mode="json", exclude_none=taken is None)
     record = model.as_dict()
     roots = [o["id"] for o in record["objects"] if not o.get("parent")]
     operations = []
@@ -196,13 +200,21 @@ def restore(doc, other):
     return result
 
 
-def apply(doc, changes, other):
+def apply(doc, changes, other, source_hash, other_hash=None):
     """Return the edited document at exactly the next revision, or raise with nothing kept."""
     if any(isinstance(c, Restore) for c in changes):
         if len(changes) != 1:
             raise EngineError("permission")
         return restore(doc, other)
     revision = doc.revision
+    owner = authoring.read(doc, doc.as_dict())
+    if isinstance(changes[0], Detach):
+        if owner is None:
+            raise EngineError("conflict")
+        authoring.detach(doc, authoring.origin_of(doc, source_hash, owner))
+        changes = changes[1:]
+    elif owner is not None:
+        raise EngineError("permission", reason="authored_source")
     spec = doc.animation()
     structural = any(isinstance(c, (Animate, Merge, Remove)) for c in changes)
     if structural and spec is not None and animation.exclusions(spec):
@@ -240,7 +252,7 @@ def apply(doc, changes, other):
         elif isinstance(change, Animate):
             rig = change.value
         elif isinstance(change, Merge):
-            rig = _merge(doc, other, change, rig)
+            rig = _merge(doc, other, change, rig, other_hash)
         else:
             raise EngineError("permission")
     if simple:

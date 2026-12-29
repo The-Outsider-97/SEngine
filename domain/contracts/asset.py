@@ -79,11 +79,37 @@ class Component(Record):
     light: Light | None = None
 
 
+class Authoring(Record):
+    """Another program keeps the editable source of this document inside it. The objects are only its view.
+
+    `holds` names what that source has and the objects do not. `changed` says that the objects were
+    edited here before SEngine protected them, so the program that owns the source will not show that.
+    """
+
+    app: Literal["SPADRA Modeller"]
+    state: Literal["intact", "damaged", "unknown"]
+    model: Hash | None
+    revision: int | None
+    unit: str
+    holds: tuple[Annotated[str, Field(max_length=64)], ...] = Field(max_length=32)
+    changed: bool
+
+
+class Origin(Record):
+    """The authored document that an independent copy was taken from. The copy lost what `source` holds."""
+
+    document: UUID
+    revision: int = Field(ge=1)
+    sha256: Hash
+    source: Authoring
+
+
 class Source(Record):
-    """Where an imported subtree came from."""
+    """Where an imported subtree came from. The worker adds `origin` when another program owns that source."""
 
     name: str = Field(min_length=1, max_length=255)
     sha256: Hash
+    origin: Origin | None = None
 
 
 class Material(Record):
@@ -170,6 +196,15 @@ class Restore(Record):
     op: Literal["restore"]
 
 
+class Detach(Record):
+    """Makes the document independent of the program that owns its source. Comes first in its batch.
+
+    The document keeps its identity, so everything that refers to it stays valid. Undo brings the source back.
+    """
+
+    op: Literal["detach"]
+
+
 class ObjectInfo(Record):
     id: UUID
     parent: UUID | None
@@ -197,6 +232,8 @@ class DocumentInfo(Record):
     exclusions: tuple[str, ...]
     name: str = ""
     rig: "Rig | None" = None
+    authoring: Authoring | None = None
+    origin: Origin | None = None
 
 
 class Surface(Record):
@@ -232,9 +269,9 @@ from .rig import Rig  # noqa: E402
 
 Change = Annotated[
     Rename | Transform | SetComponent | Reparent | Remove | Duplicate | Add | Assign
-    | EditMaterial | Animate | Merge | Restore,
+    | EditMaterial | Animate | Merge | Restore | Detach,
     Field(discriminator="op"),
 ]
-Changes = TypeAdapter(Annotated[tuple[Change, ...], Field(min_length=1, max_length=512)])
+Changes = TypeAdapter(Annotated[tuple[Change, ...], Field(min_length=1, max_length=513)])  # 512 edits after a Detach
 for model in (Animate, DocumentInfo):
     model.model_rebuild()

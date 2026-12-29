@@ -27,6 +27,12 @@ def native(parameters, seconds=2.0):
     return round(count / (time.perf_counter() - began))
 
 
+def used(pids):
+    """Processor seconds and memory in MB of the host and the worker."""
+    out = [psutil.Process(p) for p in pids]
+    return sum(sum(p.cpu_times()[:2]) for p in out), [round(p.memory_info().rss / 2**20) for p in out]
+
+
 def learned(worker, parameters, lanes, episodes, mode):
     spec = small(-(-episodes // lanes), lanes, 0, 2, parameters=parameters)  # the worker enforces this budget
     job = LearningJob(worker, spec, uuid4(), "train")
@@ -41,9 +47,11 @@ def learned(worker, parameters, lanes, episodes, mode):
             return out
 
         job.step = timed
-        began = time.perf_counter()
+        pids = psutil.Process().pid, worker.process.pid
+        busy, began = used(pids)[0], time.perf_counter()
         batch = worlds.run(job, range(episodes), mode)
         spent = time.perf_counter() - began
+        after, memory = used(pids)
         began = time.perf_counter()
         job.save()
         saved = time.perf_counter() - began
@@ -54,6 +62,7 @@ def learned(worker, parameters, lanes, episodes, mode):
             "turn_ms_median": round(statistics.median(turns) * 1000, 2),
             "turn_ms_p95": round(sorted(turns)[int(len(turns) * 0.95)] * 1000, 2),
             "worker_share": round(sum(turns) / spent, 3), "updates": len(batch.updates),
+            "processor_cores": round((after - busy) / spent, 2), "host_mb": memory[0], "worker_mb": memory[1],
             "checkpoint_ms": round(saved * 1000, 1)}
 
 
@@ -69,7 +78,7 @@ class Benchmark(unittest.TestCase):
                 out["worker_start_seconds"] = round(time.perf_counter() - began, 2)
                 arm = ReachParameters()
                 out["training"] = [learned(worker, arm, lanes, max(lanes, 4), mode) for lanes, mode in
-                                   ((1, "train"), (16, "train"), (48, "train"), (16, "evaluate"))]
+                                   ((1, "train"), (4, "train"), (16, "train"), (48, "train"), (16, "evaluate"))]
                 cases = tuple(Case(name=str(i), parameters=arm, seed=i, actions=(-1,)) for i in range(24))
                 body = Study(op="simulation.study", schema_hash=make(arm).environment.schema, cases=cases)
                 began = time.perf_counter()

@@ -134,7 +134,7 @@ class Worker:
                     raise EngineError("transport")
                 result = answer.body
                 if isinstance(result, Failure) and result.attempted == body.op:
-                    raise EngineError(result.code, "runtime", msg.request)
+                    raise EngineError(result.code, "runtime", msg.request, reason=result.reason)
                 if result.op != body.op or body.op == "hello" and not verified:
                     raise EngineError("transport")
                 if isinstance(result, Health):
@@ -158,7 +158,7 @@ class Worker:
                 else "transport"
             )
             log.warning("request=%s op=%s code=%s", msg.request, body.op, code)
-            raise EngineError(code, "runtime", msg.request) from exc
+            raise EngineError(code, "runtime", msg.request, reason=getattr(exc, "reason", None)) from exc
 
     def start(self):
         if not self.busy.acquire(False):

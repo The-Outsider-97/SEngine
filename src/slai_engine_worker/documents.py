@@ -14,7 +14,7 @@ from slai_engine.utils.host import write_at
 
 from slai_engine.assets import cache, compiler
 
-from . import animation, editing
+from . import animation, authoring, editing
 from .artifact_bridge import source_bytes
 
 REQUESTED = {
@@ -64,7 +64,8 @@ def inspect_document(doc, data, mode="strict", record=None):
         return UUID(value) if value else None
 
     objects = []
-    known = {o["id"]: o for o in (record or doc.as_dict())["objects"]}
+    record = record or doc.as_dict()
+    known = {o["id"]: o for o in record["objects"]}
     for oid in doc.query_ids(limit=max(1, len(doc))):
         obj = known[oid]
         kind = (obj.get("geometry") or {}).get("kind", "group")
@@ -119,6 +120,8 @@ def inspect_document(doc, data, mode="strict", record=None):
         exclusions=tuple(sorted(exclusions)),
         name=doc.name,
         rig=animation.read(doc),
+        authoring=authoring.read(doc, record),
+        origin=authoring.origin(doc),
     )
 
 
@@ -213,10 +216,15 @@ def process(msg, fd, editable, commit, verified):
                 doc.copy(fresh_id=False),
                 Changes.validate_json(batch),
                 load(other) if other is not None else None,
+                ref.sha256,
+                digest(other) if other is not None else None,
             )
             expected = ref.revision + 1
         else:
-            doc = doc.copy(fresh_id=True, name=body.name)
+            source = doc
+            doc = source.copy(fresh_id=True, name=body.name)
+            if info.authoring:  # two documents with one editable model would drift apart
+                authoring.detach(doc, authoring.origin_of(source, info.sha256, info.authoring))
             expected = 1
         # Serializing validates the schema and reads the exact bytes back. The checks
         # below repeat that independently, so no further round trip is needed.

@@ -15,6 +15,7 @@ from ..rigging.animation import clip_of
 from ..utils.engine_errors import EngineError
 from .articulated import BANDWIDTH, Articulated
 from .authored import GEAR
+from .conditions import power
 from .run import surroundings
 from .scene import carried, compile_scene, matrix, motion
 
@@ -193,7 +194,7 @@ class Acting(Articulated):
         out = super()._forces(tick)
         if not self.help:
             return out
-        snap = self.world.snapshot()
+        snap, before = self.world.snapshot(), len(out)
         frames, spins = self._matrices(snap), snap.spins()[self.sort]
         for i, mass, turning, limit in self.help:
             up = (frames[i] @ np.linalg.inv(self.rest_[i]))[:3, 2]
@@ -207,7 +208,17 @@ class Acting(Articulated):
             lift = mass * -self.settings.gravity if self.settings.support == "carry" else 0.0
             out.append(native.Force(self.handles[i], (0.0, 0.0, min(1e4, max(-1e4, lift))),
                                     tuple(float(min(1e4, max(-1e4, t))) for t in torque)))
+        self.help_work += self.settings.dt * power(snap, out[before:], {h.slot: n for n, h in enumerate(snap.ids())})
         return out
+
+    def helped(self):
+        out = []
+        for i, mass, _, limit in self.help:
+            name = self.parts[i].name[:60]
+            out.append(f"a torque of up to {limit:.4g} N m keeps {name} upright")
+            if self.settings.support == "carry":
+                out.append(f"a force of {min(1e4, mass * abs(self.settings.gravity)):.4g} N carries {name}")
+        return tuple(out[:16])
 
     def _loose(self):
         return self.settings.action == LOOSE

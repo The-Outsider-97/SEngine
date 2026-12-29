@@ -559,16 +559,40 @@ class Authored(Task):
             k = self.plan.clips.index(move.clip)
             self.phase[k] = (self.phase[k] + move.speed) % self.plan.beats[k]
 
+    def pushed(self):
+        """What the thruster of this decision does to its body."""
+        if self.push is None:
+            return ()
+        i, vector, turn, own = self.push
+        if own:
+            vector = aim(self.unturned[i], vector)
+        zero = 0.0, 0.0, 0.0
+        return Force(self.handles[i], zero if turn else vector, vector if turn else zero, own),
+
     def forces(self):
         """The push of this decision and what the balance adds, as one force for each body."""
         if not self.held:
-            if self.push is None:
-                return ()
+            return self.pushed()
+        out, frames = self.balanced(), self.snap.matrices()
+        if self.push is not None:
             i, vector, turn, own = self.push
             if own:
-                vector = aim(self.unturned[i], vector)
-            zero = 0.0, 0.0, 0.0
-            return Force(self.handles[i], zero if turn else vector, vector if turn else zero, own),
+                vector = aim(self.turned(i, rows(frames[self.row[i]].tolist())), vector)
+            both = out.setdefault(i, ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
+            for k in range(3):
+                both[turn][k] += vector[k]
+        return self.bounded(out)
+
+    def bounded(self, wanted):
+        return tuple(Force(self.handles[i], tuple(max(-1e4, min(1e4, v)) for v in force),
+                           tuple(max(-1e4, min(1e4, v)) for v in torque)) for i, (force, torque) in wanted.items())
+
+    def assistance(self):
+        """What the balance alone does to the bodies in the present state."""
+        return self.bounded(self.balanced())
+
+    def balanced(self):
+        """Force and torque of the balance on each body that has one."""
         out, frames = {}, self.snap.matrices()
         spins = self.snap.spins().tolist()
         for i, b, mass, turning in self.held:
@@ -588,15 +612,7 @@ class Authored(Task):
                 over = math.hypot(*wanted) / b.torque
                 torque = [w / max(1.0, over) for w in wanted]
             out[i] = [lift * u for u in up], torque
-        if self.push is not None:
-            i, vector, turn, own = self.push
-            if own:
-                vector = aim(self.turned(i, rows(frames[self.row[i]].tolist())), vector)
-            both = out.setdefault(i, ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
-            for k in range(3):
-                both[turn][k] += vector[k]
-        return tuple(Force(self.handles[i], tuple(max(-1e4, min(1e4, v)) for v in force),
-                           tuple(max(-1e4, min(1e4, v)) for v in torque)) for i, (force, torque) in out.items())
+        return out
 
     def commands(self, _action):
         if self.plan.moves:

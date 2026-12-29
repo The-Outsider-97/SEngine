@@ -12,10 +12,12 @@ from uuid import uuid4
 from ..api.contracts.requests import Weights
 from ..domain.contracts.environment import scenario_hash
 from ..domain.contracts.training import MANUAL_SAVES, Checkpoint, Evaluation, Origin, VersionRecord
+from ..simulation.conditions import conditions
 from ..simulation.tasks import environment_of
 from ..utils.engine_errors import EngineError, classify
 from .dataset import baseline, build, verify
 from .environment_adapter import Lanes, LearningJob
+from .model_registry import extended
 
 log = logging.getLogger("sengine.training")
 
@@ -96,9 +98,11 @@ class Trainer:
         self.registry = lab.registry
         self.environment = environment_of(spec.parameters)
         self.model, self.version, self.policy, self.origin, self.weights = uuid4(), None, None, None, None
+        self.trained = ()  # the episodes behind the present weights, None when their record does not say
         self.scenario = scenario_hash(self.environment, spec.parameters)
         if saved is not None:
             version, policy = saved.checkpoint.version, saved.checkpoint.policy.parameter_hash
+            self.trained = saved.trained if saved.trained is not None or saved.checkpoint.policy.episodes else ()
             if saved.scenario == self.scenario:
                 self.model, self.version, self.policy, self.origin = saved.model, version, policy, saved.origin
             else:
@@ -248,13 +252,16 @@ class Trainer:
         """One batch of episodes under one policy, answered by one update."""
         count = self.spec.budget.lanes
         before = self.job.policy
-        batch = self.lanes.run(self.job, self.spec.seeds(before.episodes, count), "train", self._gate)
+        seeds = self.spec.seeds(before.episodes, count)
+        batch = self.lanes.run(self.job, seeds, "train", self._gate)
         if len(batch.updates) != 1:
             raise EngineError("internal")
         update = batch.updates[0]
         if not update.applied and update.reason != "zero_gradient" or update.before != before.parameter_hash \
                 or update.after != self.job.policy.parameter_hash or update.credited != update.transitions:
             raise EngineError("internal")
+        if self.trained is not None:
+            self.trained = extended(self.trained, seeds)
         n = len(batch.scores)
         point = Point(step=self.job.policy.step, episodes=self.job.policy.episodes,
                       success=sum(s.success for s in batch.scores) / n, reward=sum(s.reward for s in batch.scores) / n,
@@ -297,7 +304,7 @@ class Trainer:
             project_revision=self.job.worker.scope.revision, slai=self.job.worker.hello.commit,
             sengine=installed("sengine"), engine=self.environment.engine, python=platform.python_version(),
             build=build(), spec=self.spec, scenario=self.scenario, restored_from=self.restored, origin=self.origin,
-            checkpoint=Checkpoint(version=version, checkpoint="pending", policy=policy, created="",
+            trained=self.trained, conditions=conditions(self.spec.parameters), checkpoint=Checkpoint(version=version, checkpoint="pending", policy=policy, created="",
                                   schema_hash=self.job.schema),
             evaluations=evaluations, seconds=self.clock.active, stopped=stopped)
         self.registry.intend(record)
@@ -330,8 +337,9 @@ class Trainer:
                 self._restore(version)
 
     def _restore(self, version):
-        checkpoint = self.registry.load(self.model, version).checkpoint
-        self.job.restore(checkpoint)
+        saved = self.registry.load(self.model, version)
+        self.job.restore(saved.checkpoint)
+        self.trained = saved.trained if saved.trained is not None or saved.checkpoint.policy.episodes else ()
         self.restored = version
         self._report(policy=self.job.policy, message=f"Rolled back to {version}.")
 

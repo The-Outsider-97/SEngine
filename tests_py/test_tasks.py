@@ -1,6 +1,7 @@
 """Registered tasks, their contracts and stored evidence. No worker needed."""
 
 import math
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,7 +17,7 @@ from slai_engine.api.contracts.services import SERVICES, permitted
 from slai_engine.domain.contracts.behavior import Binding, Bindings, Game
 from slai_engine.domain.contracts.environment import DropParameters, ReachParameters, scenario_hash
 from slai_engine.domain.contracts.experiment import Axis, ExperimentSpec
-from slai_engine.domain.contracts.training import Budget, TrainingSpec
+from slai_engine.domain.contracts.training import DRAWN_SEEDS, HELD_OUT_SEEDS, Budget, TrainingSpec
 from slai_engine.experiments.protocol import plan, seeds
 from slai_engine.games.game_project import GameProject, standard
 from slai_engine.games.play_session import Play
@@ -205,6 +206,9 @@ class Contracts(unittest.TestCase):
         self.assertFalse(set(fixed) & set(train) or set(held) & set(train) or set(fixed) & set(held))
         for part in study:
             self.assertFalse(set(part) & (set(held) | set(fixed) | set(train)))
+            self.assertFalse(any(s in DRAWN_SEEDS for s in part))
+        self.assertTrue(DRAWN_SEEDS.start in HELD_OUT_SEEDS and DRAWN_SEEDS.stop == HELD_OUT_SEEDS.stop)
+        self.assertFalse(any(s in DRAWN_SEEDS for s in HELD_OUT_SEEDS[:500]))  # the largest final evaluation
         with self.assertRaises(ValueError):
             spec.seeds(2**20 - 2, 4)
 
@@ -272,6 +276,16 @@ class Stored(unittest.TestCase):
         for name in ("../project", "A", "", "a/b"):
             with self.assertRaises(EngineError):
                 records.load(name)
+
+    def test_a_root_spelled_differently_gets_its_folders(self):
+        link = self.root.parent / "link"
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(self.root), str(link))
+        else:
+            link.symlink_to(self.root, target_is_directory=True)
+        Records(link, "game/deep", Game).save("play", Game(project=self.id))
+        self.assertEqual(Records(self.root, "game/deep", Game).load("play").project, self.id)
 
     def test_keys_and_rounds(self):
         game = GameProject(self.root, self.id)

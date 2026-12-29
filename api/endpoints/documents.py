@@ -163,6 +163,10 @@ class Documents:
             handle.reference.revision,
         ):
             raise EngineError("conflict")
+        path = project_path(self.project.root, relative, file=True)
+        if info.origin is not None and path.is_file() and self.inspect_bytes(self.read(path)).authoring:
+            # An independent copy never replaces the only file with the editable model.
+            raise EngineError("conflict", reason="authored_file")
         return save_as(self.project, handle, relative, expected)
 
     def compile(self, handle, segments=32, *, _cancel=None):

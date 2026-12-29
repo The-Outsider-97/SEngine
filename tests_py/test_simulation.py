@@ -26,7 +26,7 @@ from slai_engine.rigging.animation import Player, clip_of
 from slai_engine.simulation import report
 from slai_engine.simulation.acting import Acting, actions, creature, resolved
 from slai_engine.simulation.articulated import run_of
-from slai_engine.simulation.live import LiveRun
+from slai_engine.simulation.live import READ, LiveRun
 from slai_engine.simulation.run import Run
 from slai_engine.simulation.solids import RAYS, directions, hull
 import test_documents
@@ -36,6 +36,16 @@ def at(x, y, z):
     m = np.eye(4)
     m[:3, 3] = x, y, z
     return tuple(map(float, m.flat))
+
+
+class Around:
+    """A real run with one method replaced."""
+
+    def __init__(self, run):
+        self.run = run
+
+    def __getattr__(self, name):
+        return getattr(self.run, name)
 
 
 @unittest.skipUnless(os.getenv("SLAI_WORKER_PYTHON"), "requires installed worker")
@@ -276,6 +286,9 @@ class Simulation(unittest.TestCase):
         while live.tick < 40 and time.monotonic() < end:
             time.sleep(0.005)
         self.assertEqual(live.hold(), 40)
+        for name in READ - {"busy"}:  # what the panels show comes through here
+            self.assertIsNotNone(getattr(live, name), name)
+        self.assertFalse(live.conditions.assisted)
         self.assertEqual(live.advance(1000), 80)
         whole = Run(asset, RunSettings(duration=2.0))
         whole.advance(1000)
@@ -291,6 +304,235 @@ class Simulation(unittest.TestCase):
         failed = LiveRun(asset, RunSettings(scenario="rig-motion"), lambda *a: ready.put(a))
         self.assertEqual(ready.get(timeout=20)[1].reason, "run_clip")
         self.assertTrue(failed.join(10))
+
+    # E03: however the owner thread ends, everybody gets an answer and the native world is closed.
+
+    def live(self, ready=None, around=None, **settings):
+        """A live run of the real scene. `around` wraps the real native run to inject one fault."""
+        asset = self.scene()[1]
+        made = []
+
+        def build(*args):
+            run = run_of(*args)
+            made.append(run if around is None else around(run))
+            return made[-1]
+
+        patch = mock.patch("slai_engine.simulation.live.run_of", build)
+        patch.start()
+        self.addCleanup(patch.stop)
+        told = queue.Queue()
+        live = LiveRun(asset, RunSettings(duration=2.0, **settings), ready or (lambda *a: told.put(a)))
+        self.addCleanup(live.join, 10)
+        self.addCleanup(live.close)
+        return live, told, made
+
+    def refused(self, code, work, *args, reason=None, **values):
+        with self.assertRaises(EngineError) as caught:
+            work(*args, **values)
+        self.assertEqual((caught.exception.code, caught.exception.reason), (code, reason))
+
+    def test_close_before_ready(self):
+        entered, go, closed = threading.Event(), threading.Event(), []
+
+        class Slow(Around):
+            def close(self):
+                closed.append(threading.get_ident())
+                self.run.close()
+
+        def around(run):
+            entered.set()
+            go.wait(10)
+            return Slow(run)
+
+        live, told, _ = self.live(around=around)
+        self.assertTrue(entered.wait(20))
+        self.refused("conflict", live.hold, reason="run_unavailable")
+        live.close()
+        live.close()
+        self.refused("cancel", live.advance)
+        go.set()
+        self.assertTrue(live.join(10))
+        self.assertEqual(closed, [live.thread.ident])  # once, on the thread that built it
+
+    def test_a_ready_callback_that_raises(self):
+        closed = threading.Event()
+
+        class Seen(Around):
+            def close(self):
+                self.run.close()
+                closed.set()
+
+        def ready(live, error):
+            raise RuntimeError("the window is gone")
+
+        with self.assertLogs("sengine.simulation", "ERROR"):
+            live, _, _ = self.live(ready, Seen)
+            self.assertTrue(live.join(20))
+        self.assertTrue(closed.is_set())
+        self.assertIsInstance(live.error, RuntimeError)
+        self.refused("conflict", live.hold, reason="run_unavailable")
+        live.close()
+        self.refused("cancel", live.hold)
+
+    def test_a_request_from_the_ready_callback(self):
+        """It would wait for its own thread, so it is refused instead of hanging."""
+        seen = queue.Queue()
+
+        def ready(live, error):
+            try:
+                live.hold()
+            except EngineError as exc:
+                seen.put(exc.reason)
+
+        live, _, _ = self.live(ready)
+        self.assertEqual(seen.get(timeout=20), "run_unavailable")
+        self.assertEqual(live.advance(3), 3)
+
+    def test_the_owner_ends_with_requests_in_line(self):
+        entered, go = threading.Event(), threading.Event()
+
+        class Fatal(Around):
+            def advance(self, count):
+                entered.set()
+                go.wait(10)
+                raise SystemExit("the native library gave up")
+
+            def close(self):
+                self.run.close()
+                raise RuntimeError("and does not close either")
+
+        live, told, _ = self.live(around=Fatal)
+        told.get(timeout=20)
+        errors = queue.Queue()
+
+        def ask(work):
+            try:
+                work()
+            except BaseException as exc:
+                errors.put(exc)
+
+        first = threading.Thread(target=ask, args=(live.advance,))
+        first.start()
+        self.assertTrue(entered.wait(10))
+        rest = [threading.Thread(target=ask, args=(w,)) for w in (live.hold, live.reset, live.advance)]
+        for t in rest:
+            t.start()
+        self.until(lambda: len(live._orders) == 3)
+        with live._wake:
+            live._orders.insert(0, ())  # what the loop cannot read, so the loop itself fails
+        with self.assertLogs("sengine.simulation", "ERROR"):
+            go.set()
+            for t in (first, *rest):
+                t.join(10)
+                self.assertFalse(t.is_alive())
+            self.assertTrue(live.join(10))
+        found = [errors.get_nowait() for _ in range(4)]
+        self.assertEqual(sorted(type(e).__name__ for e in found), ["EngineError"] * 3 + ["SystemExit"])
+        self.assertEqual({e.reason for e in found if isinstance(e, EngineError)}, {"run_unavailable"})
+        self.refused("conflict", live.hold, reason="run_unavailable")
+
+    def until(self, state, seconds=10):
+        end = time.monotonic() + seconds
+        while not state():
+            self.assertLess(time.monotonic(), end, "never happened")
+            time.sleep(0.002)
+
+    def test_a_native_step_that_stalls(self):
+        """The caller gets its answer at the deadline or at close. The step ends on its own thread."""
+        entered, go = threading.Event(), threading.Event()
+
+        class Stalls(Around):
+            def advance(self, count):
+                entered.set()
+                go.wait(20)
+                return self.run.advance(count)
+
+        self.addCleanup(go.set)
+        live, told, made = self.live(around=Stalls)
+        told.get(timeout=20)
+        live.want(4)
+        self.assertTrue(entered.wait(10))
+        start = time.monotonic()
+        self.refused("timeout", live.hold, 0.2, reason="run_timeout")
+        self.refused("timeout", live.reset, 0.2, reason="run_timeout")
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertEqual(live._orders, [])  # a request without a caller is not carried out later
+        go.set()
+        self.until(lambda: made[0].run.tick == 4)
+        self.assertEqual(live.hold(), 4)  # so the run was not reset, and it did not go on
+        go.clear()
+        entered.clear()
+        answers = queue.Queue()
+
+        def ask():
+            try:
+                answers.put(live.advance(4))
+            except EngineError as exc:
+                answers.put(exc.code)
+
+        waiting = threading.Thread(target=ask)
+        waiting.start()
+        self.assertTrue(entered.wait(10))
+        live.close()
+        self.assertEqual(answers.get(timeout=2), "cancel")  # while the step still runs
+        self.assertTrue(live.thread.is_alive())
+        go.set()
+        waiting.join(10)
+        self.assertTrue(live.join(10))
+
+    def test_requests_and_close_at_the_same_time(self):
+        asset, told = self.scene()[1], queue.Queue()
+        for turn in range(8):
+            live = LiveRun(asset, RunSettings(duration=2.0), lambda *a: told.put(a))
+            self.addCleanup(live.close)
+            told.get(timeout=20)
+            gate, answers = threading.Barrier(7), queue.Queue()
+
+            def ask(work):
+                gate.wait(10)
+                for _ in range(20):
+                    try:
+                        work()
+                        answers.put("done")
+                    except EngineError as exc:
+                        answers.put(exc.code)
+
+            threads = [threading.Thread(target=ask, args=(w,)) for w in (
+                live.hold, live.advance, live.reset, live.hold, lambda: live.want(30), live.advance)]
+            for t in threads:
+                t.start()
+            gate.wait(10)
+            time.sleep(0.002 * turn)
+            live.close()
+            for t in threads:
+                t.join(20)
+                self.assertFalse(t.is_alive())
+            self.assertTrue(live.join(10))
+            got = [answers.get_nowait() for _ in range(120)]
+            self.assertLessEqual(set(got), {"done", "cancel"})
+
+    def test_repeated_runs_leave_nothing(self):
+        import psutil
+
+        asset, me, told = self.scene()[1], psutil.Process(), queue.Queue()
+        count = me.num_handles if os.name == "nt" else me.num_fds
+
+        def cycle(times):
+            for i in range(times):
+                live = LiveRun(asset, RunSettings(duration=1.0), lambda *a: told.put(a))
+                if i % 3:
+                    told.get(timeout=20)
+                    live.advance(2)
+                live.close()
+                self.assertTrue(live.join(10))
+            while not told.empty():
+                told.get_nowait()
+
+        cycle(6)
+        threads, handles = threading.active_count(), count()
+        cycle(30)
+        self.assertEqual(threading.active_count(), threads)
+        self.assertLessEqual(count(), handles + 5)
 
 
 @unittest.skipUnless(os.getenv("SLAI_WORKER_PYTHON"), "requires installed worker")

@@ -54,7 +54,7 @@ class Play:
         self.task = make(parameters)
         self.features = self.task.reset(seed)
         self.reward, self.advised = 0.0, 0
-        self.episode, self.result = uuid4(), None
+        self.episode, self.since, self.result = uuid4(), 0, None  # `since`: the decision at which the policy began
         self.decisions = Counter()  # proposed, rejected, executed
         self.issued = {}  # proposals of this round that were neither used nor withdrawn
 
@@ -72,13 +72,13 @@ class Play:
 
     def _ask(self):
         """The saved policy proposes, nothing is learned from the answer."""
-        task = self.task
-        lane = Lane(lane=0, episode=self.episode, mode="evaluate", sequence=task.decisions, result=self.result,
+        task, turn = self.task, self.task.decisions - self.since
+        lane = Lane(lane=0, episode=self.episode, mode="evaluate", sequence=turn, result=self.result,
                     observed=Observed(at=task.instant(), features=self.features, mask=task.mask()))
         choice, = self.job.step([lane]).choices
         self.decisions["proposed"] += 1
         try:
-            return checked(task, choice, (self.episode, task.decisions))
+            return checked(task, choice, (self.episode, turn))
         except EngineError:
             self.decisions["rejected"] += 1
             raise
@@ -98,7 +98,7 @@ class Play:
         self.result = Result(action=action, reward=reward, terminated=terminated, truncated=truncated,
                              outcome=task.outcome)
         if task.done and self.job is not None:
-            self.job.step([Lane(lane=0, episode=self.episode, mode="evaluate", sequence=task.decisions,
+            self.job.step([Lane(lane=0, episode=self.episode, mode="evaluate", sequence=task.decisions - self.since,
                                 result=self.result,
                                 observed=Observed(at=task.instant(), features=self.features, mask=task.mask()))])
         return self.result

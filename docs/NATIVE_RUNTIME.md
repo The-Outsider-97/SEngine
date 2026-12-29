@@ -5,7 +5,7 @@
 Follow [the installation instructions](../README.md) with the pinned SLAI checkout. The wheel builds the extension. A separate CMake build produces the native player and CTest binaries. Use the same Python environment for configuration and execution.
 
 ```sh
-python -m pip install 'cmake>=3.25,<4' .
+python -m pip install 'cmake>=3.25,<5' .
 cmake --preset native
 cmake --build --preset native -j2
 ctest --test-dir build/native --output-on-failure

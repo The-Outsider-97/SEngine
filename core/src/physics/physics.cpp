@@ -50,13 +50,20 @@ Physics::Physics(const Scene &s, Id world, Config c)
               << "' armature='" << e.armature << "'/>";
         else if (e.mass && !e.weld)
           xml << "<freejoint/>";
-        // A joint that only carries other joints weighs a gram, because the solver needs a mass.
-        if (e.joint() && !e.mass &&
-            std::none_of(s.begin(), s.end(), [&](auto &other) {
-              return other.entity && other.entity->weld &&
+        if (e.joint() && !e.mass) {
+          auto carries = [&](auto kind) {
+            return std::any_of(s.begin(), s.end(), [&](auto &other) {
+              return other.entity && kind(*other.entity) &&
                      other.entity->parent == Handle{world, i, s[i].generation};
-            }))
-          xml << "<inertial pos='0 0 0' mass='.001' diaginertia='1e-6 1e-6 1e-6'/>";
+            });
+          };
+          if (!carries([](const Entity &other) { return other.weld; })) {
+            if (!carries([](const Entity &other) { return other.joint(); }))
+              throw Error("a joint without mass carries nothing");
+            // A joint that only carries other joints weighs a gram, because the solver needs a mass.
+            xml << "<inertial pos='0 0 0' mass='.001' diaginertia='1e-6 1e-6 1e-6'/>";
+          }
+        }
         if (e.shape != "none") {
           xml << "<geom name='" << name(i) << "' ";
           if (e.shape == "convex")
