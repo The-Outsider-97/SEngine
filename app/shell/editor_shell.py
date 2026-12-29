@@ -35,6 +35,7 @@ from ..workspaces import registry
 from ..workspaces.workspace import BOTTOM, LEFT, RIGHT
 from . import theme
 from .dialogs import SHORTCUTS, ConnectionDialog, ProjectDialog
+from .session import held
 
 log = logging.getLogger("sengine.editor")
 LAYOUT_VERSION = 2
@@ -808,6 +809,8 @@ class Shell(QMainWindow):
             signal.connect(self._refresh)
         s.noticed.connect(self.show_notice)
         s.diverged.connect(self.diverged)
+        s.guarded.connect(self.guarded)
+        s.consent = self.independent
         v.menu.connect(lambda point: self.outliner.menu().exec(point))
         v.dropped.connect(self.place)
         v.measured.connect(self.measure)
@@ -1260,6 +1263,26 @@ class Shell(QMainWindow):
             self.show_notice("error", f"Save as: {classify(exc)}")
             return
         self.session.save(name)
+
+    def guarded(self, path):
+        """Saving would have replaced the editable model, so choose another file."""
+        log.info("%s holds an editable SPADRA model and stays", path)
+        self.save_as()
+
+    def independent(self, info):
+        """Whether to go on with a version that SPADRA Modeller no longer owns. Asked before its first edit."""
+        owner = info.authoring
+        box = QMessageBox(self)
+        box.setWindowTitle(f"{owner.app} owns this model")
+        box.setText("Make an independent version to edit it here?")
+        box.setInformativeText(
+            f"{owner.app} writes these objects again whenever it saves, so edits made here would be lost there.\n\n"
+            f"An independent version keeps the objects, animations and everything trained on them. "
+            f"It no longer has: {held(owner)}.\n\nThe original file stays as it is, and Undo returns to it.")
+        make = box.addButton("Make independent version", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return box.clickedButton() is make
 
     def diverged(self, path):
         box = QMessageBox(self)

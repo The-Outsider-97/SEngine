@@ -20,11 +20,12 @@ from ...api.contracts.requests import Distance
 from ...api.endpoints.documents import Documents
 from ...commands.dispatcher import authorize
 from ...domain.contracts.asset import (
-    Animate, Assign, EditMaterial, Merge, Remove, Rename, Reparent, SetComponent, Source, Transform,
+    Animate, Assign, Detach, EditMaterial, Merge, Remove, Rename, Reparent, SetComponent, Source, Transform,
 )
 from ...domain.contracts.rig import Rig
 from ...domain.contracts.simulation import RunSettings
 from ...domain.contracts.world import metres
+from ...geometry.clearance import clearance
 from ...integrations.slai.client import State
 from ...projects.persistence import head
 from ...projects.project_manager import Project
@@ -41,6 +42,7 @@ from .studio import Studio
 log = logging.getLogger("sengine.editor")
 
 
+HOLD_SECONDS = 1.0  # how long a pause may hold the window when a physics step is slow
 QUEUE = 64  # waiting operations. More would hide what the operator is really doing
 
 
@@ -101,6 +103,7 @@ class Session(QObject):
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sengine-editor")
         self._finished.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
         self._built.connect(self._run_ready, Qt.ConnectionType.QueuedConnection)
+        self.consent = lambda info: False  # the window asks the operator
         self.building = self._then = None  # a run in preparation and what to do with it
         self.queue = []
         self.project = self.documents = None
@@ -427,6 +430,17 @@ class Session(QObject):
             log.info("opened %s at revision %d", path, asset.info.revision)
             if recovered:
                 self.noticed.emit("warning", "Recovered edits that were not saved to the file.")
+            owner = asset.info.authoring
+            if owner is None:
+                return
+            if owner.state == "damaged":
+                self.noticed.emit("warning", f"The editable {owner.app} model in this file is damaged. "
+                                             "SEngine shows the shapes stored next to it and leaves the file as it is.")
+            elif owner.changed:
+                self.noticed.emit("warning", f"{owner.app} owns this model and will not show the edits that were made here. "
+                                             "The next edit offers an independent version that keeps them.")
+            else:
+                self.noticed.emit("info", f"{owner.app} owns this model. Only that program can change: {held(owner)}.")
 
         def failed(error):
             if error.reason == "file_diverged":
@@ -435,6 +449,7 @@ class Session(QObject):
         self.submit(f"Open {path}", lambda: self._open(project, documents, path, trust), done, failed)
 
     diverged = Signal(str)
+    guarded = Signal(str)  # the file at this path holds the only editable model, so it is not replaced
 
     def open_copy(self, source, name, path):
         """Open bytes as a new document with its own identity, stored at `path`."""
@@ -445,10 +460,18 @@ class Session(QObject):
         def work():
             handle = documents.copy(source, name, approved=True)
             sha = documents.save(handle, path, approved=True)
-            documents.compile(handle)
-            return path, sha
+            return path, sha, documents.compile(handle)[0].info.origin
 
-        self.submit(f"Create {path}", work, lambda r: (self.files.emit(), self.open_document(r[0])))
+        def done(result):
+            self.files.emit()
+            self.open_document(result[0])
+            if result[2] is not None and result[2].document != self._copied:
+                self._copied = result[2].document
+                self.noticed.emit("info", f"Opened an independent copy. Only the original has: {held(result[2].source)}.")
+
+        self.submit(f"Create {path}", work, done)
+
+    _copied = None  # said once for each original
 
     def _remember(self, asset):
         self.assets.pop(asset.info.sha256, None)
@@ -512,6 +535,14 @@ class Session(QObject):
         if not self.editable:
             self.noticed.emit("warning", "Stop the running preview before editing.")
             return False
+        if self.info.authoring is not None:
+            document = self.info.document
+            agreed = self.consent(self.info)
+            if not agreed or not self.editable or self.info.document != document:
+                self._show(self.info)  # nothing of a gesture stays on show
+                return False
+            if self.info.authoring is not None:
+                changes = (Detach(op="detach"), *changes)
         if self.run is not None or self.trouble is not None:
             self.discard_run()
         predicted = predict(self.info, changes)
@@ -530,6 +561,8 @@ class Session(QObject):
             return False
         if predicted is not None:
             self._show(predicted)
+        elif self.info.authoring is not None:
+            self.info = self.info.model_copy(update={"authoring": None})  # the next edit does not ask again
         self.history.emit()
         return True
 
@@ -590,7 +623,11 @@ class Session(QObject):
             self.history.emit()
             self.files.emit()
 
-        self.submit(f"Save {target}", work, done, sheet=True)
+        def failed(error):
+            if error.reason == "authored_file":
+                QTimer.singleShot(0, lambda: self.guarded.emit(target))  # after the reason is on show
+
+        self.submit(f"Save {target}", work, done, failed, sheet=True)
 
     def keep_part(self, path):
         """Store the selection with its joints, bodies and clips as an asset that any scene can place again."""
@@ -963,7 +1000,13 @@ class Session(QObject):
     def pause(self):
         if self.playing == "run" and self.run is not None and not self.run.error:
             edge = self.edge
-            newest = self.run.hold()
+            try:
+                newest = self.run.hold(HOLD_SECONDS)
+            except EngineError as exc:
+                if exc.code != "timeout":
+                    self._run_failed(exc)
+                    return
+                newest = self.run.tick  # the step ends later, and no other one starts
             if edge:
                 self.run_tick = newest
         self._then = None
@@ -999,7 +1042,11 @@ class Session(QObject):
             return
         again = self.run_settings.reset == "restart"
         self.playing = None
-        self.run.reset()
+        try:
+            self.run.reset()
+        except Exception as exc:
+            self._run_failed(exc)
+            return
         self.run_tick = 0
         self._start_clock()
         self.posed.emit()
@@ -1053,9 +1100,66 @@ class Session(QObject):
 
         self.submit("Measure distance", work, lambda r: done(r.distance, r.agent))
 
+    def clearance(self, oid, wanted, done):
+        """The nearest object to `oid`, and a move that leaves `wanted` metres. Nothing changes until it is accepted."""
+        asset, documents = self.asset, self.documents
+        if asset is None or self.info is not asset.info or self.overrides or self.pending or not self.at_rest:
+            self.noticed.emit("info", "Wait until the last edit is saved and stop the preview, then ask again.")
+            return
+        family = frozenset(self.subtree([oid]))
+
+        def ask(a, b):
+            documents._start()
+            return documents.worker.call(Distance(op="spatial.distance", source=a, target=b))
+
+        def work():
+            found = clearance(asset, oid, family, wanted)
+            if found is None:
+                return None
+            reply = ask(found.source, found.target)
+            if found.move is not None and ask(*found.after).distance < wanted:
+                raise EngineError("internal")
+            return replace(found, distance=reply.distance, agent=reply.agent)
+
+        self.submit("Check clearance", work, done, sheet=True)
+
+    def accept(self, found):
+        """Make the suggested move, only in the exact revision that it was made for."""
+        info = self.info
+        if (info is None or found.move is None or self.pending or self.asset is None or info is not self.asset.info
+                or (info.document, info.revision, info.sha256) != (found.document, found.revision, found.sha256)):
+            self.noticed.emit("warning", "The model has changed since this suggestion. Check the clearance again.")
+            return False
+        worlds = self.worlds()[0]
+        target = worlds[[o.id for o in info.objects].index(found.object)].copy()
+        target[:3, 3] += found.move
+        local = world_locals(info, worlds, {found.object: target})[found.object]
+        return self.edit("Keep clearance", [Transform(op="transform", id=found.object, value=flat(local))])
+
+
+HELD = {
+    "bodies": "editable shape dimensions", "params": "parameters", "modifiers": "modifiers", "constraints": "constraints",
+    "dimensions": "driving dimensions", "voids": "voids", "links": "linked profiles", "references": "references",
+    "materials": "materials", "visibility": "hidden objects", "model": "the editable model",
+}
+
+
+def held(authoring):
+    """What only the owner of this model can read or change, in words."""
+    return ", ".join(HELD.get(k, k.replace("_", " ")) for k in authoring.holds) or "nothing else"
+
+
+def provenance(origin):
+    """Where an independent copy came from."""
+    kept = origin.source
+    return (f"Independent copy of a {kept.app} document\nDocument {origin.document}, revision {origin.revision}, in {kept.unit}\n"
+            f"SHA-256 {origin.sha256}\nOnly the original has: {held(kept)}")
+
 
 def predict(info, changes):
     """The next description, when it follows from the change alone. Verified content replaces it."""
+    if isinstance(changes[0], Detach):
+        info, changes = info.model_copy(update={"authoring": None}), changes[1:]
     objects = {o.id: o for o in info.objects}
     materials, rig = {m.id: m for m in info.materials}, info.rig
     for c in changes:

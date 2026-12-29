@@ -25,10 +25,11 @@ if TOOLKIT:
     from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QScrollArea
 
     from slai_engine.assets import library
-    from slai_engine.domain.contracts.asset import Collider, Component, Reparent, SetComponent
+    from slai_engine.domain.contracts.asset import Collider, Component, Reparent, SetComponent, Transform
     from slai_engine.editor.launchers.editor import compose, connection, installed
     from slai_engine.editor.shell import theme
     from slai_engine.editor.shell.dialogs import ConnectionDialog
+    from slai_engine.editor.shell.session import flat, world_locals
     from slai_engine.editor.viewport.viewport_host import MIME
 
 LEFT = Qt.MouseButton.LeftButton if TOOLKIT else None
@@ -636,6 +637,42 @@ class Editing(EditorCase):
         text = w.shell.properties.spatial.result.text()
         self.assertAlmostEqual(float(text.split(" ")[0]), np.linalg.norm(np.subtract(*spots)), delta=6e-4)
         self.assertIn("spatial", text.lower())
+
+    def test_a_clearance_is_suggested_accepted_and_undone(self):
+        """One suggestion, one move, one undo. A suggestion for an earlier revision does nothing."""
+        w, s = self.w, self.w.session
+        w.shell.outliner.add("box")
+        w.settle()
+        box, section = s.selection[-1], w.shell.properties.spatial
+        world = s.world_of(box).copy()
+        world[:3, 3] = s.worlds()[0][1][:3, 3]  # right on the crate
+        s.edit("Move", [Transform(op="transform", id=box, value=flat(world_locals(s.info, s.worlds()[0], {box: world})[box]))])
+        w.settle()
+        section.wanted.setValue(0.05)
+        section.near.click()
+        w.settle()
+        self.assertIn("may touch", section.found.text())
+        self.assertIn("SpatialAgent", section.found.text())
+        self.assertIn(f"Revision {s.info.revision}", section.found.text())
+        self.assertFalse(section.move.isHidden())
+        stale, start = section.suggestion, s.world_of(box).copy()
+        self.shot("clearance")
+        section.move.click()
+        w.settle()
+        np.testing.assert_allclose(s.world_of(box)[:3, 3] - start[:3, 3], stale.move, atol=1e-9)
+        self.assertTrue(section.move.isHidden())
+        section.near.click()
+        w.settle()
+        self.assertIn("at least 0.05 m away", section.found.text())
+        self.assertTrue(section.move.isHidden())
+        before = s.info.revision
+        self.assertFalse(s.accept(stale))
+        self.assertEqual(s.info.revision, before)
+        self.assertIn("Check the clearance again", w.notes[-1][1])
+        w.trigger("undo")
+        w.settle()
+        np.testing.assert_allclose(s.world_of(box), start, atol=1e-9)
+        self.assertEqual(self.errors(), [])
 
     def test_worker_failure_and_cancel(self):
         w, s = self.w, self.w.session

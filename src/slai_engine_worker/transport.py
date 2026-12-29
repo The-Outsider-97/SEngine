@@ -75,7 +75,8 @@ def serve(sock, verify, fd, mode):
                 )
                 if code == "internal":
                     log.error("op=%s failed unexpectedly", op, exc_info=True)
-                body = Failure(op="error", attempted=op, code=code)
+                reason = exc.reason if isinstance(exc, EngineError) and exc.reason == "authored_source" else None
+                body = Failure(op="error", attempted=op, code=code, reason=reason)
             send(sock, Response(**header, kind="response", body=body))
             if (
                 op == "stop"

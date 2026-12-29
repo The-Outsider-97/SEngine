@@ -9,6 +9,7 @@ back. Without motors the joints swing freely.
 import numpy as np
 
 from .. import _native as native
+from ..domain.contracts.environment import Limit
 from ..domain.contracts.world import metres
 from ..rigging.animation import Player, clip_of
 from ..utils.engine_errors import EngineError
@@ -100,8 +101,19 @@ class Articulated(Run):
                 force = min(1e4, part.mass * strength)
                 self.pushes.append(native.Force(handle, (force * np.cos(turn), force * np.sin(turn), 0.0)))
 
+    @staticmethod
+    def _girth(part):
+        return part.half, part.hull
+
+    def limits(self):
+        if self._loose():
+            return ()
+        return tuple(Limit(name=self.parts[i].name[:80], unit="N m" if self.parts[i].kind == "hinge" else "N", most=EFFORT)
+                     for i in self.joints)[:64]
+
     def _record(self, snapshot, elapsed):
         self.values.append(snapshot.joints()[self.sort])
+        self.work += self.settings.dt * float(np.abs(self.values[-1][:, 1] * self.values[-1][:, 2]).sum())
         self.trail.update(self.values[-1].tobytes())
         super()._record(snapshot, elapsed)
 
@@ -110,7 +122,7 @@ class Articulated(Run):
 
     def reset(self):
         self.values = []
-        super().reset()
+        super().reset()  # also starts the measured work from zero
 
     def _forces(self, tick):
         return list(self.pushes) if tick * self.settings.dt < PUSH_SECONDS else []

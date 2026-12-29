@@ -17,7 +17,7 @@ from ...rigging import rig_editor
 from ...simulation.solids import outline
 from ...utils.engine_errors import EngineError
 from ..shell import theme
-from ..shell.session import edit_rig, flat
+from ..shell.session import edit_rig, flat, provenance
 from .fields import Choice, Number, Section, Vector, button, note
 from .scene_outliner import symbol
 
@@ -163,8 +163,10 @@ class SourceSection(Section):
         source = next((session.object(o).source for o in session.line(obj.id) if session.object(o).source), None)
         self.file = source.name if source else (session.path or "").rsplit("/", 1)[-1]
         self.name.setText(self.file)
-        self.name.setToolTip(f"Imported from {source.name}\nSHA-256 {source.sha256}" if source
-                             else f"Part of {session.path or 'an unsaved document'}")
+        origin = source.origin if source else session.info.origin
+        self.name.setToolTip("\n".join(filter(None, (
+            f"Imported from {source.name}\nSHA-256 {source.sha256}" if source
+            else f"Part of {session.path or 'an unsaved document'}", origin and provenance(origin)))))
 
     def show_asset(self):
         self.panel.locate.emit(self.file)
@@ -316,9 +318,65 @@ class SpatialSection(Section):
         self.result = note()
         self.form.addRow(self.result)
         self.form.setRowVisible(self.result, False)
+        self.wanted = Number("Clearance", 0, 1000, 3, 0.01, True, " m")
+        self.wanted.show_value(0.01)
+        self.form.addRow("Clearance", self.wanted)
+        self.near = button("measure", "Check nearest object", framed=True, action=self._check)
+        self.form.addRow(self.near)
+        self.found = note()
+        self.form.addRow(self.found)
+        self.move = button("check", "Move it clear", framed=True, action=self._accept,
+                           tip="Moves the selected object once along one axis. Undo brings it back.")
+        self.form.addRow(self.move)
+        self.suggestion = self.asked = None
+        self._show(None)
 
-    def refresh(self, _obj):
+    def _place(self):
+        info, obj = self.panel.session.info, self.panel.object
+        return obj and info and (obj.id, info.document, info.revision, info.sha256)
+
+    def _check(self):
+        self.asked = place = self._place()
+        if place:
+            self.panel.session.clearance(place[0], self.wanted.exact, lambda found: self._answer(place, found))
+
+    def _answer(self, place, found):
+        if place != self._place() or place != self.asked:
+            return  # another object or revision is shown now
+        if found is None:
+            self.found.setText("Nothing else in this model has a surface.")
+            self.form.setRowVisible(self.found, True)
+        else:
+            self._show(found)
+
+    def _show(self, found):
+        self.suggestion = found
+        if found is not None:
+            other = self.panel.session.object(found.other)
+            text = f"{other.name}: {found}. Revision {found.revision}, from {found.basis}, measured by {found.agent}."
+            if found.move:
+                axis = max(range(3), key=lambda i: abs(found.move[i]))
+                text += f" A move of {found.move[axis]:+.4g} m along {'XYZ'[axis]} leaves {found.wanted:g} m to every object."
+            elif found.distance < found.wanted:
+                text += " No move along one axis makes enough room."
+            self.found.setText(text)
+        self.form.setRowVisible(self.found, found is not None)
+        self.form.setRowVisible(self.move, found is not None and found.move is not None)
+
+    def _accept(self):
+        found = self.suggestion
+        self._show(None)
+        if found is not None:
+            self.panel.session.accept(found)
+
+    def refresh(self, obj):
         ready = self.panel.session.worker_state()[0] in ("on", "busy")
+        self.near.setEnabled(ready and obj is not None)
+        self.near.setToolTip("Finds the nearest object to the selected one, and a move that keeps the clearance." if ready
+                             else "The SLAI worker is not running.")
+        if self.asked != self._place():
+            self.asked = None
+            self._show(None)
         self.measure.setEnabled(ready)
         self.measure.setToolTip("Click two points in the view. SLAI's spatial agent computes the distance."
                                 if ready else "The SLAI worker is not running.")

@@ -7,7 +7,7 @@ from pydantic import Field, model_validator
 
 from .asset import Hash, Record
 from .authored import Compiled
-from .environment import Name, Parameters, Seed
+from .environment import Conditions, Name, Parameters, Seed
 from .training import Build, Score, Version
 
 TUNABLE = {"arm-reach": ("tolerance", "payload", "gravity", "torque", "noise"),
@@ -79,6 +79,8 @@ class Group(Record):
     success_interval: tuple[float, float] | None = None  # 95 % Wilson interval of the success rate
     tracks: tuple[Annotated[str, Field(pattern=r"^[0-9a-v]{1,200}$")], ...] = ()  # actions of every episode
     verified: int | None = Field(default=None, ge=0)  # episodes that a second simulation repeated exactly
+
+    conditions: Conditions | None = None  # None: a record from before this was written down
 
     @model_validator(mode="after")
     def coverage(self):

@@ -97,6 +97,13 @@ class Metrics(QWidget):
         if self.session.pace is not None:
             yield "Speed", f"{self.session.pace:.2f} × real time", ""
         yield "Bodies", len(run.parts), ""
+        c = run.conditions
+        yield "Help from outside", str(c), ""
+        if run.work:
+            yield "Work of the motors", f"{run.work:.3f} J", ""
+        if c.help:
+            yield "Work of the help", f"{run.help_work:.3f} J", ""
+        yield "Contact and solver", f"{c.contact} friction cone, {c.solver}, {c.substeps} steps in a tick", ""
         if self.session.run_settings.scenario == "articulated":
             for oid in self.session.selection:
                 found = run.joint(tick, oid)

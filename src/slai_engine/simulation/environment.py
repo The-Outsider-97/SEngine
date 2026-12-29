@@ -1,6 +1,6 @@
 """Serial SimulationModel adapters. Each initialization owns a fresh native episode."""
 
-from ..domain.contracts.training import HELD_OUT_SEEDS
+from ..domain.contracts.training import DRAWN_SEEDS
 from .scenario import drop, execute, observation
 
 
@@ -81,7 +81,7 @@ class TaskModel:
         settings = self.kind.parameters(**parameters, **self.fixed)
         if self.task is None or self.task.settings != settings:
             self.task = self.kind(settings)
-        self.task.reset(int(rng.integers(HELD_OUT_SEEDS.start, HELD_OUT_SEEDS.stop)) if seed == -1 else seed)
+        self.task.reset(int(rng.integers(DRAWN_SEEDS.start, DRAWN_SEEDS.stop)) if seed == -1 else seed)
         self.reward = 0.0
         return self.state()
 

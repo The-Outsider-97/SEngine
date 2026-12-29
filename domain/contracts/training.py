@@ -7,7 +7,7 @@ from pydantic import Field, model_validator
 
 from .asset import Hash, Record
 from .authored import Compiled
-from .environment import DropParameters, Parameters, Seed
+from .environment import Conditions, DropParameters, Parameters, Seed
 
 Version = Annotated[str, Field(pattern=r"^s\d{8}-[0-9a-f]{12}$")]
 Split = Literal["fixed", "held-out"]
@@ -15,6 +15,9 @@ Split = Literal["fixed", "held-out"]
 TRAIN_SEEDS = range(0, 1_000_000_000)
 FIXED_SEEDS = range(1_000_000_000, 1_100_000_000)
 HELD_OUT_SEEDS = range(1_100_000_000, 1_200_000_000)
+# The end of the held-out range, which no final evaluation and no numbered experiment uses.
+DRAWN_SEEDS = HELD_OUT_SEEDS[90_000_000:]
+BLOCKS, BLOCK = 900, 2**20  # training episodes: one block for each learner seed below BLOCKS, then again from the first
 MANUAL_SAVES = 20  # evaluated versions that an operator may ask for during one job
 
 
@@ -83,9 +86,9 @@ class TrainingSpec(Record):
 
     def seeds(self, first, count):
         """Training episodes number `first` onwards."""
-        if first + count >= 2**20:
+        if first + count >= BLOCK:
             raise ValueError("episode quota")
-        base = (self.learner.seed % 900) * 2**20
+        base = (self.learner.seed % BLOCKS) * BLOCK
         return range(base + first, base + first + count)
 
     def evaluation(self, split):
@@ -171,6 +174,20 @@ class Evaluation(Record):
         return sum(s.distance for s in self.scores) / len(self.scores)
 
 
+class SeedRange(Record):
+    """Environment seeds that were used, `count` of them from `first` onwards."""
+
+    first: Seed
+    count: int = Field(ge=1, le=BLOCK)
+
+    @property
+    def stop(self):
+        return self.first + self.count
+
+
+Trained = Annotated[tuple[SeedRange, ...], Field(max_length=2000)]
+
+
 class Origin(Record):
     """The version whose weights another policy started from."""
 
@@ -207,6 +224,10 @@ class VersionRecord(Record):
     restored_from: Version | None = None
     origin: Origin | None = None
     build: Build | None = None
+    # Every environment seed these weights learned from, with those of the versions they grew from.
+    # None: a record from before this was written down, or weights that grew from such a record.
+    trained: Trained | None = None
+    conditions: Conditions | None = None  # None: a record from before this was written down
     evaluations: tuple[Evaluation, ...] = Field(max_length=8)
     seconds: float = Field(ge=0)
     stopped: Literal["budget", "time", "user", "running", "failed"]

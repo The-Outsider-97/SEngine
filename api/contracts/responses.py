@@ -191,6 +191,7 @@ class Failure(Contract):
         "asset",
         "conflict",
     ]
+    reason: Literal["authored_source"] | None = None
 
 
 class Response(Header):

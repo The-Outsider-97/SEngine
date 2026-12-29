@@ -9,12 +9,13 @@ from ..api.contracts.requests import LearningExport, LearningImport, LearningSto
 from ..domain.contracts.environment import scenario_hash
 from ..domain.contracts.training import Budget, Evaluation, Origin, PolicyPackage, TrainingSpec
 from ..projects.records import sealed, unsealed
+from ..simulation.conditions import conditions
 from ..simulation.tasks import environment_of
 from ..utils.engine_errors import EngineError
 from ..utils.engine_helpers import atomic_write, regular_input
 from .dataset import build, judge, verify
 from .environment_adapter import Lanes, LearningJob
-from .model_registry import bound, measured
+from .model_registry import bound, leaked, measured
 
 LIMIT = 4 * 1024**2
 
@@ -25,10 +26,11 @@ class Imported:
     episodes: int  # evaluated again in this project
     exact: int  # identical to what the package claims
     equivalent: int  # the same within the tolerance for another build
+    ending: int = 0  # the same final state, for a claim without a fingerprint of the trajectory
 
     @property
     def confirmed(self):
-        return self.exact + self.equivalent == self.episodes
+        return self.exact + self.ending + self.equivalent == self.episodes
 
 
 def export(lab, model, version, path):
@@ -61,7 +63,7 @@ def bring(lab, path, name=None, gate=lambda: None):
             raise EngineError("asset", reason="other_environment")
         lab.environments.keep(package.environment)
     environment = environment_of(old.spec.parameters)
-    if (not bound(old) or old.checkpoint.schema_hash != environment.schema
+    if (not bound(old) or leaked(old) or old.checkpoint.schema_hash != environment.schema
             or old.scenario != scenario_hash(environment, old.spec.parameters)):
         raise EngineError("asset", reason="other_environment")
     began, model, version = time.monotonic(), uuid4(), old.checkpoint.version
@@ -90,7 +92,7 @@ def bring(lab, path, name=None, gate=lambda: None):
         record = lab.registry.save(old.model_copy(update=dict(
             model=model, job=job.id, name=name or old.name, project=worker.scope.project,
             project_revision=worker.scope.revision, slai=worker.hello.commit, sengine=installed("sengine"),
-            build=build(), checkpoint=found, restored_from=None, evaluations=tuple(evaluations),
+            build=build(), checkpoint=found, restored_from=None, conditions=conditions(spec.parameters), evaluations=tuple(evaluations),
             seconds=time.monotonic() - began,
             origin=Origin(project=old.project, model=old.model, version=version, scenario=old.scenario))))
     except BaseException:
@@ -99,7 +101,8 @@ def bring(lab, path, name=None, gate=lambda: None):
         except EngineError:
             pass  # the worker is gone. Unreferenced weights are harmless
         raise
-    return Imported(record, len(verdicts), verdicts.count("exact"), verdicts.count("equivalent"))
+    return Imported(record, len(verdicts), verdicts.count("exact"), verdicts.count("equivalent"),
+                    verdicts.count("ending"))
 
 
 def removable(lab, model, keep=8):

@@ -5,7 +5,7 @@ import math
 from dataclasses import dataclass
 
 from ..domain.contracts.environment import scenario_hash
-from ..domain.contracts.training import VersionRecord
+from ..domain.contracts.training import SeedRange, VersionRecord
 from ..projects.records import Records
 from ..simulation.tasks import environment_of
 from ..utils.engine_errors import EngineError
@@ -61,6 +61,37 @@ def bound(record):
     return all(e.scenario == record.scenario and (e.policy is None or e.policy == saved) for e in record.evaluations)
 
 
+def trained(record):
+    """The training episodes behind a version, as ranges of environment seeds.
+
+    A record from before these were written down names them through its learner, as far as its own
+    job goes. What such a version grew from is not in the record.
+    """
+    if record.trained is not None:
+        return record.trained
+    count = record.checkpoint.policy.episodes
+    return (SeedRange(first=record.spec.seeds(0, count).start, count=count),) if count else ()
+
+
+def extended(ranges, seeds):
+    """`ranges` with the episodes `seeds` after them."""
+    if ranges and ranges[-1].stop == seeds.start:
+        return *ranges[:-1], SeedRange(first=ranges[-1].first, count=ranges[-1].count + len(seeds))
+    return *ranges, SeedRange(first=seeds.start, count=len(seeds))
+
+
+def meet(left, right):
+    """Whether two sets of seed ranges have an episode in common."""
+    return any(a.first < b.stop and b.first < a.stop for a in left for b in right)
+
+
+def leaked(record):
+    """Whether a policy is judged on an episode that it learned from."""
+    ranges = trained(record)
+    return any(r.first <= s.seed < r.stop for e in record.evaluations if e.controller == "policy" for s in e.scores
+               for r in ranges)
+
+
 class Registry:
     """Reads and writes `training/<model>/<version>.json`. Weights stay with the SLAI worker."""
 
@@ -73,7 +104,7 @@ class Registry:
         return Records(self.root, f"training/{model.hex}", VersionRecord)
 
     def save(self, record):
-        if not bound(record):
+        if not bound(record) or leaked(record):
             raise EngineError("validation")
         return self.records(record.model).save(record.checkpoint.version, record)
 
@@ -199,6 +230,8 @@ def across(policies):
     asked = [(v.scenario, v.spec.budget, v.spec.learner.model_copy(update={"seed": 0}), protocol(v, "held-out")) for v in best]
     if any(a != asked[0] for a in asked) or asked[0][3] is None or len({v.spec.learner.seed for v in best}) != len(best):
         raise EngineError("validation")
+    if any(meet(trained(a), trained(b)) for i, a in enumerate(best) for b in best[:i]):
+        raise EngineError("validation", reason="same_episodes")  # seeds 1 and 901 name the same training episodes
     held = [measured(v, "policy", "held-out") for v in best]
     return Repeats(tuple(v.checkpoint.version for v in best), spread([e.success for e in held]),
                    spread([e.reward for e in held]))

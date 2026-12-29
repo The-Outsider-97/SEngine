@@ -1,0 +1,868 @@
+{
+ "runs": [
+  {
+   "learner_seed": 11,
+   "seconds": 76.4,
+   "updates": 60,
+   "decisions": 54819,
+   "refused": 0,
+   "version": "s00000048-ee580b867ef0",
+   "policy": "7cce631768dd011a127a8b5772e4caaa2e24eb3c44c31351167ccf1f060ae838",
+   "trained": [
+    {
+     "first": 11534336,
+     "count": 768
+    }
+   ],
+   "first_fixed": 0.0,
+   "final_fixed": 0.0,
+   "final_held_out": 0.0,
+   "layouts": {
+    "usual starts": {
+     "policy": {
+      "episodes": 96,
+      "success": 0.0,
+      "collisions": 0.0,
+      "reward": -0.4675204763055112,
+      "decisions": 50.0,
+      "joules": 64.77284391834725,
+      "distance": 3.1775951711655455,
+      "exact_replay": 1.0
+     },
+     "reference": {
+      "episodes": 96,
+      "success": 0.15625,
+      "collisions": 0.84375,
+      "reward": 2.1682588510600733,
+      "decisions": 6.822916666666667,
+      "joules": 17.16606548057214,
+      "distance": 1.7750805074827534,
+      "exact_replay": 1.0
+     },
+     "random": {
+      "episodes": 96,
+      "success": 0.0,
+      "collisions": 0.1875,
+      "reward": -7.575061863018054,
+      "decisions": 45.34375,
+      "joules": 45.40751498299691,
+      "distance": 11.33383495442459,
+      "exact_replay": 1.0
+     }
+    },
+    "unseen starts": {
+     "policy": {
+      "episodes": 80,
+      "success": 0.0,
+      "collisions": 0.0,
+      "reward": -0.35367637243153005,
+      "decisions": 50.0,
+      "joules": 70.07602717492404,
+      "distance": 3.150946370029421,
+      "exact_replay": 1.0
+     },
+     "reference": {
+      "episodes": 80,
+      "success": 0.5625,
+      "collisions": 0.4375,
+      "reward": 4.825528170653322,
+      "decisions": 9.9125,
+      "joules": 24.775552811012634,
+      "distance": 0.8645565984869954,
+      "exact_replay": 1.0
+     },
+     "random": {
+      "episodes": 80,
+      "success": 0.0,
+      "collisions": 0.2,
+      "reward": -8.160165615756839,
+      "decisions": 44.1875,
+      "joules": 45.80208695368094,
+      "distance": 12.34902384627188,
+      "exact_replay": 1.0
+     }
+    }
+   },
+   "episodes": [
+    1100002400,
+    1100002495
+   ]
+  },
+  {
+   "learner_seed": 12,
+   "seconds": 114.3,
+   "updates": 60,
+   "decisions": 29548,
+   "refused": 0,
+   "version": "s00000060-c5daf634f917",
+   "policy": "711368118d67e771b2dec40b5606b00ff9da6fc9e03edc9f94446aa88a275326",
+   "trained": [
+    {
+     "first": 12582912,
+     "count": 960
+    }
+   ],
+   "first_fixed": 0.0,
+   "final_fixed": 1.0,
+   "final_held_out": 1.0,
+   "layouts": {
+    "usual starts": {
+     "policy": {
+      "episodes": 96,
+      "success": 1.0,
+      "collisions": 0.0,
+      "reward": 7.018595012194406,
+      "decisions": 22.864583333333332,
+      "joules": 42.17135236014003,
+      "distance": 0.09734992691558707,
+      "exact_replay": 1.0
+     },
+     "reference": {
+      "episodes": 96,
+      "success": 0.15625,
+      "collisions": 0.84375,
+      "reward": 2.1682588510600733,
+      "decisions": 6.822916666666667,
+      "joules": 17.16606548057214,
+      "distance": 1.7750805074827534,
+      "exact_replay": 1.0
+     },
+     "random": {
+      "episodes": 96,
+      "success": 0.0,
+      "collisions": 0.1875,
+      "reward": -7.575061863018054,
+      "decisions": 45.34375,
+      "joules": 45.40751498299691,
+      "distance": 11.33383495442459,
+      "exact_replay": 1.0
+     }
+    },
+    "unseen starts": {
+     "policy": {
+      "episodes": 80,
+      "success": 0.7625,
+      "collisions": 0.2375,
+      "reward": 5.75808241485253,
+      "decisions": 19.8875,
+      "joules": 39.445105864959196,
+      "distance": 0.5382419763873915,
+      "exact_replay": 1.0
+     },
+     "reference": {
+      "episodes": 80,
+      "success": 0.5625,
+      "collisions": 0.4375,
+      "reward": 4.825528170653322,
+      "decisions": 9.9125,
+      "joules": 24.775552811012634,
+      "distance": 0.8645565984869954,
+      "exact_replay": 1.0
+     },
+     "random": {
+      "episodes": 80,
+      "success": 0.0,
+      "collisions": 0.2,
+      "reward": -8.160165615756839,
+      "decisions": 44.1875,
+      "joules": 45.80208695368094,
+      "distance": 12.34902384627188,
+      "exact_replay": 1.0
+     }
+    }
+   },
+   "episodes": [
+    1100002400,
+    1100002495
+   ]
+  },
+  {
+   "learner_seed": 13,
+   "seconds": 102.1,
+   "updates": 60,
+   "decisions": 37950,
+   "refused": 0,
+   "version": "s00000060-66f823ddca8d",
+   "policy": "fcebab3288f1eb1a23ae9011783120327dada3053ae95be07e8c62a136574cca",
+   "trained": [
+    {
+     "first": 13631488,
+     "count": 960
+    }
+   ],
+   "first_fixed": 0.0,
+   "final_fixed": 1.0,
+   "final_held_out": 1.0,
+   "layouts": {
+    "usual starts": {
+     "policy": {
+      "episodes": 96,
+      "success": 1.0,
+      "collisions": 0.0,
+      "reward": 7.070855238955777,
+      "decisions": 20.291666666666668,
+      "joules": 44.106073555416465,
+      "distance": 0.08665731353490157,
+      "exact_replay": 1.0
+     },
+     "reference": {
+      "episodes": 96,
+      "success": 0.15625,
+      "collisions": 0.84375,
+      "reward": 2.1682588510600733,
+      "decisions": 6.822916666666667,
+      "joules": 17.16606548057214,
+      "distance": 1.7750805074827534,
+      "exact_replay": 1.0
+     },
+     "random": {
+      "episodes": 96,
+      "success": 0.0,
+      "collisions": 0.1875,
+      "reward": -7.575061863018054,
+      "decisions": 45.34375,
+      "joules": 45.40751498299691,
+      "distance": 11.33383495442459,
+      "exact_replay": 1.0
+     }
+    },
+    "unseen starts": {
+     "policy": {
+      "episodes": 80,
+      "success": 1.0,
+      "collisions": 0.0,
+      "reward": 7.099525657507543,
+      "decisions": 20.9375,
+      "joules": 45.02248477597562,
+      "distance": 0.0987203550598852,
+      "exact_replay": 1.0
+     },
+     "reference": {
+      "episodes": 80,
+      "success": 0.5625,
+      "collisions": 0.4375,
+      "reward": 4.825528170653322,
+      "decisions": 9.9125,
+      "joules": 24.775552811012634,
+      "distance": 0.8645565984869954,
+      "exact_replay": 1.0
+     },
+     "random": {
+      "episodes": 80,
+      "success": 0.0,
+      "collisions": 0.2,
+      "reward": -8.160165615756839,
+      "decisions": 44.1875,
+      "joules": 45.80208695368094,
+      "distance": 12.34902384627188,
+      "exact_replay": 1.0
+     }
+    }
+   },
+   "episodes": [
+    1100002400,
+    1100002495
+   ]
+  },
+  {
+   "learner_seed": 14,
+   "seconds": 127.0,
+   "updates": 60,
+   "decisions": 22017,
+   "refused": 0,
+   "version": "s00000000-0655e4df3efe",
+   "policy": "e47c5b0902e9a5deacdf3357e2e0cbf0d0614ad3ef4bbcac11ca839732ea571a",
+   "trained": [],
+   "first_fixed": 0.0,
+   "final_fixed": 0.0,
+   "final_held_out": 0.0,
+   "layouts": {
+    "usual starts": {
+     "policy": {
+      "episodes": 96,
+      "success": 0.0,
+      "collisions": 0.0,
+      "reward": -0.5000000000001933,
+      "decisions": 50.0,
+      "joules": 0.0,
+      "distance": 3.2438349330128866,
+      "exact_replay": 1.0
+     },
+     "reference": {
+      "episodes": 96,
+      "success": 0.15625,
+      "collisions": 0.84375,
+      "reward": 2.1682588510600733,
+      "decisions": 6.822916666666667,
+      "joules": 17.16606548057214,
+      "distance": 1.7750805074827534,
+      "exact_replay": 1.0
+     },
+     "random": {
+      "episodes": 96,
+      "success": 0.0,
+      "collisions": 0.1875,
+      "reward": -7.575061863018054,
+      "decisions": 45.34375,
+      "joules": 45.40751498299691,
+      "distance": 11.33383495442459,
+      "exact_replay": 1.0
+     }
+    },
+    "unseen starts": {
+     "policy": {
+      "episodes": 80,
+      "success": 0.0,
+      "collisions": 0.0,
+      "reward": -0.5000000000001963,
+      "decisions": 50.0,
+      "joules": 0.0,
+      "distance": 3.2741081838137545,
+      "exact_replay": 1.0
+     },
+     "reference": {
+      "episodes": 80,
+      "success": 0.5625,
+      "collisions": 0.4375,
+      "reward": 4.825528170653322,
+      "decisions": 9.9125,
+      "joules": 24.775552811012634,
+      "distance": 0.8645565984869954,
+      "exact_replay": 1.0
+     },
+     "random": {
+      "episodes": 80,
+      "success": 0.0,
+      "collisions": 0.2,
+      "reward": -8.160165615756839,
+      "decisions": 44.1875,
+      "joules": 45.80208695368094,
+      "distance": 12.34902384627188,
+      "exact_replay": 1.0
+     }
+    }
+   },
+   "episodes": [
+    1100002400,
+    1100002495
+   ]
+  },
+  {
+   "learner_seed": 15,
+   "seconds": 115.2,
+   "updates": 60,
+   "decisions": 38156,
+   "refused": 0,
+   "version": "s00000048-9c94d2fa7b06",
+   "policy": "abf425e16962d6f910810136779f558e9d7b5e5b8add5df4afce3f06b9f35384",
+   "trained": [
+    {
+     "first": 15728640,
+     "count": 768
+    }
+   ],
+   "first_fixed": 0.0,
+   "final_fixed": 1.0,
+   "final_held_out": 1.0,
+   "layouts": {
+    "usual starts": {
+     "policy": {
+      "episodes": 96,
+      "success": 1.0,
+      "collisions": 0.0,
+      "reward": 6.985825970085007,
+      "decisions": 23.8125,
+      "joules": 37.128512662051385,
+      "distance": 0.10804694797028658,
+      "exact_replay": 1.0
+     },
+     "reference": {
+      "episodes": 96,
+      "success": 0.15625,
+      "collisions": 0.84375,
+      "reward": 2.1682588510600733,
+      "decisions": 6.822916666666667,
+      "joules": 17.16606548057214,
+      "distance": 1.7750805074827534,
+      "exact_replay": 1.0
+     },
+     "random": {
+      "episodes": 96,
+      "success": 0.0,
+      "collisions": 0.1875,
+      "reward": -7.575061863018054,
+      "decisions": 45.34375,
+      "joules": 45.40751498299691,
+      "distance": 11.33383495442459,
+      "exact_replay": 1.0
+     }
+    },
+    "unseen starts": {
+     "policy": {
+      "episodes": 80,
+      "success": 1.0,
+      "collisions": 0.0,
+      "reward": 7.06918968949374,
+      "decisions": 23.5875,
+      "joules": 38.18167840054274,
+      "distance": 0.0979883390667866,
+      "exact_replay": 1.0
+     },
+     "reference": {
+      "episodes": 80,
+      "success": 0.5625,
+      "collisions": 0.4375,
+      "reward": 4.825528170653322,
+      "decisions": 9.9125,
+      "joules": 24.775552811012634,
+      "distance": 0.8645565984869954,
+      "exact_replay": 1.0
+     },
+     "random": {
+      "episodes": 80,
+      "success": 0.0,
+      "collisions": 0.2,
+      "reward": -8.160165615756839,
+      "decisions": 44.1875,
+      "joules": 45.80208695368094,
+      "distance": 12.34902384627188,
+      "exact_replay": 1.0
+     }
+    }
+   },
+   "episodes": [
+    1100002400,
+    1100002495
+   ]
+  }
+ ],
+ "totals": {
+  "usual starts": {
+   "policy": {
+    "success": {
+     "mean": 0.6,
+     "low": 0.2,
+     "high": 1.0,
+     "spread": 0.5477225575051661,
+     "values": [
+      0.0,
+      1.0,
+      1.0,
+      0.0,
+      1.0
+     ]
+    },
+    "collisions": {
+     "mean": 0.0,
+     "low": 0.0,
+     "high": 0.0,
+     "spread": 0.0,
+     "values": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    "reward": {
+     "mean": 4.021551148985897,
+     "low": 1.0101570034947196,
+     "high": 7.032945294477075,
+     "spread": 4.11289561671576,
+     "values": [
+      -0.4675204763055112,
+      7.018595012194406,
+      7.070855238955777,
+      -0.5000000000001933,
+      6.985825970085007
+     ]
+    },
+    "joules": {
+     "mean": 37.635756499191025,
+     "low": 16.86854094405601,
+     "high": 55.11062359450192,
+     "spread": 23.53489754488843,
+     "values": [
+      64.77284391834725,
+      42.17135236014003,
+      44.106073555416465,
+      0.0,
+      37.128512662051385
+     ]
+    }
+   },
+   "reference": {
+    "success": {
+     "mean": 0.15625,
+     "low": 0.15625,
+     "high": 0.15625,
+     "spread": 0.0,
+     "values": [
+      0.15625,
+      0.15625,
+      0.15625,
+      0.15625,
+      0.15625
+     ]
+    },
+    "collisions": {
+     "mean": 0.84375,
+     "low": 0.84375,
+     "high": 0.84375,
+     "spread": 0.0,
+     "values": [
+      0.84375,
+      0.84375,
+      0.84375,
+      0.84375,
+      0.84375
+     ]
+    },
+    "reward": {
+     "mean": 2.1682588510600733,
+     "low": 2.1682588510600733,
+     "high": 2.1682588510600733,
+     "spread": 0.0,
+     "values": [
+      2.1682588510600733,
+      2.1682588510600733,
+      2.1682588510600733,
+      2.1682588510600733,
+      2.1682588510600733
+     ]
+    },
+    "joules": {
+     "mean": 17.16606548057214,
+     "low": 17.16606548057214,
+     "high": 17.16606548057214,
+     "spread": 0.0,
+     "values": [
+      17.16606548057214,
+      17.16606548057214,
+      17.16606548057214,
+      17.16606548057214,
+      17.16606548057214
+     ]
+    }
+   },
+   "random": {
+    "success": {
+     "mean": 0.0,
+     "low": 0.0,
+     "high": 0.0,
+     "spread": 0.0,
+     "values": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    "collisions": {
+     "mean": 0.1875,
+     "low": 0.1875,
+     "high": 0.1875,
+     "spread": 0.0,
+     "values": [
+      0.1875,
+      0.1875,
+      0.1875,
+      0.1875,
+      0.1875
+     ]
+    },
+    "reward": {
+     "mean": -7.575061863018054,
+     "low": -7.575061863018054,
+     "high": -7.575061863018054,
+     "spread": 0.0,
+     "values": [
+      -7.575061863018054,
+      -7.575061863018054,
+      -7.575061863018054,
+      -7.575061863018054,
+      -7.575061863018054
+     ]
+    },
+    "joules": {
+     "mean": 45.40751498299691,
+     "low": 45.40751498299691,
+     "high": 45.40751498299691,
+     "spread": 0.0,
+     "values": [
+      45.40751498299691,
+      45.40751498299691,
+      45.40751498299691,
+      45.40751498299691,
+      45.40751498299691
+     ]
+    }
+   },
+   "policy minus reference": {
+    "mean": 0.44375,
+    "low": 0.04375,
+    "high": 0.84375,
+    "spread": 0.5477225575051661,
+    "values": [
+     -0.15625,
+     0.84375,
+     0.84375,
+     -0.15625,
+     0.84375
+    ]
+   },
+   "policy minus random": {
+    "mean": 0.6,
+    "low": 0.2,
+    "high": 1.0,
+    "spread": 0.5477225575051661,
+    "values": [
+     0.0,
+     1.0,
+     1.0,
+     0.0,
+     1.0
+    ]
+   }
+  },
+  "unseen starts": {
+   "policy": {
+    "success": {
+     "mean": 0.5525,
+     "low": 0.1525,
+     "high": 0.9525,
+     "spread": 0.5135963882271759,
+     "values": [
+      0.0,
+      0.7625,
+      1.0,
+      0.0,
+      1.0
+     ]
+    },
+    "collisions": {
+     "mean": 0.0475,
+     "low": 0.0,
+     "high": 0.1425,
+     "spread": 0.10621322893124001,
+     "values": [
+      0.0,
+      0.2375,
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    "reward": {
+     "mean": 3.8146242778844175,
+     "low": 0.8101459339978154,
+     "high": 6.819102621771019,
+     "spread": 3.9099397563510143,
+     "values": [
+      -0.35367637243153005,
+      5.75808241485253,
+      7.099525657507543,
+      -0.5000000000001963,
+      7.06918968949374
+     ]
+    },
+    "joules": {
+     "mean": 38.54505924328032,
+     "low": 16.640832635303674,
+     "high": 57.8236586509381,
+     "spread": 25.11385425349926,
+     "values": [
+      70.07602717492404,
+      39.445105864959196,
+      45.02248477597562,
+      0.0,
+      38.18167840054274
+     ]
+    }
+   },
+   "reference": {
+    "success": {
+     "mean": 0.5625,
+     "low": 0.5625,
+     "high": 0.5625,
+     "spread": 0.0,
+     "values": [
+      0.5625,
+      0.5625,
+      0.5625,
+      0.5625,
+      0.5625
+     ]
+    },
+    "collisions": {
+     "mean": 0.4375,
+     "low": 0.4375,
+     "high": 0.4375,
+     "spread": 0.0,
+     "values": [
+      0.4375,
+      0.4375,
+      0.4375,
+      0.4375,
+      0.4375
+     ]
+    },
+    "reward": {
+     "mean": 4.825528170653322,
+     "low": 4.825528170653322,
+     "high": 4.825528170653322,
+     "spread": 0.0,
+     "values": [
+      4.825528170653322,
+      4.825528170653322,
+      4.825528170653322,
+      4.825528170653322,
+      4.825528170653322
+     ]
+    },
+    "joules": {
+     "mean": 24.775552811012634,
+     "low": 24.775552811012634,
+     "high": 24.775552811012634,
+     "spread": 0.0,
+     "values": [
+      24.775552811012634,
+      24.775552811012634,
+      24.775552811012634,
+      24.775552811012634,
+      24.775552811012634
+     ]
+    }
+   },
+   "random": {
+    "success": {
+     "mean": 0.0,
+     "low": 0.0,
+     "high": 0.0,
+     "spread": 0.0,
+     "values": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    "collisions": {
+     "mean": 0.2,
+     "low": 0.2,
+     "high": 0.2,
+     "spread": 0.0,
+     "values": [
+      0.2,
+      0.2,
+      0.2,
+      0.2,
+      0.2
+     ]
+    },
+    "reward": {
+     "mean": -8.160165615756839,
+     "low": -8.160165615756839,
+     "high": -8.160165615756839,
+     "spread": 0.0,
+     "values": [
+      -8.160165615756839,
+      -8.160165615756839,
+      -8.160165615756839,
+      -8.160165615756839,
+      -8.160165615756839
+     ]
+    },
+    "joules": {
+     "mean": 45.80208695368094,
+     "low": 45.80208695368094,
+     "high": 45.80208695368094,
+     "spread": 0.0,
+     "values": [
+      45.80208695368094,
+      45.80208695368094,
+      45.80208695368094,
+      45.80208695368094,
+      45.80208695368094
+     ]
+    }
+   },
+   "policy minus reference": {
+    "mean": -0.010000000000000009,
+    "low": -0.41,
+    "high": 0.39,
+    "spread": 0.5135963882271759,
+    "values": [
+     -0.5625,
+     0.19999999999999996,
+     0.4375,
+     -0.5625,
+     0.4375
+    ]
+   },
+   "policy minus random": {
+    "mean": 0.5525,
+    "low": 0.1525,
+    "high": 0.9525,
+    "spread": 0.5135963882271759,
+    "values": [
+     0.0,
+     0.7625,
+     1.0,
+     0.0,
+     1.0
+    ]
+   }
+  }
+ },
+ "budget": {
+  "lanes": 16,
+  "updates": 60,
+  "minutes": 30.0,
+  "final_minutes": 5.0,
+  "evaluate_every": 12,
+  "evaluation_episodes": 48
+ },
+ "learner": {
+  "learning_rate": 1.0,
+  "gamma": 0.95,
+  "entropy": 0.01
+ },
+ "conditions": {
+  "help": [],
+  "wing": null,
+  "actuators": [
+   {
+    "name": "Cart, push",
+    "unit": "N",
+    "most": 12.0
+   }
+  ],
+  "contact": "pyramidal",
+  "solver": "mujoco-3.3.7, Newton, 50 iterations, Euler",
+  "timestep": 0.016666666666666666,
+  "substeps": 4,
+  "noise": 0.0,
+  "latency": 0
+ },
+ "ranked": {
+  "versions": [
+   "s00000048-ee580b867ef0",
+   "s00000060-c5daf634f917",
+   "s00000060-66f823ddca8d",
+   "s00000000-0655e4df3efe",
+   "s00000048-9c94d2fa7b06"
+  ],
+  "success": [
+   0.6,
+   -0.07997835259661024,
+   1.2799783525966102
+  ]
+ },
+ "machine": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+ "processors": 24,
+ "python": "3.12.14"
+}

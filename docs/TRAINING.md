@@ -32,7 +32,9 @@ Seed, parameters and actions define an episode completely. Repeating them gives 
 5. At the end, the version with the best result on the fixed seeds is measured once on held-out seeds, next to both comparison controllers.
 6. The host simulates every episode of that last evaluation a second time and records how many were identical.
 
-Training, fixed, held-out and experiment seeds come from separate ranges.
+Training, fixed, held-out and experiment seeds come from separate ranges. Every version also records which training episodes its weights learned from, including those of the versions it grew from. A version that was judged on one of them is refused. Runs that learned from the same episodes cannot be combined as repeats.
+
+Every result names its conditions: help from outside, the strength of wings, the limit of every actuator, contact model, solver, time step, sensor noise and latency. A version that was trained with help is marked **with help**. Records from before this say **not recorded**.
 
 | Control | Effect |
 | --- | --- |
@@ -77,6 +79,12 @@ sengine evidence export --project "$PWD/demo" --id EXPERIMENT --file "$PWD/resul
 
 Editor and command line use the same files. Close the editor project before you train on it from the command line, because both need the private state of the lab.
 
+If a policy stands still from the first evaluation on, the usual learning rate may be too large for that task. In the [pilot](qualification/hardening-14.md) a learning rate of 1, a discount of 0.95 and an entropy of 0.01 learned a task that the usual settings did not.
+
+## Several skills in one episode
+
+[skills.py](../src/slai_engine/experiments/skills.py) plays a fixed chain of skills in one episode, from Python. Each skill names its driver (a saved policy, the reference controller or holding still), a condition that ends it, a limit of decisions, and what must hold before it starts. The task alone decides about success. A chain stops with a named reason when a skill does not reach its end, when a hand-off condition does not hold, when it is cancelled, when Governance denies the policy, when an action is stale, or when the scene has a new revision. It learns nothing and adds no agent.
+
 ## Files
 
 | Place | Content |
@@ -90,6 +98,8 @@ Editor and command line use the same files. Close the editor project before you 
 A project alone shows the results but cannot run the policy, because the weights are private worker state. To move one version, use **File > Export results** or `sengine export`. The file holds the weights, the evidence and the frozen environment, and no key. An import plays the evaluations again and keeps only what it measured itself.
 
 An experiment moves the same way with `sengine evidence export` and a `.json` file. The import repeats every episode and refuses results that this build cannot repeat. A `.csv` file is a table of all episodes.
+
+Older records without a fingerprint of the whole episode can only prove their final state. They are reported as `ending`, which is weaker than exact.
 
 Exact repetition holds on one build. Another platform or build is compared within 1e-6 m and reward units, and reported as equivalent, not as identical.
 

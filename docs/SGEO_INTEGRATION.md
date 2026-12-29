@@ -19,6 +19,17 @@ Indexed triangles and planar boxes retain their geometry. Curved primitives, NUR
 
 The native mesh retains resolved linear PBR fields and texture slots in material_json. Base colour and emissive images are sRGB. Metallic-roughness and occlusion use linear data. The worker delegates PNG/JPEG structure and registry validation to SLAI, limits image sides to 8192, verifies encoded lengths and hashes, and requires UVs for textured geometry. Decoding and display quality are outside this headless contract.
 
+## Files with a source of another program
+
+SPADRA Modeller stores its editable model in the document metadata `modeller:model` and rewrites the SGEO objects from it at every save. The worker checks the stored model the way Modeller does when it opens a file, and reports it as `authoring` in the document information: intact, damaged or of an unknown version, its hash and revision, and what it holds that the objects do not. It never solves or rewrites that model.
+
+- Every change of such a document is refused with `authored_source`, unless the batch starts with `detach`. That command drops the foreign model and writes `sengine:origin` with the document, revision, SHA-256 and the list of what was lost. Document and object identities stay.
+- Undo of that revision publishes the content with the foreign model again. The original record is never changed.
+- Merging or copying such a file keeps the same origin with the imported objects.
+- An export of such an independent version over a file that holds a foreign model is refused with `authored_file`. Every other existing file still needs its expected digest.
+
+Older projects need no migration. A document that was edited here before keeps its foreign model, is reported as `changed`, and is protected from the next edit on.
+
 ## Disposable compiled format
 
 SEMA v1 starts with four ASCII magic bytes, a little-endian uint32 version and uint32 UTF-8 index length. The strict Index contract caps the JSON at 2 MiB. Encoded images follow in registry order. For each non-group surface the contiguous arrays are float64 XYZ positions, uint32 triangle triples, float64 unit normals per triangle and optional float64 UV pairs per vertex, all little endian. Counts determine offsets. The reader checks lengths before slicing, identity, topology, normals, texture links, bounds and exact end of input. The entire derivative is limited to 64 MiB. Digest checks occur at storage and transport boundaries.

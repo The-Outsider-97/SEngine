@@ -320,6 +320,7 @@ def bring(args):
         done = service.import_policy(args.file.absolute(), args.name)
         say(event="imported", model=str(done.record.model), version=done.record.checkpoint.version,
             confirmed=done.confirmed, episodes=done.episodes, exact=done.exact, equivalent=done.equivalent,
+            ending=done.ending,
             results=[evaluation(e) for e in done.record.evaluations])
     return 0
 
@@ -403,12 +404,12 @@ def reproduce(args):
         same = evidence.reproduce(e)
         failed += not same
         say(experiment=str(e.id), name=e.name, reproduced=bool(same), episodes=same.total, repeated=same.tried,
-            exact=same.exact, equivalent=same.equivalent)
+            exact=same.exact, equivalent=same.equivalent, ending=same.ending)
     for name in bad:
         failed += 1
         say(experiment=name, damaged=True)
     for i, r in enumerate(GameProject(args.project, identity).game.rounds):
-        same = judge(r.score, repeat(r.parameters, r.score.seed, r.actions)) == "exact"
+        same = judge(r.score, repeat(r.parameters, r.score.seed, r.actions)) in ("exact", "ending")
         failed += not same
         say(round=i + 1, driver=r.driver, outcome=r.ended, reproduced=same)
     if failed:
@@ -430,7 +431,7 @@ def evidence(args):
     if args.action == "import":
         made, same = records.bring(args.project, held, path)
         say(event="imported", id=str(made.id), name=made.name, episodes=same.total, exact=same.exact,
-            equivalent=same.equivalent)
+            equivalent=same.equivalent, ending=same.ending)
         return 0
     chosen = next((e for e in found if e.id == args.id), None)
     if chosen is None:

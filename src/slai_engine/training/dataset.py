@@ -65,17 +65,19 @@ def repeat(parameters, seed, actions, gate=lambda: None):
 
 
 def judge(expected, found, same_build=True):
-    """"exact", "equivalent" or "different".
+    """"exact", "ending", "equivalent" or "different".
 
-    Exact means the same trajectory bit for bit. Equivalent is only offered to a result of
-    another build: the same decisions and ending, with numbers inside `TOLERANCE`.
+    Exact means the same trajectory bit for bit. Ending is all that a record from before
+    trajectories had fingerprints can prove: the same score and the same final state, bit for bit.
+    Equivalent is only offered to a result of another build: the same decisions and ending, with
+    numbers inside `TOLERANCE`.
     """
     if found is None:
         return "different"
     if expected.trajectory is None:  # recorded before trajectories had fingerprints
         found = found.model_copy(update={"trajectory": None})
     if found == expected:
-        return "exact"
+        return "exact" if expected.trajectory else "ending"
     if same_build:
         return "different"
     close = all(abs(getattr(found, k) - getattr(expected, k)) <= TOLERANCE for k in ("reward", "distance"))

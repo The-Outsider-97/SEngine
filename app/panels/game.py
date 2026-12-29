@@ -90,7 +90,7 @@ class RoundSetup(QWidget):
         self.why.setContentsMargins(14, 8, 10, 8)
         box.addWidget(self.why)
         box.addStretch()
-        outer.addWidget(scroll(inside))
+        outer.addWidget(scroll(inside, column=True))
         for signal in (studio.changed, studio.listed, studio.played, studio.bench.changed):
             signal.connect(self.refresh)
         self.refresh()

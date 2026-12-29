@@ -1,6 +1,8 @@
 """Training: permission, settings, live curves and saved policy versions."""
 
-from PySide6.QtCore import Qt
+from html import escape
+
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import (
     QCheckBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
@@ -19,8 +21,24 @@ LEARNER = (("seed", "Seed", 0, 1), ("learning_rate", "Learning rate", 3, 0.5), (
            ("entropy", "Exploration bonus", 4, 0.001))
 
 
-def scroll(content):
-    out = QScrollArea()
+class Column(QScrollArea):
+    """Never narrower than its fields, whatever the font. They would be cut off, because it only scrolls up and down."""
+
+    MOST = 420
+
+    def setWidget(self, content):
+        super().setWidget(content)
+        content.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.LayoutRequest and watched is self.widget():
+            need = watched.minimumSizeHint().width() + self.verticalScrollBar().sizeHint().width()
+            self.setMinimumWidth(min(need, self.MOST))
+        return super().eventFilter(watched, event)
+
+
+def scroll(content, column=False):
+    out = Column() if column else QScrollArea()
     out.setWidgetResizable(True)
     out.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     out.setWidget(content)
@@ -78,7 +96,7 @@ class TrainingSetup(QWidget):
         self.why.setContentsMargins(14, 8, 10, 8)
         box.addWidget(self.why)
         box.addStretch()
-        outer.addWidget(scroll(inside))
+        outer.addWidget(scroll(inside, column=True))
         for signal in (studio.changed, studio.trained, studio.tested, studio.listed, studio.bench.changed):
             signal.connect(self.refresh)
         self.refresh()
@@ -276,7 +294,8 @@ class Policies(QWidget):
             best = policy.best if policy else None
             for v in reversed(policy.versions if policy else ()):
                 fixed = measured(v, "policy", "fixed")
-                name = v.checkpoint.version[:9] + ("  best" if v is best else "")
+                name = v.checkpoint.version[:9] + ("  best" if v is best else "") + (
+                    "  with help" if v.conditions and v.conditions.assisted else "")
                 rows.append(((name, percent(fixed), percent(measured(v, "policy", "held-out")),
                               f"{fixed.reward:.2f}" if fixed else "–"), v.checkpoint.version))
             fill(self.list, rows)
@@ -336,7 +355,9 @@ class Policies(QWidget):
                   "user": "stopped"}.get(v.stopped, "running")), ("Seed", spec.learner.seed),
                  ("Learning rate", f"{spec.learner.learning_rate:g}"), ("Policy hash", ref.parameter_hash[:16]),
                  ("Scenario hash", v.scenario[:16]), ("SLAI revision", v.slai[:12]), ("Physics", v.engine),
-                 ("Project revision", v.project_revision), ("Created", v.checkpoint.created[:19].replace("T", " ")))
+                 ("Project revision", v.project_revision), ("Created", v.checkpoint.created[:19].replace("T", " ")),
+                 ("Help from outside", escape(str(v.conditions or "not recorded"))),
+                 ("Training episodes", sum(r.count for r in v.trained) if v.trained is not None else "not recorded"))
         lines.append("<table cellspacing=6>" + "".join(f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in facts) + "</table>")
         self.details.setText("".join(lines))
 

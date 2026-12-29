@@ -15,9 +15,9 @@ from slai_engine.domain.contracts.environment import DropParameters, ReachParame
 from slai_engine.domain.contracts.behavior import Played
 from slai_engine.domain.contracts.experiment import Axis, Experiment, ExperimentSpec, Group, PolicyVersion
 from slai_engine.domain.contracts.training import (
-    MANUAL_SAVES, Checkpoint, Evaluation, PolicyRef, Score, TrainingSpec, VersionRecord,
+    HELD_OUT_SEEDS, MANUAL_SAVES, Checkpoint, Evaluation, PolicyRef, Score, SeedRange, TrainingSpec, VersionRecord,
 )
-from slai_engine.experiments.evidence import Evidence
+from slai_engine.experiments.evidence import Evidence, Reproduction
 from slai_engine.experiments.protocol import wilson
 from slai_engine.games.game_project import GameProject
 from slai_engine.games.play_session import Advice, Play
@@ -26,7 +26,9 @@ from slai_engine.simulation.tasks import environment_of, make
 from slai_engine.training import dataset, portable
 from slai_engine.training.dataset import chooser, drive, judge, repeat
 from slai_engine.training.environment_adapter import Lanes, LearningJob
-from slai_engine.training.model_registry import Registry, compare, measured
+from slai_engine.training.model_registry import (
+    Registry, across, compare, extended, leaked, measured, meet, trained,
+)
 from slai_engine.training.trainer import Clock, TimeUp, Trainer
 from slai_engine.utils.engine_errors import EngineError
 from slai_engine.projects.records import sealed
@@ -77,6 +79,62 @@ class Selection(unittest.TestCase):
         many = record(3, step=2, model=self.model)
         self.assertEqual(self.policy(few, many).best.checkpoint.version, many.checkpoint.version)
         self.assertEqual(compare(few, many), {})
+
+    def runs(self, *seeds, episodes=160, **values):
+        """One finished training job for each learner seed."""
+        out = []
+        for n, seed in enumerate(seeds):
+            made = record(3, step=n + 1)
+            policy = made.checkpoint.policy.model_copy(update={"episodes": episodes})
+            found = made.evaluations[0].model_copy(update={"policy": policy})
+            held = found.model_copy(update={"split": "held-out", "scores": tuple(
+                s.model_copy(update={"seed": HELD_OUT_SEEDS[i]}) for i, s in enumerate(found.scores))})
+            made = made.model_copy(update=dict(
+                spec=made.spec.model_copy(update={"learner": made.spec.learner.model_copy(update={"seed": seed})}),
+                checkpoint=made.checkpoint.model_copy(update={"policy": policy}), evaluations=(found, held), **values))
+            self.registry.save(made)
+            out.append(self.registry.policy(made.model))
+        return out
+
+    def test_e04_two_learner_seeds_with_the_same_episodes_are_one_run(self):
+        a, b, c = self.runs(1, 901, 2)
+        self.assertEqual(trained(a.best), trained(b.best))
+        self.assertEqual(trained(a.best)[0], SeedRange(first=2**20, count=160))
+        self.assertEqual(len(across([a, c]).versions), 2)
+        with self.assertRaises(EngineError) as caught:
+            across([a, b])
+        self.assertEqual(caught.exception.reason, "same_episodes")
+
+    def test_e04_what_a_run_grew_from_counts_as_well(self):
+        whole = SeedRange(first=2**20, count=100), SeedRange(first=2 * 2**20 + 100, count=60)
+        old, = self.runs(1)
+        grown, = self.runs(2, trained=whole)
+        with self.assertRaises(EngineError):
+            across([old, grown])
+
+    def test_e04_ranges(self):
+        first = extended((), range(10, 26))
+        self.assertEqual(extended(first, range(26, 42)), (SeedRange(first=10, count=32),))
+        both = extended(first, range(100, 116))
+        self.assertEqual([(r.first, r.count) for r in both], [(10, 16), (100, 16)])
+        self.assertTrue(meet(both, (SeedRange(first=115, count=1),)))
+        self.assertFalse(meet(both, (SeedRange(first=26, count=74),)))
+
+    def test_e04_an_exam_that_was_practised_is_refused(self):
+        good = record(2, model=self.model)
+        seeds = [s.seed for s in good.evaluations[0].scores]
+        self.registry.save(good)
+        for bad in (good.model_copy(update={"trained": (SeedRange(first=seeds[-1], count=1),)}),
+                    record(2, model=self.model, seeds=range(2**20, 2**20 + 1))):
+            self.assertTrue(leaked(bad))
+            with self.assertRaises(EngineError):
+                self.registry.save(bad)
+
+    def test_e04_records_from_before_stay_readable(self):
+        """The bytes of an earlier record, without the new fields."""
+        made = record(2, model=self.model)
+        old = VersionRecord.model_validate_json(made.model_dump_json(exclude={"trained", "conditions"}))
+        self.assertEqual((old.trained, old.conditions, old), (None, None, made))
 
     def test_f15_mixed_or_foreign_evidence_is_refused(self):
         good = record(2, model=self.model, project=self.project)
@@ -192,6 +250,19 @@ class Repeating(unittest.TestCase):
         self.assertEqual(judge(score, near, same_build=False), "equivalent")
         self.assertEqual(judge(score, far, same_build=False), "different")
         self.assertEqual(judge(score, near.model_copy(update={"decisions": 1}), same_build=False), "different")
+
+    def test_e04_a_record_without_trajectories_proves_only_the_ending(self):
+        task = make(BALL)
+        task.reset(4)
+        score, actions = drive(task, chooser("random", 4))
+        old = score.model_copy(update={"trajectory": None})
+        self.assertEqual(judge(old, score), "ending")
+        self.assertEqual(judge(old.model_copy(update={"digest": "0" * 64}), score), "different")
+        self.assertFalse(dataset.verify(BALL, actions, old))
+        found = Reproduction(3, 3, 1, 0, 2)
+        self.assertTrue(found)
+        self.assertEqual(str(found), "1 of 3 episodes repeated exactly, 2 with the same final state "
+                                     "(their trajectory was not recorded)")
 
     def test_f45_intervals(self):
         low, high = wilson(20, 20)
@@ -387,6 +458,8 @@ class Weights(LabCase):
         self.assertEqual(rows[0].checkpoint.policy, start.checkpoint.policy, "it began with the same weights")
         self.assertEqual((rows[0].origin.model, rows[0].origin.version), (job.model, start.checkpoint.version))
         self.assertEqual({v.scenario for v in rows}, {rows[0].scenario})
+        self.assertEqual(rows[0].trained, start.trained)
+        self.assertEqual(sum(r.count for r in rows[-1].trained), rows[-1].checkpoint.policy.episodes)
         self.assertEqual(self.lab.registry.policy(job.model).versions, policy.versions, "the first policy is untouched")
 
     def test_f15_other_parameters_than_the_evidence_names(self):
@@ -488,6 +561,7 @@ class Packages(unittest.TestCase):
                 source = one.lab.registry.load(job.model, version)
                 here = two.lab.registry.load(done.record.model, version)
                 self.assertEqual(here.project, two.project.manifest.project)
+                self.assertEqual((here.trained, here.conditions), (source.trained, source.conditions))
                 self.assertEqual((here.origin.project, here.origin.model), (source.project, source.model))
                 self.assertEqual(measured(here, "policy", "held-out").scores, measured(source, "policy", "held-out").scores)
                 # Weights that do not belong to the evidence, and a changed file.

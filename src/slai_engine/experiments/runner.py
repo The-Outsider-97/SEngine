@@ -12,6 +12,7 @@ from ..api.contracts.requests import Analysis, Case, Sampling, Study
 from ..domain.contracts.environment import scenario_hash
 from ..domain.contracts.experiment import Effect, Experiment, Group
 from ..domain.contracts.training import Budget, TrainingSpec
+from ..simulation.conditions import conditions
 from ..simulation.tasks import environment_of
 from ..training.dataset import build, packed, unpacked, verify
 from ..training.environment_adapter import Lanes, LearningJob
@@ -94,10 +95,12 @@ class Runner:
     def _measure(self):
         began = time.monotonic()
         self.worker = self.lab.worker("simulation.study", self.spec.parameters)
-        groups = []
+        groups, episodes = [], []
         for cell in self.cells:
             self._gate()
             scores, tracks = self._policy(cell) if cell.controller == "policy" else self._agent(cell)
+            if [s.seed for s in scores] != (episodes := episodes or [s.seed for s in scores]):
+                raise EngineError("internal")  # groups may only be compared over the same episodes
             groups.append(self._group(cell, scores, tracks))
             self._report(groups=tuple(groups), done=len(groups) * self.spec.episodes)
         proved = all(g.verified == len(g.scores) for g in groups)
@@ -159,7 +162,7 @@ class Runner:
         return Group(label=cell.label, controller=cell.controller,
                      provider="LearningAgent" if cell.controller == "policy" else "SimulationAgent",
                      parameters=cell.parameters, scenario=scenario_hash(self.environment, cell.parameters),
-                     scores=tuple(scores), success=wins / len(scores),
+                     conditions=conditions(cell.parameters), scores=tuple(scores), success=wins / len(scores),
                      success_interval=wilson(wins, len(scores)), tracks=tuple(tracks), verified=proved, reward=stats.mean,
                      interval=(stats.low, stats.high), distance=sum(s.distance for s in scores) / len(scores))
 

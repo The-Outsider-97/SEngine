@@ -19,12 +19,15 @@ class Reproduction:
     tried: int  # episodes whose actions were recorded
     exact: int
     equivalent: int  # another build: same decisions and ending, numbers inside the tolerance
+    ending: int = 0  # recorded without a fingerprint of the trajectory: same score and final state
 
     def __bool__(self):
-        return self.tried > 0 and self.exact + self.equivalent == self.tried
+        return self.tried > 0 and self.exact + self.ending + self.equivalent == self.tried
 
     def __str__(self):
         out = f"{self.exact} of {self.total} episodes repeated exactly"
+        if self.ending:
+            out += f", {self.ending} with the same final state (their trajectory was not recorded)"
         if self.equivalent:
             out += f", {self.equivalent} within tolerance on another build"
         if self.tried < self.total:
@@ -54,7 +57,8 @@ class Evidence:
             first = experiment.groups[0]
             rows = [(first.parameters, first.scores[0], experiment.replay)]
         found = [judge(s, repeat(p, s.seed, a), same) for p, s, a in rows]
-        return Reproduction(experiment.episodes, len(rows), found.count("exact"), found.count("equivalent"))
+        return Reproduction(experiment.episodes, len(rows), found.count("exact"),
+                            found.count("equivalent"), found.count("ending"))
 
 
 PACKAGE = LIMIT + 4 * 1024**2  # an experiment and its environment

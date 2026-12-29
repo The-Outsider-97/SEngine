@@ -1,16 +1,19 @@
 """One recorded physics run of a compiled document. It never writes to the document."""
 
 from dataclasses import astuple, dataclass
+from functools import cached_property
 from hashlib import sha256
 from time import perf_counter_ns
 
 import numpy as np
 
 from .. import _native as native
+from ..domain.contracts.environment import Conditions
 from ..domain.contracts.simulation import RunSettings
 from ..geometry.tessellation import euler
 from ..rigging.animation import Player, clip_of
 from ..utils.engine_errors import EngineError
+from .conditions import common
 from .solids import outline
 
 RECORD_LIMIT = 256 << 20  # bytes of recorded poses and measurements
@@ -131,7 +134,9 @@ class Run:
             self.carrier[n] = where[above]
             if oid in where and oid not in dynamic:
                 raise EngineError("validation", reason="body_nested")
-        self.world = native.Runtime(surroundings(self.settings))
+        config = surroundings(self.settings)
+        self.substeps = config.substeps
+        self.world = native.Runtime(config)
         self.joints = []  # parts with a physical joint
         edits, offsets = [], []
         # With a clip, bodies start where the clip starts.
@@ -248,6 +253,25 @@ class Run:
         slots = {h.slot: i for i, h in enumerate(self.handles)}
         return [(slots[f.body.slot], np.array(f.newtons)) for f in self.pushes]
 
+    def helped(self):
+        """Words for each help from outside that this run gives to a model."""
+        return ()
+
+    def limits(self):
+        return ()
+
+    @cached_property
+    def conditions(self):
+        """The physics behind this run."""
+        winged = self.settings.air and any(p.shape != "none" and m and thin(p.shape, *self._girth(p))
+                                           for p, m in zip(self.parts, self.moves))
+        return Conditions(**common(self.settings.grip, self.settings.dt, self.substeps), help=self.helped(),
+                          wing=1.0 if winged else None, actuators=self.limits())
+
+    @staticmethod
+    def _girth(part):
+        return part.size, part.hull
+
     def joint(self, tick, oid):
         """Measured joint values exist only where joints are physical."""
         return None
@@ -259,6 +283,7 @@ class Run:
         self.frames, self.stats, self.events, self.missed = [], [], [], 0
         self.points, self.recorded, self.hardest = [], 0, 0.0
         self.trail, self.peak, self.busy = sha256(), None, 0
+        self.work, self.help_work = 0.0, 0.0  # J of the joint motors and of help from outside, braking counts too
         self._record(self.world.snapshot(), 0)
 
     def _commands(self, tick):

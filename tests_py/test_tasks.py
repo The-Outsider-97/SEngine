@@ -16,7 +16,7 @@ from slai_engine.api.contracts.services import SERVICES, permitted
 from slai_engine.domain.contracts.behavior import Binding, Bindings, Game
 from slai_engine.domain.contracts.environment import DropParameters, ReachParameters, scenario_hash
 from slai_engine.domain.contracts.experiment import Axis, ExperimentSpec
-from slai_engine.domain.contracts.training import Budget, TrainingSpec
+from slai_engine.domain.contracts.training import DRAWN_SEEDS, HELD_OUT_SEEDS, Budget, TrainingSpec
 from slai_engine.experiments.protocol import plan, seeds
 from slai_engine.games.game_project import GameProject, standard
 from slai_engine.games.play_session import Play
@@ -205,6 +205,9 @@ class Contracts(unittest.TestCase):
         self.assertFalse(set(fixed) & set(train) or set(held) & set(train) or set(fixed) & set(held))
         for part in study:
             self.assertFalse(set(part) & (set(held) | set(fixed) | set(train)))
+            self.assertFalse(any(s in DRAWN_SEEDS for s in part))
+        self.assertTrue(DRAWN_SEEDS.start in HELD_OUT_SEEDS and DRAWN_SEEDS.stop == HELD_OUT_SEEDS.stop)
+        self.assertFalse(any(s in DRAWN_SEEDS for s in HELD_OUT_SEEDS[:500]))  # the largest final evaluation
         with self.assertRaises(ValueError):
             spec.seeds(2**20 - 2, 4)
 
